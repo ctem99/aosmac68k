@@ -1,0 +1,17 @@
+# build outputs, release images, run logs
+boot/out/
+boot/release/
+boot/runs/
+**/work/
+# disk images, ROMs and captures (user-supplied or generated)
+*.hda
+*.hdf
+*.hdf.gz
+*.adf
+*.rom
+*.iso
+*.wav
+*.ppm
+*.log
+__pycache__/
+.DS_Store

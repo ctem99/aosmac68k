@@ -1,0 +1,358 @@
+/* aos31mac68k stage 2 loader (D4: Mac-side loader, A/UX-Startup style but from boot blocks).
+ * Runs with the Mac ROM alive (boot-block environment, supervisor, 32-bit mode). It:
+ *  1. sets up the SCC (both ports, 57600 8N1) and prints what it finds;
+ *  2. reads machine facts: low memory (SysEqu.a), Gestalt, the main screen's GDevice/PixMap;
+ *  3. checks the takeover preconditions with PTESTR (identity-mapped code, payload and stack);
+ *  4. sets a CLUT the cartridge renderer knows (8 bpp RGB332, 2/4 bpp gray) via the video driver;
+ *  5. masks interrupts, silences VIA1/VIA2, selects the GLUE A/UX interrupt mapping (VIA1 -> level 6,
+ *     as Linux arch/m68k/mac/via.c does for Quadras: vDirB |= $40, vBufB &= ~$40), and calls takeover()
+ *     (stage2.S): caches and MMU off, Kickstart to $F80000, cartridge to $F00000, hwinfo to $F7F000,
+ *     jump to exec ColdStart $F800D2.
+ * Physical RAM: PTESTR of every logical page below max(Gestalt 'lram', MemTop) (MemTop also covers
+ * the ROM's own MMU tables/boot globals at the top, outside 'lram'; dead after takeover), runs of
+ * contiguous physical pages merged into chunks, sorted by address (ram_scan).
+ * HWINFO (64 longs at $F7F000, format 3): [0] 'AOSH', [1] format, [2] flags (1 loader, 2 both SCC
+ * channels), [3..7] framebuffer phys/row/width/height/depth, [8] SCC, [9] VIA1, [10] VIA2, [11] Gestalt
+ * 'mach', [12] Gestalt 'ram ', [13] boot count (cartridge), [14] render divisor, [15] CLUT mode,
+ * [16] SCSI ID; [17..21] boot settings (format 3, bootcfg.h: chip set, P96, joystick, fast RAM limit,
+ * joystick keys); [22] bit 1 Mac mouse button down at takeover; [23] settings block LBA; [24] number of physical RAM chunks n (1..8), [25 + 2k] chunk k start,
+ * [26 + 2k] chunk k size in bytes (page aligned, ascending, merged); [41..47] zero; [48..55] serial
+ * (bootcfg.h; [48] only so far); [56..62] zero; [63] cartridge.
+ * Boot settings (bootcfg.c): the settings block saved on this disk by Kickstart's Early Startup
+ * Control (the cartridge's fork; hold the mouse button while Kickstart starts), else the built-in
+ * defaults.
+ * Built position independent (-mpcrel); mkimage.py checks it links identically at two addresses. */
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16;
+#include "bootcfg.h"
+#ifdef CHIPSET_AGA
+#define DEF_CHIPSET CS_AGA
+#else
+#define DEF_CHIPSET CS_OCS
+#endif
+
+#define LM8(a)  (*(volatile u8 *)(a))
+#define LM16(a) (*(volatile u16 *)(a))
+#define LM32(a) (*(volatile u32 *)(a))
+
+/* VIA register offsets (HardwareEqu.a): vBufB 0, vDirB $400, vDirA $600, vIFR $1A00, vIER $1C00, vBufA $1E00 */
+#define vBufB 0x0000
+#define vDirB 0x0400
+#define vDirA 0x0600
+#define vIFR  0x1A00
+#define vIER  0x1C00
+#define vBufA 0x1E00
+
+extern u32 ptest_r(u32 a);
+extern u32 get_tc(void), get_vbr(void), get_cacr(void), get_sr(void);
+extern void get_tt(u32 *o);
+extern long mac_gestalt(u32 sel, u32 *resp);
+extern long mac_control(void *pb);
+extern void takeover(void *h) __attribute__((noreturn));
+
+struct hdr { u32 bra, magic, alloc, cart_off, cart_len, ks_off, ks_len, file_len, cfg_lba; };
+
+static u32 scc;            /* SCC base: ch B ctl +0, ch A ctl +2, ch B data +4, ch A data +6 */
+static u32 fb, fbrow, fbw, fbh, fbdepth;
+static u32 tc, pgmask;
+static u32 hwinfo[64];
+static u32 handoff[8];
+/* the big buffers last in the image (stage2.ld .bss.big): code reaches the rest with 16-bit PC offsets */
+static u8 stack_area[8192] __attribute__((section(".bss.big")));
+static u8 cspec[256 * 8] __attribute__((section(".bss.big")));
+static u8 cpb[64];
+#define MAXCK 8
+static u32 ck[2 * MAXCK];  /* physical RAM chunks: start, size (sorted, merged) */
+static int ck_n, ck_over;
+
+/* ---- serial ---- */
+static u8 scc_dead[2], scc_to[2];
+static int quiet;          /* saved settings: debug console off (HWINFO[48] bits 0-1 = 1): stage 2 prints nothing */
+static void putc1(u32 ctl, u32 dat, char c)
+{
+	int n = 20000, ch = (ctl & 2) ? 0 : 1;
+	if (scc_dead[ch] || quiet) return;
+	while (!(LM8(ctl) & 4) && --n) ;
+	if (!n) { if (++scc_to[ch] >= 4) scc_dead[ch] = 1; return; }
+	scc_to[ch] = 0;
+	LM8(dat) = (u8)c;
+}
+static void putc_(char c) { putc1(scc + 2, scc + 6, c); putc1(scc + 0, scc + 4, c); }
+static void puts_(const char *s) { while (*s) { if (*s == '\n') putc_('\r'); putc_(*s++); } }
+static void hex(u32 v, int n) { const char *h = "0123456789abcdef"; while (n--) putc_(h[(v >> (4 * n)) & 15]); }
+static void dec(u32 v) { char b[12]; int i = 0; do { b[i++] = (char)('0' + v % 10); v /= 10; } while (v); while (i--) putc_(b[i]); }
+static void kv(const char *k, u32 v) { puts_(k); hex(v, 8); }
+
+/* Z8530 setup per channel, after Apple's Test Manager table (SuperMario OS/StartMgr/USTTestMgr.a
+ * PortSetUp): x16 clock, BRG from RTxC (3.6864 MHz), TC = 115200/baud - 2 -> 10 for 9600. */
+static void scc_chan(u32 ctl)
+{
+	static const u8 t[] = { 15, 0x00, 4, 0x44, 11, 0x50, 14, 0x00, 12, 0x0A, 13, 0x00, 14, 0x01,
+				10, 0x00, 3, 0xC1, 5, 0xEA, 1, 0x00 };
+	unsigned i;
+	for (i = 0; i < sizeof t; i += 2) { LM8(ctl) = t[i]; LM8(ctl) = t[i + 1]; }
+}
+static void scc_setup(u32 via1)
+{
+	(void)LM8(scc + 2);
+	LM8(scc + 2) = 9; LM8(scc + 2) = 0xC0;     /* WR9: force hardware reset */
+	scc_chan(scc + 2);
+	scc_chan(scc + 0);
+	LM8(via1 + vDirA) |= 0x08;                 /* VIA1 PA3 "sync" low: async modem port (USTTestMgr.a InitSCC) */
+	LM8(via1 + vBufA) &= (u8)~0x08;
+}
+
+/* ---- MMU facts ---- */
+static u32 phys(u32 a)
+{
+	u32 m;
+	if (!(tc & 0x8000)) return a;               /* translation off */
+	m = ptest_r(a);
+	if (m & 2) return a;                        /* transparent translation hit */
+	if (!(m & 1) || (m & 0x800)) return 0xFFFFFFFF;
+	return (m & pgmask) | (a & ~pgmask);
+}
+static int identity(u32 a, u32 len)
+{
+	u32 p;
+	for (p = a & pgmask; p < a + len; p += 0x1000)
+		if (phys(p) != p) return 0;
+	return 1;
+}
+
+/* add [s, s + len) to the chunk list: sorted by start, overlapping or touching chunks merged */
+static void ck_add(u32 s, u32 len)
+{
+	u32 e = s + len;
+	int i, j, k;
+	for (i = 0; i < ck_n; i++) {
+		u32 cs = ck[2 * i], ce = cs + ck[2 * i + 1];
+		if (e < cs) break;
+		if (s <= ce) {
+			if (s < cs) cs = s;
+			if (e > ce) ce = e;
+			for (j = i + 1; j < ck_n && ck[2 * j] <= ce; j++)
+				if (ck[2 * j] + ck[2 * j + 1] > ce) ce = ck[2 * j] + ck[2 * j + 1];
+			ck[2 * i] = cs; ck[2 * i + 1] = ce - cs;
+			for (k = j; k < ck_n; k++) { ck[2 * (k - j + i + 1)] = ck[2 * k]; ck[2 * (k - j + i + 1) + 1] = ck[2 * k + 1]; }
+			ck_n -= j - (i + 1);
+			return;
+		}
+	}
+	if (ck_n == MAXCK) { ck_over++; return; }
+	for (j = ck_n; j > i; j--) { ck[2 * j] = ck[2 * j - 2]; ck[2 * j + 1] = ck[2 * j - 1]; }
+	ck[2 * i] = s; ck[2 * i + 1] = len; ck_n++;
+}
+
+/* physical RAM behind logical [0, lsize): one PTESTR per page, runs of contiguous physical pages */
+static void ram_scan(u32 lsize)
+{
+	u32 step = ~pgmask + 1, a, rp = 0, rn = 0;
+	for (a = 0; a < lsize; a += step) {
+		u32 p = phys(a);
+		if (p != 0xFFFFFFFF && rn && p == rp + rn) { rn += step; continue; }
+		if (rn) ck_add(rp, rn);
+		rn = 0;
+		if (p < 0x40000000) { rp = p; rn = step; }     /* invalid (all ones) and I/O space skipped */
+	}
+	if (rn) ck_add(rp, rn);
+}
+
+/* ---- screen marks (before the CLUT change: all-ones = black in indexed modes, 0 = black direct) ---- */
+static void band(int i)
+{
+	u32 y, x, v = fbdepth >= 16 ? 0 : 0xFFFFFFFF;
+	if (!fb) return;
+	for (y = 24 + i * 10; y < 24 + i * 10 + 6 && y < fbh; y++)
+		for (x = 0; x + 4 <= fbrow && x < (fbw * fbdepth) / 8; x += 4) LM32(fb + y * fbrow + x) = v;
+}
+
+static void halt(const char *why)
+{
+	puts_("\n[s2] STOP: "); puts_(why); puts_("\n[s2] nothing was changed; power off to leave.\n");
+	band(20); band(21); band(22);
+	for (;;) ;
+}
+
+static void gestalt_kv(const char *k, u32 sel, u32 *out)
+{
+	u32 r = 0;
+	long e = mac_gestalt(sel, &r);
+	puts_(k);
+	if (e) { puts_("err "); dec((u32)-e); } else hex(r, 8);
+	if (out) *out = e ? 0 : r;
+}
+
+static long set_clut(s16 refnum, int depth, u32 *mode)
+{
+	u32 n = 1u << depth, i;
+	for (i = 0; i < 64; i++) cpb[i] = 0;
+	for (i = 0; i < n; i++) {
+		u16 r, g, b;
+		if (depth == 8) {
+			r = (u16)(((i >> 5) & 7) * 0xFFFF / 7); g = (u16)(((i >> 2) & 7) * 0xFFFF / 7); b = (u16)((i & 3) * 0xFFFF / 3);
+		} else {
+			r = g = b = (u16)(i * 0xFFFF / (n - 1));
+		}
+		*(u16 *)(cspec + i * 8) = (u16)i;
+		*(u16 *)(cspec + i * 8 + 2) = r; *(u16 *)(cspec + i * 8 + 4) = g; *(u16 *)(cspec + i * 8 + 6) = b;
+	}
+	/* CntrlParam (Devices.a): ioCRefNum 24, csCode 26, csParam 28. SetEntries = csCode 3:
+	 * csTable (Ptr), csStart (0 = sequential), csCount (n - 1). */
+	*(s16 *)(cpb + 24) = refnum;
+	*(s16 *)(cpb + 26) = 3;
+	*(u32 *)(cpb + 28) = (u32)cspec;
+	*(s16 *)(cpb + 32) = 0;
+	*(s16 *)(cpb + 34) = (s16)(n - 1);
+	{
+		long e = mac_control(cpb);
+		if (!e) *mode = depth == 8 ? 1 : 2;
+		return e;
+	}
+}
+
+void stage2_main(u32 base, u32 scsi_id)
+{
+	struct hdr *h = (struct hdr *)base;
+	u32 via1 = LM32(0x1D4), via2 = LM32(0xCEC), sccrd = LM32(0x1D8), sccwr = LM32(0x1DC);
+	u32 rombase = LM32(0x2AE), cpu = LM8(0x12F), ram = 0, lram = 0, mach = 0, i, ok;
+	u32 tt[4], clut_mode = 0;
+	s16 refnum = 0;
+	int src, cfg_r;
+	struct cfg cfg;
+
+	if ((via1 >> 24) != 0x50) via1 = 0x50F00000;
+	if ((via2 >> 24) != 0x50) via2 = 0x50F02000;
+	scc = (sccrd >> 24) == 0x50 ? sccrd : 0x50F0C020;
+	scc_setup(via1);
+	/* boot settings first (bootcfg.h): the built-in defaults, then the block saved on this disk;
+	 * with the debug console off in them, stage 2 stays silent on both ports too */
+	cfg_defaults(&cfg, DEF_CHIPSET);
+	cfg_r = cfg_load(scsi_id, h->cfg_lba, &cfg);
+	src = cfg_r == 1 ? SRC_SAVED : SRC_DEFAULT;
+	quiet = (cfg.ser & 3) == 1;
+
+	puts_("\n\n==== aos31mac68k stage 2 loader v0 (30.11.2026) ====\n");
+	puts_("[s2] serial: 9600 8N1 on both ports (modem = SCC A, printer = SCC B)\n");
+	kv("[s2] payload base ", base); puts_(" scsi id "); dec(scsi_id);
+	kv(" alloc ", h->alloc); kv(" cart ", h->cart_len); kv(" ks ", h->ks_len); puts_("\n");
+	kv("[s2] ROM ", rombase); kv(" cksum ", LM32(rombase)); kv(" id ", LM16(rombase + 8)); puts_("  cpuflag "); dec(cpu); puts_("\n");
+	kv("[s2] lowmem VIA ", via1); kv(" VIA2 ", via2); kv(" SCCRd ", sccrd); kv(" SCCWr ", sccwr); puts_("\n");
+	kv("[s2] MemTop ", LM32(0x108)); kv(" BufPtr ", LM32(0x10C)); kv(" SysZone ", LM32(0x2A6)); kv(" ApplZone ", LM32(0x2AA)); puts_("\n");
+	gestalt_kv("[s2] gestalt mach ", 0x6D616368, &mach);   /* 'mach' */
+	gestalt_kv(" ram ", 0x72616D20, &ram);                  /* 'ram ' */
+	gestalt_kv(" lram ", 0x6C72616D, &lram);                /* 'lram' */
+	gestalt_kv(" addr ", 0x61646472, 0);                    /* 'addr' */
+	puts_("\n");
+
+	tc = get_tc();
+	pgmask = (tc & 0x4000) ? 0xFFFFE000 : 0xFFFFF000;
+	get_tt(tt);
+	kv("[s2] sr ", get_sr()); kv(" tc ", tc); kv(" cacr ", get_cacr()); kv(" vbr ", get_vbr());
+	kv(" itt0 ", tt[0]); kv(" itt1 ", tt[1]); kv(" dtt0 ", tt[2]); kv(" dtt1 ", tt[3]); puts_("\n");
+
+	/* main screen: MainDevice ($8A4) -> GDevice (gdRefNum 0, gdPMap $16) -> PixMap (Quickdraw.a) */
+	{
+		u32 gdh = LM32(0x8A4);
+		if (gdh && LM32(gdh)) {
+			u32 gd = LM32(gdh), pmh = LM32(gd + 0x16), pm = pmh ? LM32(pmh) : 0;
+			refnum = (s16)LM16(gd);
+			if (pm) {
+				fb = LM32(pm); fbrow = LM16(pm + 4) & 0x3FFF;
+				fbh = (u32)((s16)LM16(pm + 10) - (s16)LM16(pm + 6));
+				fbw = (u32)((s16)LM16(pm + 12) - (s16)LM16(pm + 8));
+				fbdepth = LM16(pm + 32);
+			}
+		}
+		if (!fb) { fb = LM32(0x824); fbrow = LM16(0x106); fbw = 640; fbh = 480; fbdepth = 1; }
+		kv("[s2] screen ", fb); puts_(" "); dec(fbw); puts_("x"); dec(fbh); puts_("x"); dec(fbdepth);
+		puts_(" row "); dec(fbrow); puts_(" driver "); dec((u32)(-refnum)); puts_("\n");
+	}
+	band(0);
+
+	/* translation checks */
+	kv("[s2] phys: base ", phys(base)); kv(" stack ", phys((u32)stack_area)); kv(" screen ", phys(fb));
+	kv(" scc ", phys(scc)); kv(" via1 ", phys(via1)); puts_("\n");
+	puts_("[s2] phys:");
+	for (i = 0; i < 0x01000000; i += 0x00200000) { puts_(" "); hex(phys(i + 0x1000), 8); }
+	kv(" ", phys(0x00FFF000)); puts_("\n");
+
+	if (cpu != 4) halt("not a 68040 (CPUFlag != 4)");
+	if (h->ks_len != 0x80000 || !h->cart_len) halt("payload header is wrong");
+	if ((ram ? ram : LM32(0x108)) < 0x01000000) halt("needs at least 16 MB of RAM (Kickstart lives at $F80000)");
+	if (base + h->alloc > 0x00A00000) halt("payload buffer is above $A00000 (would be overwritten)");
+	ok = identity(base, h->alloc) && identity((u32)stack_area, sizeof stack_area) && identity((u32)handoff, sizeof handoff);
+	if (!ok) halt("loader memory is not identity mapped; cannot switch the MMU off here");
+	{
+		u32 lsize = lram > LM32(0x108) ? lram : LM32(0x108), tot = 0;
+		if (lsize > 0x40000000) lsize = 0x40000000;
+		ram_scan(lsize);
+		kv("[s2] RAM chunks (PTESTR, logical $0-", lsize - 1); puts_("):");
+		for (i = 0; i < (u32)ck_n; i++) {
+			kv(" $", ck[2 * i]); kv("-$", ck[2 * i] + ck[2 * i + 1] - 1);
+			tot += ck[2 * i + 1];
+		}
+		puts_(", total "); dec(tot >> 10); puts_(" KB\n");
+		if (ck_over) { puts_("[s2] WARNING: more than 8 RAM chunks, "); dec((u32)ck_over); puts_(" not handed over\n"); }
+		if (!ck_n || ck[0] != 0 || ck[1] < 0x01000000)
+			halt("physical RAM does not cover $000000-$FFFFFF (cartridge and Kickstart live there)");
+	}
+	fb = phys(fb);
+	band(1);
+
+	{
+		int r = cfg_r;
+		puts_("[s2] boot settings: "); puts_(r == 1 ? "saved on this disk" : r < 0 ? "built-in defaults (settings block unreadable)" : "built-in defaults");
+		if (h->cfg_lba) { puts_(", block "); dec(h->cfg_lba); }
+		puts_("\n");
+	}
+
+	/* CLUT for the cartridge renderer */
+	if (fbdepth == 8 || fbdepth == 4 || fbdepth == 2) {
+		long e = set_clut(refnum, (int)fbdepth, &clut_mode);
+		puts_("[s2] SetEntries "); puts_(e ? "failed, err -" : "ok, mode "); dec(e ? (u32)-e : clut_mode); puts_("\n");
+	}
+
+	/* countdown (Ticks $16A at 60 Hz) */
+	puts_("[s2] taking over in 3 s ");
+	{
+		u32 t0 = LM32(0x16A), n = 0, last = t0;
+		while (LM32(0x16A) - t0 < 180 && ++n < 400000000) {
+			if (LM32(0x16A) - last >= 30) { last = LM32(0x16A); putc_('.'); }
+		}
+	}
+	puts_("\n");
+
+	for (i = 0; i < 64; i++) hwinfo[i] = 0;
+	hwinfo[0] = 0x414F5348;    /* 'AOSH' */
+	hwinfo[1] = 3;             /* format 3: + boot settings [17..21], serial [48] */
+	hwinfo[2] = 1 | 2;         /* loader present, both SCC channels */
+	hwinfo[3] = fb; hwinfo[4] = fbrow; hwinfo[5] = fbw; hwinfo[6] = fbh; hwinfo[7] = fbdepth;
+	hwinfo[8] = scc; hwinfo[9] = via1; hwinfo[10] = via2;
+	hwinfo[11] = mach; hwinfo[12] = ram; hwinfo[13] = 0; hwinfo[14] = 1; hwinfo[15] = clut_mode;
+	hwinfo[16] = scsi_id;
+	hwinfo[24] = (u32)ck_n;
+	for (i = 0; i < (u32)ck_n; i++) { hwinfo[25 + 2 * i] = ck[2 * i]; hwinfo[26 + 2 * i] = ck[2 * i + 1]; }
+	cfg_hwinfo(&cfg, src, hwinfo);
+#ifdef HWINFO48
+	hwinfo[48] = HWINFO48;     /* test builds (make S2FLAGS=-DHWINFO48=n): this serial word whatever was saved */
+#endif
+	hwinfo[23] = h->cfg_lba;         /* settings block, for the Early Startup Control's "Save" */
+	kv("[s2] HWINFO boot settings [17] ", hwinfo[17]); kv(" [18] ", hwinfo[18]); kv(" keys ", hwinfo[19]); kv(" ", hwinfo[20]);
+	kv(" ", hwinfo[21]); kv(" serial [48] ", hwinfo[48]); puts_("\n");
+
+	handoff[0] = base + h->cart_off; handoff[1] = h->cart_len;
+	handoff[2] = base + h->ks_off;   handoff[3] = h->ks_len;
+	handoff[4] = (u32)hwinfo;
+	handoff[5] = ((u32)stack_area + sizeof stack_area) & ~15u;
+
+	puts_("[s2] takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches+MMU off,\n");
+	puts_("[s2]   cart -> $F00000, Kickstart 40.063 -> $F80000, jump $F800D2. Next lines come from the cartridge.\n");
+	band(2);
+	if (cfg_button()) hwinfo[22] |= 2;       /* Mac mouse button down at takeover: the cartridge starts with it down */
+	__asm__ volatile("ori.w #0x0700,%%sr" ::: "memory");
+	LM8(via1 + vIER) = 0x7F; LM8(via1 + vIFR) = 0x7F;
+	LM8(via2 + vIER) = 0x7F; LM8(via2 + vIFR) = 0x7F;
+	LM8(via1 + vDirB) |= 0x40;               /* PB6 output, low: A/UX mapping (Linux via.c, qemu q800-glue.c) */
+	LM8(via1 + vBufB) &= (u8)~0x40;
+	takeover(handoff);
+}

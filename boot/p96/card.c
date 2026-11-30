@@ -1,0 +1,242 @@
+/* Mac.card: Picasso96 board driver for the Mac framebuffer of the aos31mac68k port.
+ * A dumb frame buffer with one fixed mode: the resolution the Mac video already runs (boot loader /
+ * qemu), 8-bit CLUT only. The cartridge exports the framebuffer in RTGINFO (cart/vecs.c); the card
+ * tells it through RTGINFO[RI_ACTIVE] when the RTG screen owns the framebuffer.
+ *
+ * Modes: the card puts its own LibResolution into bi->ResolutionsList in InitCard (the way
+ * uaegfx.card does) and sets BIF_INTERNALMODESONLY, so rtg.library (2.0 and 3.x) neither loads a
+ * Devs:Picasso96Settings file nor adds the Picasso96Mode edit mode for this board. Video memory is exactly one screen at
+ * the framebuffer base: the displayed bitmap is always the one P96 keeps on the board.
+ * CLUT: DAFB (Quadra 700/800/900/950): write 0 to $F9800200 to reset the index, then R,G,B bytes
+ * per entry to $F9800213 (Linux drivers/video/fbdev/macfb.c dafb_setpalette; qemu hw/display/macfb.c).
+ * Board memory is the Mac framebuffer itself, and the cartridge's chipset renderer draws into it
+ * while a chipset screen is in front: SetSwitch(off) saves the RTG screen's board memory to a buffer
+ * (allocated in InitCard) and SetSwitch(on) puts it back when the same bitmap returns. What P96 draws
+ * into that bitmap while it is hidden is lost (it lands under the chipset picture). Known leftover:
+ * rtg.library keeps its soft-sprite pointer up to date in board memory while switched off, so the
+ * pixels it saved under the pointer are chipset pixels; when the pointer first moves after the
+ * switch back, a pointer-sized patch of them is left until that area is redrawn.
+ * Single instance, never expunged: static data is fine here. */
+#include "card.h"
+
+extern void cb_SetSwitch(void), cb_SetColorArray(void), cb_SetGC(void), cb_SetPanning(void), cb_CalcBPR(void),
+	cb_CalcMem(void), cb_GetCompat(void), cb_ResolvePC(void), cb_GetPC(void), cb_nop(void), cb_zero(void);
+
+#define DAFB_RESET (*(volatile u32 *)0xF9800200)
+#define DAFB_LUT   (*(volatile u8 *)0xF9800213)
+#define DISPLAY_ID 0x50001000u
+
+static struct ModeInfo mode;
+static struct LibResolution res;
+static int found, saved;
+static u32 *save;                        /* copy of board memory while switched off */
+static void *saved_bm;                   /* bi->VisibleBitMap when it was saved */
+
+extern void *exec_alloc(u32 size);      /* card.S: AllocMem(size, MEMF_PUBLIC), Forbid, Permit */
+extern void exec_forbid(void), exec_permit(void);
+extern u32 exec_setfunc(void *lib, int offset, void *func);   /* card.S: SetFunction */
+extern void *exec_openlib(const char *name, u32 version);
+extern void abm_wrap(void);              /* card.S: AllocBitMap wrapper for the V40 picture.datatype */
+extern u32 abm_orig;
+static void *gfx;
+static void copy32(volatile u32 *d, const volatile u32 *s, u32 bytes)
+{
+	u32 n = bytes >> 2;
+	while (n--) *d++ = *s++;
+}
+
+static void dbg(const char *s) { if (RTGINFO[RI_PUTS]) ((void (*)(const char *))RTGINFO[RI_PUTS])(s); }
+static void dbgx(u32 v) { if (RTGINFO[RI_HEX]) ((void (*)(u32, int))RTGINFO[RI_HEX])(v, 8); }
+
+int find_card(struct BoardInfo *bi)
+{
+	volatile u32 *ri = RTGINFO;
+	if (found || ri[RI_MAGIC] != RTG_MAGIC || !ri[RI_FB] || ri[RI_DEPTH] != 8) return 0;
+	found = 1;
+	bi->RegisterBase = (u8 *)0xF9800000;
+	bi->MemoryBase = (u8 *)ri[RI_FB];
+	/* board memory = the screen plus the VRAM after it up to the next 512 KB step (DAFB VRAM is
+	 * 512 KB or 1 MB from $F9000000): rtg.library 2.0 asks AllocCardMem for BytesPerRow * Height + 1
+	 * bytes for the visible bitmap, so exactly one screen of board memory leaves Workbench black */
+	bi->MemorySize = ((ri[RI_FB] + ri[RI_ROW] * ri[RI_H] + 0x7FFFF) & ~0x7FFFFu) - ri[RI_FB];
+	bi->MemorySpaceBase = bi->MemoryBase;
+	bi->MemorySpaceSize = bi->MemorySize;
+	dbg("[Mac.card] FindCard: fb "); dbgx(ri[RI_FB]); dbg(" size "); dbgx(bi->MemorySize); dbg("\n");
+	return -1;
+}
+
+static void put_dec(char **p, u32 v)
+{
+	char t[6]; int n = 0;
+	do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+	while (n) *(*p)++ = t[--n];
+}
+
+int init_card(struct BoardInfo *bi)
+{
+	volatile u32 *ri = RTGINFO;
+	u32 w = ri[RI_W], h = ri[RI_H];
+	char *p;
+	int i;
+
+	bi->BoardName = "Mac";
+	bi->BoardType = BT_Reserved;
+	bi->PaletteChipType = 0;
+	bi->GraphicsControllerType = 0;
+	bi->BitsPerCannon = 8;
+	bi->RGBFormats = RGBFF_CLUT;
+	bi->SoftSpriteFlags = RGBFF_CLUT;          /* no hardware sprite: rtg.library draws the pointer */
+	for (i = 0; i < MAXMODES; i++) {
+		bi->MaxHorValue[i] = 0x4000; bi->MaxVerValue[i] = 0x4000;
+		bi->MaxHorResolution[i] = (u16)w; bi->MaxVerResolution[i] = (u16)h;
+		bi->PixelClockCount[i] = 1;
+	}
+	/* the "switch" is the cartridge renderer: rtg.library calls SetSwitch when an RTG or a chipset
+	 * screen comes to front */
+	bi->Flags = (bi->Flags & ~(BIF_HARDWARESPRITE | BIF_VBLANKINTERRUPT | BIF_BLITTER | BIF_VGASCREENSPLIT | BIF_CACHEMODECHANGE))
+		| BIF_INDISPLAYCHAIN | BIF_GRANTDIRECTACCESS | BIF_NOMEMORYMODEMIX | BIF_INTERNALMODESONLY;
+
+	bi->SetSwitch = cb_SetSwitch;
+	bi->SetColorArray = cb_SetColorArray;
+	bi->SetDAC = cb_nop;
+	bi->SetGC = cb_SetGC;
+	bi->SetPanning = cb_SetPanning;
+	bi->CalculateBytesPerRow = cb_CalcBPR;
+	bi->CalculateMemory = cb_CalcMem;
+	bi->GetCompatibleFormats = cb_GetCompat;
+	bi->SetDisplay = cb_nop;
+	bi->ResolvePixelClock = cb_ResolvePC;
+	bi->GetPixelClock = cb_GetPC;
+	bi->SetClock = cb_nop;
+	bi->SetMemoryMode = cb_nop;
+	bi->SetWriteMask = cb_nop;
+	bi->SetClearMask = cb_nop;
+	bi->SetReadPlane = cb_nop;
+	bi->WaitVerticalSync = cb_nop;
+	bi->SetInterrupt = cb_zero;
+	bi->WaitBlitter = cb_nop;
+	bi->GetVSyncState = cb_zero;
+	bi->SetDPMSLevel = cb_nop;
+	bi->ResetChip = cb_nop;
+
+	/* the one mode: timing fields are placeholders (as uaegfx fills them), the Mac sets the timing */
+	mode.Active = 1;
+	mode.Width = (u16)w; mode.Height = (u16)h; mode.Depth = 8;
+	mode.HorTotal = (u16)w; mode.HorBlankSize = 1; mode.HorSyncSize = 1;
+	mode.VerTotal = (u16)h; mode.VerBlankSize = 1; mode.VerSyncSize = 1;
+	mode.Numerator = 98; mode.Denominator = 14;
+	mode.PixelClock = 30240000;
+
+	res.P96ID[0] = 'P'; res.P96ID[1] = '9'; res.P96ID[2] = '6'; res.P96ID[3] = '-'; res.P96ID[4] = '0'; res.P96ID[5] = ':';
+	p = res.Name; *p++ = 'M'; *p++ = 'a'; *p++ = 'c'; *p++ = ':';
+	put_dec(&p, w); *p++ = 'x'; put_dec(&p, h); *p = 0;
+	res.Node.name = res.Name;
+	res.DisplayID = DISPLAY_ID;
+	res.Width = (u16)w; res.Height = (u16)h;
+	res.Flags = P96F_PUBLIC;
+	res.Modes[CHUNKY] = &mode;
+	res.BoardInfo = bi;
+	{       /* AddTail(&bi->ResolutionsList, &res) */
+		struct MinList *l = &bi->ResolutionsList;
+		struct Node *n = &res.Node, *last = (struct Node *)l->tailpred;
+		n->succ = (void *)&l->tail; n->pred = last;
+		last->succ = n; l->tailpred = n;
+	}
+	save = exec_alloc(bi->MemorySize);
+	gfx = exec_openlib("graphics.library", 39);   /* never closed: the card stays loaded */
+	dbg("[Mac.card] InitCard: "); dbg(res.Name); dbg(" flags "); dbgx(bi->Flags);
+	dbg(save ? " save buffer " : " no save buffer "); dbgx((u32)save); dbg("\n");
+	return -1;
+}
+
+/* entries 0..n-1 from an RGB byte table; the DAFB index only restarts from 0 */
+static void dafb_load(const u8 *rgb, u32 n)
+{
+	u32 i;
+	DAFB_RESET = 0;
+	for (i = 0; i < n * 3; i++) DAFB_LUT = rgb[i];
+}
+
+/* the palette the cartridge's chipset renderer expects (cart/vecs.c pix()): clut_mode 1 = RGB332 set
+ * by the boot loader, else the Mac standard 8-bit CLUT (6x6x6 cube from white, ramps, black) */
+static void renderer_clut(void)
+{
+	static const u8 ramp[10] = { 0xEE, 0xDD, 0xBB, 0xAA, 0x88, 0x77, 0x55, 0x44, 0x22, 0x11 };
+	u32 i, m = RTGINFO[RI_CLUTMODE];
+	DAFB_RESET = 0;
+	for (i = 0; i < 256; i++) {
+		u8 r = 0, g = 0, b = 0;
+		if (m == 1) { r = (u8)((i >> 5) * 255 / 7); g = (u8)(((i >> 2) & 7) * 255 / 7); b = (u8)((i & 3) * 85); }
+		else if (i < 215) { r = (u8)((5 - i / 36) * 51); g = (u8)((5 - (i / 6) % 6) * 51); b = (u8)((5 - i % 6) * 51); }
+		else if (i < 225) r = ramp[i - 215];
+		else if (i < 235) g = ramp[i - 225];
+		else if (i < 245) b = ramp[i - 235];
+		else if (i < 255) r = g = b = ramp[i - 245];
+		DAFB_LUT = r; DAFB_LUT = g; DAFB_LUT = b;
+	}
+}
+
+/* Put card.S abm_wrap on top of rtg.library's AllocBitMap patch, once that patch is in (the LVO no
+ * longer jumps into Kickstart). Called from task-context callbacks: rtg.library 3.1 (42.713) and 2.0
+ * (40.3945) have both patched by the first board bitmap (CalculateBytesPerRow), which comes before
+ * any program can pass an RTG friend; 2.0 calls SetSwitch(on) only later. Under Forbid nobody calls
+ * the wrapper before abm_orig is set. */
+static void abm_install(const char *from)
+{
+	volatile u16 *lvo = (volatile u16 *)((u8 *)gfx - 918);
+	u32 cur;
+	if (abm_orig || !gfx) return;
+	exec_forbid();
+	cur = ((u32)lvo[1] << 16) | lvo[2];
+	if (!abm_orig && lvo[0] == 0x4EF9 && (cur < 0x00F80000 || cur > 0x00FFFFFF)) {
+		abm_orig = cur;
+		abm_orig = exec_setfunc(gfx, -918, (void *)abm_wrap);
+		dbg("[Mac.card] AllocBitMap wrapper for the V40 picture.datatype (at "); dbg(from);
+		dbg("), previous "); dbgx(abm_orig); dbg("\n");
+	}
+	exec_permit();
+}
+
+u32 set_switch(struct BoardInfo *bi, int state)
+{
+	u32 old = bi->MoniSwitch;
+	state = state ? 1 : 0;
+	if ((u32)state == old) return old;
+	bi->MoniSwitch = (u16)state;
+	/* task context: the renderer runs in the VIA tick and never interleaves with this */
+	exec_forbid();                             /* no task (rtg.library's pointer) draws during the copy */
+	abm_install("SetSwitch");
+	if (state) {
+		int back = saved && bi->VisibleBitMap == saved_bm;
+		RTGINFO[RI_ACTIVE] = 1;            /* renderer out first, then our picture and colours */
+		if (back) copy32((volatile u32 *)bi->MemoryBase, save, bi->MemorySize);
+		saved = 0;
+		dafb_load(&bi->CLUT[0][0], 256);
+		dbg(back ? "[Mac.card] SetSwitch on, restored bm " : "[Mac.card] SetSwitch on, bm ");
+	} else {
+		if (save) { copy32(save, (volatile u32 *)bi->MemoryBase, bi->MemorySize); saved = 1; saved_bm = bi->VisibleBitMap; }
+		renderer_clut();
+		RTGINFO[RI_ACTIVE] = 0;            /* renderer redraws everything on its next frame */
+		dbg(save ? "[Mac.card] SetSwitch off, saved bm " : "[Mac.card] SetSwitch off (no save buffer), bm ");
+	}
+	dbgx((u32)bi->VisibleBitMap); dbg("\n");
+	exec_permit();
+	return old;
+}
+
+void set_color_array(struct BoardInfo *bi, u32 start, u32 count)
+{
+	u32 end = start + count;
+	if (!bi->MoniSwitch) return;               /* loaded from bi->CLUT at the next SetSwitch(on) */
+	if (end > 256) end = 256;
+	dafb_load(&bi->CLUT[0][0], end);
+}
+
+/* Displayable bitmaps must have the Mac's row pitch; anything not wider than the screen gets it. */
+u32 calc_bpr(u32 width, u32 format)
+{
+	(void)format;
+	abm_install("CalculateBytesPerRow");
+	if (width <= RTGINFO[RI_W]) return RTGINFO[RI_ROW];
+	return (width + 15) & ~15u;
+}

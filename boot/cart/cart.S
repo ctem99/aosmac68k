@@ -1,0 +1,445 @@
+/* aos31mac68k Mac cartridge: "virtual ECS v0" (DESIGN.md D2/D3/D5, PLAN step 3).
+ * In RAM at $F00000 = CART_LOWER; stock Kickstart 3.1 40.063 at $F80000.
+ * File-grounded constants:
+ *  - DIAG_CART $1111, INITOFFSET 2, CART bounds: exec/romconstants.i, constants.i
+ *  - struct Resident layout, RTC_MATCHWORD $4AFC, RTF_COLDSTART 1: exec/resident.h
+ *  - REGSAVE = movem.l d0/d1/a0/a1/a5/a6,-(sp); IFINT = movem.l IV(a6),a1/a5; move.l a6,-(sp);
+ *    pea _LVOExitIntr(a6); jmp (a5): exec/interrupts.asm 190-235
+ *  - _LVOExitIntr = -36 (exec_lib.sfd via sfd_lvo.py); IntVects at ExecBase+$54, IV_SIZE 12
+ *    (exec/execbase.i, interrupts.i); INTB_PORTS 3, INTB_VERTB 5, INTB_EXTER 13 (hardware/intbits.i)
+ *  - VIA1 $50F00000, regs every $200: T1CL $800, IFR $1A00 (Linux asm/mac_via.h)
+ *  - qemu q800 after reset is in GLUE "A/UX mode": VIA1 -> IPL 6 (hw/m68k/q800-glue.c)
+ */
+	.equ	VIA1,     0x50F00000
+	.equ	vT1CL,    0x0800
+	.equ	vIFR,     0x1A00
+	.equ	CUSTOM,   0x00DFF000
+	.equ	LVOExitIntr, -36
+
+	.section .cart, "awx"
+	.globl	cart_start
+cart_start:
+	.word	0x1111
+	jmp	cart_early
+
+	.even
+romtag:
+	.word	0x4AFC
+	.long	romtag
+	.long	romtag_end		/* exec resumes its ROM scan here, so the next RomTag is found */
+	.byte	1		/* RTF_COLDSTART */
+	.byte	40
+	.byte	0		/* NT_UNKNOWN */
+	.byte	90		/* after exec setup, before graphics (65) */
+	.long	rt_name
+	.long	rt_id
+	.long	rt_init
+
+romtag_end:
+
+	.even
+scsitag:
+	.word	0x4AFC
+	.long	scsitag
+	.long	scsitag_end
+	.byte	1		/* RTF_COLDSTART */
+	.byte	40
+	.byte	3		/* NT_DEVICE */
+	.byte	10		/* like Kickstart's scsi.device: after expansion (110), before strap (-60) */
+	.long	scsi_name
+	.long	scsi_id
+	.long	scsi_rtinit
+scsitag_end:
+scsi_name: .asciz "macscsi.device"
+scsi_id:   .asciz "macscsi.device 40.1 (30.11.2026)\r\n"
+	.even
+scsi_rtinit:
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)
+	jsr	scsi_init
+	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	moveq	#0, %d0
+	rts
+
+rt_name: .asciz	"aos31mac68k.vecs"
+rt_id:	 .asciz	"aos31mac68k.vecs 0.3 (30.11.2026) virtual ECS/CIA v0, real-Mac handoff\r\n"
+	.even
+
+cart_early:
+	move.w	#0x2700, %sr		/* IPL 7, as the loader enters for a cold boot: a ColdReboot gets here at
+					 * its caller's level, and a VIA1 tick inside vecs_early ran on half-reset
+					 * cartridge state (cart_state) and exec's 1 KB TEMP_SUP_STACK */
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	jsr	vecs_early
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	jmp	(%a5)
+
+rt_init:
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)
+	jsr	vecs_init
+	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	moveq	#0, %d0
+	rts
+
+	.globl	l6_handler
+l6_handler:
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	lea	VIA1, %a0
+	move.b	vIFR(%a0), %d0
+	btst	#2, %d0			/* VIA1 shift register: ADB byte done */
+	beq.s	1f
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)
+	jsr	adb_sr_int
+	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	lea	VIA1, %a0
+	move.b	vIFR(%a0), %d0
+	btst	#6, %d0
+	bne.s	1f
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rte
+1:	btst	#6, %d0
+	beq.w	.Lother
+	move.b	vT1CL(%a0), %d1		/* reading T1C-L clears the T1 flag */
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)	/* sp: 44 | 16 | SR 60, PC 62, format/vector 66 */
+	moveq	#0, %d2
+	move.w	66(%sp), %d2
+	move.l	62(%sp), %d3
+	moveq	#0, %d4
+	move.w	60(%sp), %d4
+	lsr.w	#8, %d4
+	and.l	#7, %d4				/* IPL of the interrupted code */
+	move.l	%d2, -(%sp)
+	move.l	%d3, -(%sp)
+	move.l	%d4, -(%sp)
+	jsr	vecs_service		/* (ipl, pc, fv): d0 = INTREQ bit to dispatch, or -1 */
+	lea	12(%sp), %sp
+	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	tst.l	%d0
+	bmi.w	.Ldone
+	move.w	%d0, disp_bit
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	/* enter exec's dispatch for that bit exactly as exec's DOINT/IFINT would */
+	movem.l	%d0/%d1/%a0/%a1/%a5/%a6, -(%sp)	/* REGSAVE */
+	move.l	4.w, %a6
+	move.w	disp_bit, %d1
+	move.w	%d1, %d0
+	mulu.w	#12, %d0
+	lea	0x54(%a6), %a0
+	add.w	%d0, %a0			/* &IntVects[bit] */
+	movem.l	(%a0), %a1/%a5			/* IV_DATA, IV_CODE */
+	moveq	#1, %d0
+	lsl.l	%d1, %d0
+	move.l	%d0, %d1			/* d1 = INTF mask, as DOINT leaves it */
+	lea	CUSTOM, %a0
+	move.l	%a5, %d0
+	beq.w	.Lnoserver
+	move.l	%a6, -(%sp)
+	pea	LVOExitIntr(%a6)
+	move.w	disp_sr, %sr			/* run the Amiga handler at its own level, so ticks nest */
+	jmp	(%a5)
+.Lnoserver:
+	movem.l	(%sp)+, %d0/%d1/%a0/%a1/%a5/%a6
+	rte
+.Lother:
+	and.b	#0x7f, %d0
+	move.b	%d0, vIFR(%a0)		/* clear any other VIA1 flag (1 bits clear) */
+.Ldone:
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rte
+
+/* ICR read-clear stubs (8520 ICR reads clear the flags; RAM cells cannot).
+ * The early hook rewrites every "move.b $BFED01.l,Dn" / "move.b $BFDD00.l,Dn" (6 bytes) in the
+ * Kickstart image in RAM into "jsr icr_rd_{a,b}_dn.l" (6 bytes). Each stub: read, clear, set CCR
+ * like the original MOVE (tst.b), return. */
+	.macro	ICRSTUB cia, addr, n
+	.globl	icr_rd_\cia\()_d\n
+icr_rd_\cia\()_d\n:
+	move.b	\addr, %d\n
+	clr.b	\addr
+	or.b	%d\n, icr_taken_\cia	/* tell vecs_service() which flags were consumed */
+	tst.b	%d\n
+	rts
+	.endm
+	.irp	n, 0,1,2,3,4,5,6,7
+	ICRSTUB	a, 0x00BFED01, \n
+	.endr
+	.irp	n, 0,1,2,3,4,5,6,7
+	ICRSTUB	b, 0x00BFDD00, \n
+	.endr
+	.globl	icr_stubs_a, icr_stubs_b
+	.even
+icr_stubs_a:	.long icr_rd_a_d0, icr_rd_a_d1, icr_rd_a_d2, icr_rd_a_d3, icr_rd_a_d4, icr_rd_a_d5, icr_rd_a_d6, icr_rd_a_d7
+icr_stubs_b:	.long icr_rd_b_d0, icr_rd_b_d1, icr_rd_b_d2, icr_rd_b_d3, icr_rd_b_d4, icr_rd_b_d5, icr_rd_b_d6, icr_rd_b_d7
+
+/* Privileged helpers for code exec runs in user mode (resident init runs in the exec task, user mode):
+ * exec Supervisor() (LVO -30) runs a5 in supervisor mode, d0-d7/a0-a4 pass through, ends with RTE. */
+	.globl	super_dtt1
+super_dtt1:			/* void super_dtt1(u32 value) */
+	move.l	4(%sp), %d0
+	movem.l	%a5-%a6, -(%sp)
+	move.l	4.w, %a6
+	lea	1f(%pc), %a5
+	jsr	-30(%a6)
+	movem.l	(%sp)+, %a5-%a6
+	rts
+1:	movec	%d0, %dtt1
+	cpusha	%bc
+	rte
+	.globl	super_flush
+super_flush:			/* void super_flush(void): push and invalidate both caches */
+	movem.l	%a5-%a6, -(%sp)
+	move.l	4.w, %a6
+	lea	1f(%pc), %a5
+	jsr	-30(%a6)
+	movem.l	(%sp)+, %a5-%a6
+	rts
+1:	cpusha	%bc
+	rte
+
+/* 68040 MMU on (through Supervisor, since resident init runs in user mode):
+ * void mmu_on(u32 root, u32 tt0, u32 tt1): URP=SRP=root, DTT0=ITT0=tt0, DTT1=ITT1=tt1, TC=$8000 (E, 4K) */
+	.globl	mmu_on
+mmu_on:
+	movem.l	%d2-%d3/%a5-%a6, -(%sp)
+	move.l	20(%sp), %d0
+	move.l	24(%sp), %d2
+	move.l	28(%sp), %d3
+	move.l	4.w, %a6
+	lea	1f(%pc), %a5
+	jsr	-30(%a6)
+	movem.l	(%sp)+, %d2-%d3/%a5-%a6
+	rts
+1:	ori.w	#0x0700, %sr
+	cpusha	%bc
+	pflusha
+	movec	%d0, %urp
+	movec	%d0, %srp
+	movec	%d2, %dtt0
+	movec	%d2, %itt0
+	movec	%d3, %dtt1
+	movec	%d3, %itt1
+	move.l	#0x8000, %d0
+	movec	%d0, %tc
+	pflusha
+	cinva	%bc
+	rte
+
+/* access fault (vector 2): custom-page writes are emulated, everything else goes on to the old vector */
+	.globl	acc_fault, acc_orig
+acc_fault:
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	pea	16(%sp)
+	jsr	acc_fault_c
+	addq.l	#4, %sp
+	tst.l	%d0
+	beq.s	1f
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rte
+1:	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	move.l	acc_orig, -(%sp)
+	rts
+
+/* trace (vector 9): end of a traced MOVEM to the custom page */
+	.globl	trace_hook, trace_orig
+trace_hook:
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	pea	16(%sp)
+	jsr	trace_c
+	addq.l	#4, %sp
+	tst.l	%d0
+	beq.s	1f
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rte
+1:	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	move.l	trace_orig, -(%sp)
+	rts
+
+/* u32 lvo_call(u32 base, s32 lvo, u32 regs[6] = d0, d1, a0, a1, a2, a3) */
+	.globl	lvo_call
+lvo_call:
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)		/* 44 bytes */
+	move.l	48(%sp), %a6
+	move.l	52(%sp), %d2
+	move.l	56(%sp), %a4
+	movem.l	(%a4), %d0-%d1/%a0-%a3
+	jsr	0(%a6, %d2.l)
+	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	rts
+
+/* macscsi.device function vectors (MakeLibrary, -1 terminated): Open, Close, Expunge, Null, BeginIO, AbortIO */
+	.globl	dev_vectors
+	.even
+dev_vectors:
+	.long	dev_open, dev_close, dev_expunge, dev_null, dev_beginio, dev_abortio, -1
+dev_open:			/* a6 device, a1 ioreq, d0 unit, d1 flags */
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)
+	move.l	%d1, -(%sp)
+	move.l	%d0, -(%sp)
+	move.l	%a1, -(%sp)
+	move.l	%a6, -(%sp)
+	jsr	dev_open_c
+	lea	16(%sp), %sp
+	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	rts
+dev_close:			/* a6 device, a1 ioreq; returns seglist (0) */
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)
+	move.l	%a1, -(%sp)
+	move.l	%a6, -(%sp)
+	jsr	dev_close_c
+	addq.l	#8, %sp
+	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	rts
+dev_beginio:			/* a6 device, a1 ioreq */
+	movem.l	%d0-%d7/%a0-%a6, -(%sp)
+	move.l	%a1, -(%sp)
+	move.l	%a6, -(%sp)
+	jsr	dev_beginio_c
+	addq.l	#8, %sp
+	movem.l	(%sp)+, %d0-%d7/%a0-%a6
+	rts
+	.globl	scsi_task_entry
+scsi_task_entry:		/* AddTask initial PC: a C loop that never returns */
+	jsr	scsi_task
+	bra.s	scsi_task_entry
+dev_expunge:
+dev_null:
+dev_abortio:			/* commands complete synchronously: nothing to abort */
+	moveq	#0, %d0
+	rts
+
+/* DiagArea for strap's BootPoint boot (expansion/configregs.i DiagArea; values as
+ * scsidisk/init.asm DiagTable): DAC_WORDWIDE+DAC_CONFIGTIME, da_BootPoint calls dos.library's
+ * RomTag init so DOS boots from the eb_MountList node strap put first. */
+	.globl	diag_area
+	.even
+diag_area:
+	.byte	0x90, 0			/* da_Config, da_Flags */
+	.word	0			/* da_Size */
+	.word	0			/* da_DiagPoint */
+	.word	boot_point - diag_area	/* da_BootPoint */
+	.word	boot_name - diag_area	/* da_Name */
+	.word	0, 0
+boot_point:			/* a6 = SysBase */
+	lea	dos_name(%pc), %a1
+	jsr	-96(%a6)		/* FindResident */
+	tst.l	%d0
+	beq.s	1f
+	move.l	%d0, %a0
+	move.l	22(%a0), %a0		/* RT_INIT */
+	jsr	(%a0)
+1:	rts
+boot_name: .asciz "macscsi.device"
+	.even
+dos_name:  .asciz "dos.library"
+	.even
+
+/* Exception reporter: print, then continue into the handler exec installed (exc_report returns it). */
+	.globl	exc_hook
+exc_hook:
+	subq.l	#4, %sp
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	pea	20(%sp)
+	jsr	exc_report
+	addq.l	#4, %sp
+	move.l	%d0, 16(%sp)
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rts
+
+/* exec Alert() (LVO -108) hook: print the alert number and caller, then the original */
+	.globl	alert_hook
+alert_hook:
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	move.l	16(%sp), -(%sp)
+	move.l	%d7, -(%sp)
+	jsr	alert_report
+	addq.l	#8, %sp
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	move.l	alert_orig, -(%sp)
+	rts
+
+/* exec Supervisor() (LVO -30) hook. 68040.library 37.30 probes the MMU with a supervisor routine
+ * starting "movec dtt1,d1; and.b #$9f,d1" (4E7A 1007 C23C 009F): it sets DTT1 copyback and returns
+ * nonzero when an MMU exists, after which the library installs its own Amiga-only page tables and
+ * clears all TT registers (lib offsets $5EE, $9F4A, $646). Answer that probe with 0 ("68EC040, no MMU")
+ * so the MMU, the TT registers and the Mac I/O mapping stay with the cartridge. */
+	.globl	super_hook, super_orig
+super_hook:
+	cmp.l	#0x4E7A1007, (%a5)
+	bne.s	1f
+	cmp.l	#0xC23C009F, 4(%a5)
+	bne.s	1f
+	addq.l	#1, super_probe_c
+	moveq	#0, %d0
+	rts
+1:	move.l	super_orig, -(%sp)
+	rts
+
+/* Mac level 5 (GLUE A/UX mapping: the sound chip): acknowledge it at IPL 7 (vecs.c l5_service) */
+	.globl	l5_handler
+l5_handler:
+	move.w	#0x2700, %sr
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	jsr	l5_service
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rte
+
+/* Mac device interrupts at levels 2-4 (GLUE A/UX mapping): count, try to silence, return */
+	.globl	macirq_hook
+macirq_hook:
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	moveq	#0, %d0
+	move.w	22(%sp), %d0
+	move.l	%d0, -(%sp)
+	jsr	macirq_report
+	addq.l	#4, %sp
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rte
+
+/* Joystick layer (adb.c joy_hook): exec AddLibrary wrapper and lowlevel.library ReadJoyPort.
+ * addlib_hook: AddLibrary(a1 = library), a6 = SysBase; runs exec's original, then joy_newlib(lib),
+ * which patches ReadJoyPort when the library is lowlevel.library. Registers as exec leaves them. */
+	.globl	addlib_hook, addlib_orig
+addlib_hook:
+	move.l	%a1, -(%sp)
+	move.l	addlib_orig, %a0
+	jsr	(%a0)
+	move.l	(%sp)+, %a1
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	move.l	%a1, -(%sp)
+	jsr	joy_newlib
+	addq.l	#4, %sp
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rts
+/* ULONG ReadJoyPort(d0 = port), a6 = LowLevelBase: port 1 from the layer while it is on (joy_readport),
+ * everything else from the original function */
+	.globl	ll_readjoyport, ll_readjoyport_orig
+ll_readjoyport:
+	tst.b	joy_on
+	beq.s	1f
+	cmp.l	#1, %d0
+	bne.s	1f
+	movem.l	%d1/%a0-%a1, -(%sp)
+	jsr	joy_readport
+	movem.l	(%sp)+, %d1/%a0-%a1
+	rts
+1:	move.l	ll_readjoyport_orig, -(%sp)
+	rts
+	.even
+addlib_orig:		.long	0
+ll_readjoyport_orig:	.long	0
+
+	.section .cartbss, "aw"
+	.globl	icr_taken_a, icr_taken_b
+icr_taken_a:	.byte	0
+icr_taken_b:	.byte	0
+	.even
+	.globl	alert_orig
+alert_orig:	.long	0
+acc_orig:	.long	0
+super_orig:	.long	0
+	.globl	super_probe_c
+super_probe_c:	.long	0
+trace_orig:	.long	0
+	.globl	disp_bit
+disp_bit:	.word	0
+	.even
+

@@ -1,0 +1,53 @@
+/* aos31mac68k boot settings (stage 2, bootcfg.c): the settings block on the boot disk and the HWINFO
+ * words that hand the settings to the cartridge. They are edited in Kickstart's Early Startup
+ * Control (the cartridge's fork, cart/bootmenu/: hold the mouse button while Kickstart starts),
+ * which keeps them in HWINFO across its ColdReboot and writes this block on "Save".
+ *
+ * Boot settings (struct cfg): the built-in defaults (this build's chip set, all RAM, P96 on,
+ * joystick layer off / CD32 layout / keypad keys, serial defaults), or the settings block when it
+ * holds valid settings. Stage 2 hands them over in HWINFO format 3:
+ *   [17] bits 0-1 chip set (0 = the cartridge build's default, 1 OCS, 2 ECS, 3 AGA),
+ *        bit 8 P96 Mac.card off, bit 9 joystick layer on at startup,
+ *        bits 12-13 joystick layout (0 1 Button, 1 2 Buttons, 2 CD32),
+ *        bits 16-17 source (0 built-in defaults, 1 saved on the boot disk, 2 Early Startup Control);
+ *   [18] fast RAM limit in bytes ($FFFFFFFF = all, $800000 = 8 MB, 0 = chip RAM only);
+ *   [19..21] joystick keys, raw ADB key codes, one byte each, MSB first: up down left right /
+ *        red blue green yellow / play forward reverse $FF ($FF = no key);
+ *   [22] bit 1: the Mac mouse button was down at takeover (stage 2 reads MBState last thing; an ADB
+ *        mouse reports changes only, so the cartridge would not learn of a button held since then);
+ *   [23] LBA of the settings block (0 = none), for the Early Startup Control's "Save";
+ *   [48] serial (read by serial.device; [48..55] are reserved for serial): bits 0-1 debug console
+ *        (0 = default: on, printer port B on the real-Mac path; 1 = off, the printer port is free for
+ *        serial.device unit 1), bits 8-15 default baud index (0 9600, 1 110, 2 300, 3 600, 4 1200,
+ *        5 2400, 6 4800, 7 14400, 8 19200, 9 28800, 10 38400, 11 57600; others 9600), other bits 0
+ *        (cart/devices/serial.c);
+ *   [63] used by the cartridge (cart_state, ColdReboot).
+ * Settings block: one 512-byte block of the AOS31_Payload partition that mkimage.py reserves (its
+ * last block; LBA in the stage 2 header at +32). Longs: [0] 'AOSC', [1] version 1, [2] chip set
+ * (1..3), [3] memory (0 all, 1 8 MB fast, 2 chip only), [4] flags (bit 0 P96 off, bit 1 joystick layer
+ * on), [5] joystick layout, [6..8] joystick keys as HWINFO[19..21], [9] serial as HWINFO[48],
+ * [10] ~(sum of [0..9]); a text tag at byte 64. Anything else in that block (an image built before
+ * the block existed: zeros) means "not saved". */
+#ifndef BOOTCFG_H
+#define BOOTCFG_H
+enum { CS_DEFAULT, CS_OCS, CS_ECS, CS_AGA };
+enum { MEM_MAX, MEM_8MB, MEM_CHIP };
+#define CFG_NOP96  1
+#define CFG_JOYON  2
+#define CFG_MAGIC  0x414F5343          /* 'AOSC' */
+#define SRC_DEFAULT 0
+#define SRC_SAVED   1
+#define SRC_MENU    2           /* Early Startup Control (set by the cartridge fork) */
+
+struct cfg {
+	u32 chipset, mem, flags, layout;
+	u8 keys[12];                      /* 11 used, raw ADB codes */
+	u32 ser;                          /* HWINFO[48] */
+};
+
+
+void cfg_defaults(struct cfg *c, u32 def_chipset);
+int  cfg_load(u32 scsi_id, u32 lba, struct cfg *c);      /* 1 = a valid saved block, 0 = none, < 0 = read error */
+int  cfg_button(void);                                    /* Mac mouse button down (MBState) */
+void cfg_hwinfo(const struct cfg *c, int src, u32 *hw);   /* fill HWINFO[17..21] and [48] */
+#endif

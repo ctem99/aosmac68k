@@ -1,0 +1,97 @@
+# boot/: real-Mac boot image (BlueSCSI)
+
+Builds out/HD00_512.hda, an Apple Partition Map disk that a 68040 Mac ROM boots from SCSI. Its boot
+blocks load stock Kickstart 3.1 (40.063) plus the aos31mac68k cartridge and hand the machine to
+exec (DESIGN.md D3, D4).
+
+| Step | What runs | Source |
+|---|---|---|
+| ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition | Mac ROM (SuperMario StartBoot.a) |
+| stage 1 | Boot blocks: 32-bit mode check, NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method) | stage1.S |
+| stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy, jump $F800D2 | stage2.c, stage2.S |
+| macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting | cart/scsi.c |
+| cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables for the low 16 MB and every RAM chunk, all RAM outside the reserved ranges as fast RAM, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
+
+## Build
+
+    make            # needs m68k-elf-gcc/binutils and hfsutils (hformat); AGA chip set (Alice/Lisa)
+    make ocs        # the same with the OCS chip set: out/ocs/HD00_512.hda, out/ocs/vecs.elf
+
+- The driver partition (blocks 64-95) is copied from the A/UX 3.1 disk in
+  resources/os/hddump/appleaux/AUX31; that is the "Macintosh" Apple_Driver.
+- Stage 2 must be position independent. The Makefile links it at two addresses and the two
+  binaries must be identical.
+
+## Use
+
+- Requirements: a 68040 Mac with at least 16 MB of RAM (Kickstart sits at $F80000).
+- File name: HD00_512.hda = SCSI ID 0, LUN 0, 512-byte sectors (BlueSCSI naming).
+- Leave the floppy drive empty.
+- If the Mac is in 24-bit mode, stage 1 sets 32-bit addressing in PRAM ($8A |= 5, as EMILE does)
+  and restarts once.
+- Serial: 9600 8N1, the same text on both mini-DIN-8 ports (modem = SCC A, printer = SCC B).
+- Screen: stage 2 paints black bands near the top as it progresses (1: screen found, 2: checks
+  passed, 3: takeover). Three bands lower down mean it stopped before the takeover; serial says why.
+- SysError IDs from stage 1: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read,
+  105 SCSI status, 106 payload magic.
+
+## Early Startup Control and boot settings
+
+Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
+button state over in HWINFO[22]): the cartridge's fork of Kickstart 3.1's Early Startup Control
+(cart/bootmenu/, built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module)
+opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory
+Maximum/8 MB/Chip Only, Picasso96 Enabled/Disabled), Joystick Options (keyboard joystick on port 2:
+layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
+lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
+baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
+them. Save also writes them to the reserved last block of the AOS31_Payload partition (bootcfg.h),
+which stage 2 reads at every Mac startup. With the debug console disabled, stage 2 and the
+cartridge print nothing.
+
+ColdReboot works: the early hook enters exec like a cold boot and refits the Kickstart checksum;
+the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting Mac OS from another
+disk (would need the Mac's SCSI probing and xPRAM startup device written from the Amiga side, then
+a jump back into the Mac ROM), CD32 pad serial protocol (programs clocking the pad themselves).
+
+## Expected serial output
+
+    ==== aos31mac68k stage 2 loader v0 ...
+    [s2] ... machine facts ...
+    [s2] taking over in 3 s ......
+    [vecs] cartridge early hook (exec coldstart), boot #01
+    [vecs] ICR reads rewritten to read-clear stubs: 02
+    [vecs] resident init: fb ...
+    [vecs] MMU on: custom-chip writes trapped (D2), blitter emulated
+    [vecs] first VIA1 tick via vector offset 078 (level 6: GLUE A/UX mapping)
+    [vecs] frame ... cop2 00035fe8 ...         (strap's insert-disk view)
+    [hb] t ... frame ... wr ... blit ...       (every 5 s)
+
+The screen then shows Kickstart 3.1's insert-disk picture (purple background, rainbow checkmark,
+disk going into the drive).
+
+A boot # that keeps counting up means exec is rebooting itself; [exc] / [alert] lines say why.
+
+## Releases
+
+- release/v0.1: boot path and takeover only.
+- release/v0.2: Kickstart 3.1 insert-disk screen (see its NOTES.md).
+- release/v0.3: v0.2 plus the serial give-up fix.
+- release/v0.4: Workbench 3.1 from a second SCSI disk (an HDF image as HD10_512.hda); see its NOTES.md.
+
+## Bench
+
+The same image on qemu with the real ROM:
+
+    qemu-system-m68k -M q800 -m 32 -bios "<Quadra 800 ROM F1ACAD13>" \
+      -device scsi-hd,scsi-id=0,drive=hd0 -drive if=none,id=hd0,file=out/HD00_512.hda,format=raw,snapshot=on \
+      -serial file:A.log -serial file:B.log -display cocoa
+
+Runs are in runs/ (drive.py layout).
+
+Serial: cart/devices/serial.c is serial.device (unit 0 = modem port; unit 1 = printer port when the
+debug console is off; the HWINFO[48] boot-selector word is described there). Test: `make sertest`,
+copy out/sertest to the Workbench disk and run it, then on the host
+`python3 bench/sertest_host.py tcp:127.0.0.1:PORT` (qemu: `-chardev socket,id=sa,host=127.0.0.1,port=PORT,server=on,wait=off
+-serial chardev:sa -serial file:B.log`) or `python3 bench/sertest_host.py /dev/cu.usbserial-X` (a
+serial adapter on the Mac's modem port, 9600 8N1).

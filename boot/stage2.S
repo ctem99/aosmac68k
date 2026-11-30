@@ -1,0 +1,209 @@
+/* aos31mac68k stage 2 entry + takeover (position independent; loaded anywhere by stage 1).
+ * Header layout is read by stage1.S (magic at +4) and filled by mkimage.py. */
+	.section .text.entry, "ax"
+	.globl	_start
+_start:
+	bra.w	1f
+	.long	0x414F5342		/* +4  'AOSB' */
+hdr_alloc:	.long	0		/* +8  total bytes incl. bss (mkimage.py) */
+hdr_cart_off:	.long	0		/* +12 offset of cart image in the payload */
+hdr_cart_len:	.long	0		/* +16 */
+hdr_ks_off:	.long	0		/* +20 offset of the 512K Kickstart */
+hdr_ks_len:	.long	0		/* +24 */
+hdr_file_len:	.long	0		/* +28 payload file bytes */
+hdr_cfg_lba:	.long	0		/* +32 absolute LBA of the boot settings block (bootcfg.h), 0 = none */
+1:	move.l	%d0, -(%sp)		/* SCSI ID */
+	pea	_start(%pc)		/* base */
+	bsr.l	stage2_main
+	addq.l	#8, %sp
+2:	bra.s	2b
+
+	.text
+/* u32 ptest_r(u32 addr): 68040 PTESTR with DFC = 5 (supervisor data); returns MMUSR */
+	.globl	ptest_r
+ptest_r:
+	move.l	4(%sp), %a0
+	moveq	#5, %d1
+	movec	%d1, %dfc
+	ptestr	(%a0)
+	movec	%mmusr, %d0
+	rts
+
+	.globl	get_tc
+get_tc:	movec	%tc, %d0
+	rts
+	.globl	get_vbr
+get_vbr: movec	%vbr, %d0
+	rts
+	.globl	get_cacr
+get_cacr: movec	%cacr, %d0
+	rts
+	.globl	get_sr
+get_sr:	moveq	#0, %d0
+	move.w	%sr, %d0
+	rts
+	.globl	get_tt
+get_tt:	/* get_tt(u32 *out4): itt0 itt1 dtt0 dtt1 */
+	move.l	4(%sp), %a0
+	movec	%itt0, %d0
+	move.l	%d0, (%a0)+
+	movec	%itt1, %d0
+	move.l	%d0, (%a0)+
+	movec	%dtt0, %d0
+	move.l	%d0, (%a0)+
+	movec	%dtt1, %d0
+	move.l	%d0, (%a0)+
+	rts
+
+/* Mac traps (OS traps: results in d0/a0) */
+	.globl	mac_gestalt
+mac_gestalt:		/* long mac_gestalt(u32 sel, u32 *resp) */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	.short	0xA1AD			/* _Gestalt */
+	move.l	16(%sp), %a1
+	move.l	%a0, (%a1)
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_control
+mac_control:		/* short mac_control(void *pb) */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %a0
+	.short	0xA004			/* _Control */
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+
+/* long scsi_io(u32 id, const u8 *cdb, u32 cdblen, void *buf, u32 len, u32 write): one command through
+ * the SCSI Manager as stage1.S does it: SCSIGet, SCSISelect(id), SCSICmd(cdb, cdblen), SCSIRead or
+ * SCSIWrite with a scInc + scStop TIB (when len), SCSIComplete (300 ticks). Selectors SCSI.a: Get 1,
+ * Select 2, Cmd 3, Complete 4, Read 5, Write 6. Returns 0 (status GOOD), the status byte & $1E, or
+ * -1 SCSIGet, -2 SCSISelect (no device), -3 SCSICmd, -4 data transfer, -5 SCSIComplete. */
+	.globl	scsi_io
+scsi_io:
+	movem.l	%d2-%d7/%a2-%a4, -(%sp)		/* 36 bytes */
+	lea	-24(%sp), %sp			/* TIB +0..19, stat +20, msg +22 */
+	move.l	%sp, %a4
+	move.l	64(%sp), %d3			/* id */
+	move.l	68(%sp), %a2			/* cdb */
+	move.l	72(%sp), %d4			/* cdb length */
+	move.l	80(%sp), %d5			/* data length */
+	move.l	84(%sp), %d6			/* write */
+	move.w	#1, (%a4)			/* scInc buf, len */
+	move.l	76(%sp), 2(%a4)
+	move.l	%d5, 6(%a4)
+	move.w	#7, 10(%a4)			/* scStop */
+	clr.l	12(%a4)
+	clr.l	16(%a4)
+	clr.l	20(%a4)
+	moveq	#-1, %d7
+	clr.w	-(%sp)
+	move.w	#1, -(%sp)
+	.short	0xA815				/* SCSIGet */
+	move.w	(%sp)+, %d0
+	bne.s	9f
+	moveq	#-2, %d7
+	clr.w	-(%sp)
+	move.w	%d3, -(%sp)
+	move.w	#2, -(%sp)
+	.short	0xA815				/* SCSISelect */
+	move.w	(%sp)+, %d0
+	bne.s	9f
+	moveq	#-3, %d7
+	clr.w	-(%sp)
+	move.l	%a2, -(%sp)
+	move.w	%d4, -(%sp)
+	move.w	#3, -(%sp)
+	.short	0xA815				/* SCSICmd */
+	move.w	(%sp)+, %d0
+	bne.s	5f
+	moveq	#0, %d7
+	tst.l	%d5
+	beq.s	5f
+	clr.w	-(%sp)
+	move.l	%a4, -(%sp)
+	moveq	#5, %d0				/* SCSIRead */
+	tst.l	%d6
+	beq.s	1f
+	moveq	#6, %d0				/* SCSIWrite */
+1:	move.w	%d0, -(%sp)
+	.short	0xA815
+	move.w	(%sp)+, %d0
+	beq.s	5f
+	moveq	#-4, %d7
+5:	clr.w	-(%sp)
+	pea	20(%a4)
+	pea	22(%a4)
+	move.l	#300, -(%sp)
+	move.w	#4, -(%sp)
+	.short	0xA815				/* SCSIComplete */
+	move.w	(%sp)+, %d0
+	beq.s	6f
+	tst.l	%d7
+	bne.s	9f
+	moveq	#-5, %d7
+	bra.s	9f
+6:	moveq	#0, %d0
+	move.w	20(%a4), %d0
+	and.w	#0x1E, %d0			/* status byte: GOOD 0, CHECK CONDITION 2 */
+	beq.s	9f
+	move.l	%d0, %d7
+9:	move.l	%d7, %d0
+	lea	24(%sp), %sp
+	movem.l	(%sp)+, %d2-%d7/%a2-%a4
+	rts
+
+/* void takeover(struct handoff *h) - never returns.
+ * handoff: +0 cart src, +4 cart len, +8 ks src, +12 ks len, +16 hwinfo src (256 bytes), +20 stack top.
+ * All sources must be identity mapped (checked by stage2_main with PTESTR before calling). */
+	.globl	takeover
+takeover:
+	move.l	4(%sp), %a2
+	ori.w	#0x0700, %sr
+	cpusha	%bc
+	moveq	#0, %d0
+	movec	%d0, %cacr
+	cinva	%bc
+	pflusha
+	movec	%d0, %tc		/* MMU off: from here on, physical addresses */
+	movec	%d0, %itt0
+	movec	%d0, %itt1
+	movec	%d0, %dtt0
+	movec	%d0, %dtt1
+	pflusha
+	movec	%d0, %vbr
+	move.l	20(%a2), %sp
+	/* zero $A00000-$FFFFFF: CIA/custom/Gayle/RTC/autoconfig cells, cart space, ROM space */
+	move.l	#0x00A00000, %a0
+	move.l	#0x01000000, %a1
+	moveq	#0, %d0
+1:	move.l	%d0, (%a0)+
+	cmp.l	%a1, %a0
+	blo.s	1b
+	/* cart -> $F00000 */
+	move.l	0(%a2), %a0
+	move.l	4(%a2), %d1
+	move.l	#0x00F00000, %a1
+2:	move.l	(%a0)+, (%a1)+
+	subq.l	#4, %d1
+	bgt.s	2b
+	/* Kickstart -> $F80000 */
+	move.l	8(%a2), %a0
+	move.l	12(%a2), %d1
+	move.l	#0x00F80000, %a1
+3:	move.l	(%a0)+, (%a1)+
+	subq.l	#4, %d1
+	bgt.s	3b
+	/* hwinfo -> $F7F000 */
+	move.l	16(%a2), %a0
+	move.l	#0x00F7F000, %a1
+	move.w	#63, %d1
+4:	move.l	(%a0)+, (%a1)+
+	dbra	%d1, 4b
+	/* low memory: no stale ExecBase at 4 (exec would try a warm start) */
+	move.l	#0x400, %a0
+5:	clr.l	-(%a0)
+	cmp.l	#0, %a0
+	bne.s	5b
+	jmp	0x00F800D2		/* exec ColdStart (coldstart.asm: must be $xx00D2) */

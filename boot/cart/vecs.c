@@ -1,0 +1,1481 @@
+/* aos31mac68k "virtual ECS/CIA v0": bootinfo, SCC console, VIA1 timer service, virtual CIA timers/TOD,
+ * interrupt selection, copper/bitplane renderer. boot/cart fork: real-Mac handoff (HWINFO), dual SCC,
+ * exception/Alert/heartbeat diagnostics, depth-aware pixels.
+ * Custom register offsets: AmigaOS 3.1 v40/include/hardware/custom.i (vposr 4, vhposr 6, cop1lc $80,
+ * diwstrt $8E, diwstop $90, ddfstrt $92, ddfstop $94, bplpt $E0, bplcon0 $100, bpl1mod $108,
+ * bpl2mod $10A, color $180). Bootinfo: Linux uapi/asm/bootinfo.h + bootinfo-mac.h; qemu q800.c puts it
+ * at (end of the highest ELF segment + 1) & ~1 = $1000000 for this image.
+ * CIA: CIA-A reg n at $BFE001 + n*$100, CIA-B reg n at $BFD000 + n*$100 (hardware/cia.i naming);
+ * regs 4 TALO 5 TAHI 6 TBLO 7 TBHI 8 TODLO 9 TODMID A TODHI D ICR E CRA F CRB. */
+#include "vecs.h"
+#define VIA1 ((volatile u8 *)0x50F00000)
+#define vT1CL 0x0800
+#define vT1CH 0x0A00
+#define vT1LL 0x0C00
+#define vT1LH 0x0E00
+#define vT2CL 0x1000
+#define vT2CH 0x1200
+#define vACR  0x1600
+#define vIFR  0x1A00
+#define vIER  0x1C00
+#define CIAA(n) (*(volatile u8 *)(0x00BFE001 + (n) * 0x100))
+#define CIAB(n) (*(volatile u8 *)(0x00BFD000 + (n) * 0x100))
+
+extern void l6_handler(void);
+extern volatile u8 icr_taken_a, icr_taken_b;
+extern volatile u8 mouse_x, mouse_y, mouse_left, mouse_right;
+extern volatile u32 adb_keys_c, adb_mouse_c, adb_sr_c, adb_replies_c, adb_btn_c;
+extern volatile u8 adb_last_status, adb_last_state;
+int key_pop(void);
+void adb_init(void);
+void adb_tick(void);
+
+static u32 fb, fbrow, fbw, fbh, fbdepth, scc;
+static u32 ram_size;                /* bytes of Mac RAM (HWINFO[12] or the first bootinfo BI_MEMCHUNK) */
+/* Physical RAM chunks (start, size; page aligned, ascending, merged): HWINFO[24..40] from the loader,
+ * or the bootinfo BI_MEMCHUNK records on the qemu -kernel bench. mmu_enable() maps them and may
+ * shorten the list (tables full, I/O space); what is left is RAM the cartridge may touch. */
+#define MAXCK 8
+static u32 ck[2 * MAXCK];
+static int ck_n;
+static void ck_add(u32 s, u32 len)
+{
+	u32 e = (s + len) & ~0xFFFu;
+	int i, j, k;
+	s = (s + 0xFFF) & ~0xFFFu;
+	if (e <= s) return;
+	for (i = 0; i < ck_n; i++) {
+		u32 cs = ck[2 * i], ce = cs + ck[2 * i + 1];
+		if (e < cs) break;
+		if (s <= ce) {
+			if (s < cs) cs = s;
+			if (e > ce) ce = e;
+			for (j = i + 1; j < ck_n && ck[2 * j] <= ce; j++)
+				if (ck[2 * j] + ck[2 * j + 1] > ce) ce = ck[2 * j] + ck[2 * j + 1];
+			ck[2 * i] = cs; ck[2 * i + 1] = ce - cs;
+			for (k = j; k < ck_n; k++) { ck[2 * (k - j + i + 1)] = ck[2 * k]; ck[2 * (k - j + i + 1) + 1] = ck[2 * k + 1]; }
+			ck_n -= j - (i + 1);
+			return;
+		}
+	}
+	if (ck_n == MAXCK) return;
+	for (j = ck_n; j > i; j--) { ck[2 * j] = ck[2 * j - 2]; ck[2 * j + 1] = ck[2 * j - 1]; }
+	ck[2 * i] = s; ck[2 * i + 1] = e - s; ck_n++;
+}
+/* a lies in memory the diagnostics may read: the low 16 MB or a mapped RAM chunk */
+static int ram_addr(u32 a)
+{
+	int i;
+	if (a < 0x01000000) return 1;
+	for (i = 0; i < ck_n; i++) if (a - ck[2 * i] < ck[2 * i + 1]) return 1;
+	return 0;
+}
+static u32 renders;
+volatile u32 frames_c, ticks_c;
+
+/* Real-Mac handoff block written by the boot loader (boot/stage2.c) at $F7F000, in cart space that
+ * exec neither scans for code nor allocates. Absent on the qemu -kernel bench (RAM there is zero).
+ * Layout (stage2.c header): [1] format, [3..7] framebuffer, [8..10] SCC/VIA1/VIA2, [12] RAM size,
+ * [13] boot count, [14] render divisor, [15] CLUT mode, [16] SCSI ID, [24] RAM chunk count,
+ * [25..40] chunks; format 3 adds the boot settings (Early Startup Control, bootcfg.h): [17] chip set /
+ * P96 / joystick flags, [18] fast RAM limit, [19..21] joystick keys, [22] bit 1 Mac mouse button
+ * down at takeover, [23] settings block LBA; [48..55] serial (serial.device); [63] cart_state. */
+#define HWINFO ((volatile u32 *)0x00F7F000)
+#define HW_MAGIC 0x414F5348          /* 'AOSH' */
+static int have_hw, dual_scc, clut_mode, cons_off;
+static u32 render_div = 1;
+static u32 fast_limit = 0xFFFFFFFF;  /* bytes of fast RAM add_fast_ram may add (boot settings) */
+static int rtg_off;                  /* boot settings: P96 Mac.card off (RTGINFO stays without magic) */
+
+/* ---- P96 Mac.card (boot/p96/) info block: fixed address in the same exec-ignored cart page as HWINFO.
+ * Filled in vecs_init on both boot paths; the card reads [1..5,7] in FindCard/InitCard and writes [6]
+ * from SetSwitch. [0] 'RTGI', [1] fb, [2] bytes/row, [3] width, [4] height, [5] depth,
+ * [6] rtg_active (card-owned: 1 = the RTG screen owns the framebuffer, chipset renderer stays out),
+ * [7] clut_mode (what the chipset renderer expects back), [8] puts_, [9] hex (debug console). */
+#define RTGINFO ((volatile u32 *)0x00F7F100)
+#define RTG_MAGIC 0x52544749         /* 'RTGI' */
+
+/* ---- sound chip (ASC/EASC, $50F14000: Linux ASC_BASE, qemu q800.c) interrupt ----
+ * In the GLUE A/UX interrupt mapping this cartridge selects (VIA1 PB6 low), the sound chip has a CPU
+ * level of its own, 5 (qemu hw/m68k/q800-glue.c, NetBSD: 2 VIA2 except ethernet and sound, 3 ethernet,
+ * 4 SCC, 5 sound, 6 VIA1); it does not go through VIA2, so VIA2's IER does not hold it off. Reading
+ * the FIFO interrupt status (+$804) acknowledges it. l5_handler (cart.S, IPL 7) calls l5_service,
+ * which acknowledges and keeps the status bits for the audio.device mixer (asc_irq_st). More than
+ * L5_STORM interrupts between two VIA ticks (255 us) means the chip does not let go: FIFO mode off
+ * for good (asc_dead), audio.device keeps its timing without sound. */
+#define ASC ((volatile u8 *)0x50F14000)
+#define L5_STORM 64
+volatile u8 asc_irq_st, asc_dead;
+static volatile u32 l5_c, l5_tick;
+static u8 l5_said;
+void l5_service(void)
+{
+	asc_irq_st |= ASC[0x804];
+	l5_c++;
+	if (++l5_tick > L5_STORM && !asc_dead) {
+		asc_dead = 1;
+		ASC[0x801] = 0;                  /* FIFO mode off */
+		(void)ASC[0x804];
+	}
+}
+static void asc_quiet(void)              /* nothing may interrupt later; pending interrupt acknowledged */
+{
+	if ((ASC[0x800] & 0xF0) == 0xB0) {
+		/* Batman/EASC (Quadra 800): interrupts masked per channel as the ROM leaves them
+		 * (SndPrimitives.a FinishBatmanInit); FIFO mode and the sample-rate converter stay as set
+		 * up, since a mode change needs Batman's housekeeping (cart/devices/audio.c) */
+		ASC[0xF09] = 1; ASC[0xF29] = 1;
+	} else {
+		ASC[0x801] = 0;                  /* classic ASC: off, FIFOs cleared */
+		ASC[0x803] = 0x80; ASC[0x803] = 0;
+	}
+	(void)ASC[0x804];
+}
+
+/* ---- console: SCC channel A (modem port: ctl base+2, data base+6), and channel B (printer port:
+ * ctl base+0, data base+4) when the loader set both up. Layout: Linux arch/m68k/mac/config.c
+ * (MAC_SCC_QUADRA) and drivers/tty/serial/pmac_zilog. RR0 bit 2 = Tx buffer empty. */
+/* A transmitter that never reports "Tx buffer empty" (no clock, absent chip) must not stall the
+ * caller, which is often the IPL 6 tick: after 4 timeouts in a row that channel is dropped. */
+static u8 scc_dead[2], scc_to[2];
+/* Console output from the VIA tick (heartbeat) waits ~1 ms a character at 9600 baud with the tick
+ * held off: meanwhile it keeps draining the serial.device receivers (3-byte FIFOs). */
+static volatile u8 in_tick;
+extern void macser_rx(void) __attribute__((weak));
+static void putc1(u32 ctl, u32 dat, char c)
+{
+	int n = 20000, ch = (ctl & 2) ? 0 : 1;
+	if (scc_dead[ch]) return;
+	while (!(*(volatile u8 *)ctl & 4) && --n) if (in_tick && macser_rx) macser_rx();
+	if (!n) { if (++scc_to[ch] >= 4) scc_dead[ch] = 1; return; }
+	scc_to[ch] = 0;
+	*(volatile u8 *)dat = (u8)c;
+}
+static void putc_(char c)
+{
+	if (!scc || cons_off) return;
+	/* both ports set up (real Mac): console on the printer port (B); the modem port (A) belongs to
+	 * serial.device (cart/devices/serial.c). Otherwise (qemu -kernel bench) channel A. HWINFO[48]
+	 * bits 0-1 = 1 (boot selector; layout in serial.c): console off, the SCC is left alone and both
+	 * ports belong to serial.device. */
+	if (dual_scc) putc1(scc, scc + 4, c);
+	else putc1(scc + 2, scc + 6, c);
+}
+void puts_(const char *s) { while (*s) { if (*s == '\n') putc_('\r'); putc_(*s++); } }
+void hex(u32 v, int n) { static const char h[] = "0123456789abcdef"; while (n--) putc_(h[(v >> (4 * n)) & 15]); }
+static u32 be32(const u8 *p) { return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3]; }
+
+static void bootinfo(void)
+{
+	const u8 *p = (const u8 *)0x01000000;
+	int n;
+	for (n = 0; n < 64; n++) {
+		u16 tag = (u16)((p[0] << 8) | p[1]), size = (u16)((p[2] << 8) | p[3]);
+		const u8 *d = p + 4;
+		if (tag == 0 || size < 4) break;
+		if (tag == 0x8001) fb = be32(d);
+		if (tag == 0x8002) fbdepth = be32(d);
+		if (tag == 0x8003) fbrow = be32(d);
+		if (tag == 0x8004) { u32 v = be32(d); fbw = v & 0xffff; fbh = v >> 16; }
+		if (tag == 0x8006) scc = be32(d);
+		if (tag == 0x0005) {                                         /* BI_MEMCHUNK: addr, size */
+			if (!ram_size) ram_size = be32(d + 4);
+			ck_add(be32(d), be32(d + 4));
+		}
+		p += size;
+	}
+}
+
+static void scc_init(void)
+{
+	volatile u8 *ctl = (volatile u8 *)(scc + 2);
+	static const u8 seq[] = { 9, 0x80, 4, 0x44, 3, 0xc1, 5, 0x6a, 11, 0x50, 12, 10, 13, 0, 14, 1 };
+	unsigned i;
+	(void)*ctl;
+	for (i = 0; i < sizeof seq; i++) *ctl = seq[i];
+}
+
+/* ---- virtual CIA v0 ----
+ * One l6_handler tick = 2 PAL lines; E-clock 709379 Hz / 7833.6 Hz ~= 91 counts per tick.
+ * A value written by Amiga code (cell differs from what we last left) (re)starts a timer whose
+ * control register has START or RUNMODE(one-shot) set, as a 6526 starts on a TxHI write in
+ * one-shot mode. Underflow sets the pending ICR flag; a one-shot timer then stops.
+ * A written value is also the timer latch (reset value $FFFF): on underflow in continuous mode,
+ * and on a FORCE LOAD strobe (CRA/CRB bit 4, reads back 0), an 8520 loads the counter from the
+ * latch (8520 data sheet, interval timers; HRM 8520 timers), not from $FFFF. */
+struct ciat { u8 run; u16 last, lat; };
+static struct ciat ta_a = { 0, 0, 0xffff }, tb_a = { 0, 0, 0xffff }, ta_b = { 0, 0, 0xffff }, tb_b = { 0, 0, 0xffff };
+
+static void tick_timer(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struct ciat *t, u8 *pend, u8 flag, u16 dec)
+{
+	u16 v = (u16)((*hi << 8) | *lo);
+	u8 c = *cr;
+	if (v != t->last) t->lat = v;
+	if (c & 0x10) { v = t->lat; c &= (u8)~0x10; *cr = c; }
+	if (v != t->last && (c & 0x09)) t->run = 1;
+	if (c & 0x01) t->run = 1;
+	if (t->run) {
+		if (v <= dec) {
+			*pend |= flag;
+			if (c & 0x08) { t->run = 0; *cr = (u8)(c & ~1); v = 0; }
+			else v = (u16)(t->lat - (u32)(dec - v) % ((u32)t->lat + 1));
+		} else {
+			v = (u16)(v - dec);
+		}
+		*lo = (u8)v; *hi = (u8)(v >> 8);
+	}
+	t->last = v;
+}
+
+static void tod_inc(volatile u8 *lo, volatile u8 *mid, volatile u8 *hi, u32 n)
+{
+	u32 t = ((u32)*hi << 16 | (u32)*mid << 8 | *lo) + n;
+	*lo = (u8)t; *mid = (u8)(t >> 8); *hi = (u8)(t >> 16);
+}
+
+/* ICR heuristic (v0, until the D2 MMU trap): the ICR cell holds what we last wrote (flags, plus
+ * bit 7 when an enabled flag is pending). A different value means software wrote a mask command
+ * (bit 7 = set, else clear). After a delivery the pending flags are dropped on the next tick:
+ * the server (cia.resource) has read them inside that interrupt. */
+static u8 mask_a, mask_b, pend_a, pend_b, lastw_a, lastw_b, deliv_a, deliv_b;
+static u32 keys_delivered;
+
+static void icr_track(volatile u8 *cell, u8 *mask, u8 lastw)
+{
+	u8 v = *cell;
+	if (v != lastw) {
+		if (v & 0x80) *mask |= (u8)(v & 0x1f); else *mask &= (u8)~(v & 0x1f);
+	}
+}
+
+void vecs_render(void);
+static void fill_screen(u16 c12);
+static void clut_rgb332(void);
+static int clut_own;                /* AGA build, 8-bit DAFB video: the cartridge loads the CLUT itself */
+
+/* ---- per-tick service, called from l6_handler at IPL 6 ----
+ * Returns the INTREQ bit to dispatch into exec now (5 VERTB, 3 PORTS, 13 EXTER), or -1. */
+#define LINES_PER_TICK 4                /* 783360/200 = 3916.8 Hz ticks x 4 lines = 15667 lines/s (PAL) */
+#define CIA_DEC 181                     /* 709379 Hz E-clock / 3916.8 Hz */
+static u16 vpos_c;
+static u8 vbl_pend;
+static u16 t2_last = 0xffff;
+static u32 t2_acc, cia_acc;
+
+/* Mac-native devices: called every VIA tick with the elapsed VIA T2 clocks (783360 Hz). Weak: optional. */
+extern void dev_tick(u32 via_clocks) __attribute__((weak));
+
+u32 rnd_clk, rnd_rows, rnd_full, rnd_max;          /* render cost counters (VIA clocks, rows written, full redraws) */
+static u16 t2_now(void)
+{
+	u8 h1 = VIA1[vT2CH], l = VIA1[vT2CL], h2 = VIA1[vT2CH];
+	if (h1 != h2) l = VIA1[vT2CL];
+	return (u16)((h2 << 8) | l);
+}
+static u32 via_elapsed(void)
+{
+	u8 h1, l, h2;
+	u16 now, d;
+	h1 = VIA1[vT2CH]; l = VIA1[vT2CL]; h2 = VIA1[vT2CH];
+	if (h1 != h2) l = VIA1[vT2CL];
+	now = (u16)((h2 << 8) | l);
+	d = (u16)(t2_last - now);
+	t2_last = now;
+	return d;
+}
+
+/* Amiga interrupt levels for the dispatched INTREQ bits (Amiga HRM: PORTS 2, VERTB 3, EXTER 6).
+ * EXTER runs at 5 here so the VIA tick (IPL 6) can always nest and keep the virtual CIAs counting. */
+volatile u16 disp_sr;
+
+static void heartbeat(u32 pc, u32 ipl);
+static int fv_seen;
+static volatile u8 in_render, render_due;
+static u16 render_wait;
+
+static int vecs_service1(int ipl, u32 pc, u32 fv);
+int vecs_service(int ipl, u32 pc, u32 fv)
+{
+	int r;
+	in_tick++;
+	r = vecs_service1(ipl, pc, fv);
+	in_tick--;
+	return r;
+}
+static int vecs_service1(int ipl, u32 pc, u32 fv)
+{
+	const u16 ir_in = intreq;            /* INTREQ as this tick found it (for the never-cleared check) */
+	ticks_c++;
+	l5_tick = 0;
+	if (asc_dead && !l5_said) { l5_said = 1; puts_("[vecs] sound chip interrupt storm (level 5): FIFO mode off, audio.device silent\n"); }
+	if (!fv_seen) {
+		fv_seen = 1;
+		puts_("[vecs] first VIA1 tick via vector offset "); hex(fv & 0xfff, 3);
+		puts_((fv & 0xfff) == 0x78 ? " (level 6: GLUE A/UX mapping)\n" : " (not level 6: GLUE classic mapping?)\n");
+	}
+	{
+		static u32 hb_frame;
+		if (frames_c - hb_frame >= 250) { hb_frame = frames_c; heartbeat(pc, (u32)ipl); }   /* every 5 s (50 Hz) */
+	}
+	icr_track(&CIAA(0xD), &mask_a, lastw_a);
+	icr_track(&CIAB(0xD), &mask_b, lastw_b);
+	/* A delivered flag is dropped once the ICR read stub reports it consumed (icr_taken_*), or
+	 * 8 ticks (~2 ms) after delivery for readers that do not go through the stubs. Dropping it on
+	 * the very next tick lost CIA interrupts whenever that tick (or an ADB shift-register
+	 * interrupt) nested before cia.resource read ICR: timer.device then never completed and
+	 * trackdisk/strap hung at boot. */
+	if (icr_taken_a) { pend_a &= (u8)~icr_taken_a; icr_taken_a = 0; deliv_a = 0; }
+	else if (deliv_a && ++deliv_a > 8) { pend_a = 0; deliv_a = 0; }
+	if (icr_taken_b) { pend_b &= (u8)~icr_taken_b; icr_taken_b = 0; deliv_b = 0; }
+	else if (deliv_b && ++deliv_b > 8) { pend_b = 0; deliv_b = 0; }
+
+	/* Real elapsed time from VIA1 T2 (free-running down-counter at 783360 Hz), so virtual time keeps
+	 * pace with the wall clock whatever the tick rate: PAL lines 15625/s (783360/15625 = 50.1 VIA
+	 * clocks per line), CIA E-clock 709379 Hz (= 0.9056 VIA clocks, 927/1024). */
+	{
+		u32 d = via_elapsed(), lines, cdec, render = 0;
+		/* T2 is 16 bits (83.7 ms): deltas up to 60000 (76 ms) are real time. The old 25 ms clamp
+		 * dropped time whenever a tick was held off longer (e.g. a full redraw in the tick). */
+		if (d > 60000) d = 60000;                 /* clamp catch-up after a long stall */
+		t2_acc += d; lines = t2_acc / 50; t2_acc -= lines * 50;
+		cia_acc += d * 927; cdec = cia_acc >> 10; cia_acc &= 1023;
+		if (cdec > 0xffff) cdec = 0xffff;
+		tick_timer(&CIAA(4), &CIAA(5), &CIAA(0xE), &ta_a, &pend_a, 0x01, (u16)cdec);
+		tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
+		tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
+		tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
+		tod_inc(&CIAB(8), &CIAB(9), &CIAB(0xA), lines);   /* CIA-B TOD counts HSYNC */
+		audio_tick(d);                                       /* silent Paula: AUDx interrupts on time */
+		if (dev_tick) dev_tick(d);                           /* Mac-native devices (cart/devices/): periodic work, IPL 6 */
+
+		vpos_c += lines;
+		while (vpos_c >= 312) {
+			vpos_c -= 312;
+			frames_c++;
+			vbl_pend = 1;
+			intreq |= 0x0020;                          /* VERTB */
+			tod_inc(&CIAA(8), &CIAA(9), &CIAA(0xA), 1);   /* CIA-A TOD counts VSYNC */
+			if (frames_c % render_div == 0) render = 1;
+		}
+		if (render) { render_due = 1; render_wait = 0; }
+		/* Draw after graphics' VBlank server has run, not in the frame's first tick: for an
+		 * interlaced view it loads COP2LC (LOF/SHF list) only while the beam is still above the
+		 * display's top line (graphics/c/misc.asm _vbasm, "too far?": ~21 lines, 1.3 ms), and a
+		 * redraw in front of it took longer than that at 68040 speed, so laced screens never came
+		 * up. So: a tick that interrupted code below Amiga level 3 with VERTB no longer pending,
+		 * or one frame (80 ticks) later at the latest. */
+		if (render_due && !in_render &&
+		    ((ipl < 3 && !((intreq & intena & 0x0020) && (intena & 0x4000))) || ++render_wait > 80)) {
+			/* Draw at IPL 5, not 6: VIA1 ticks and ADB bytes (IPL 6) nest during a long redraw, so
+			 * time and input keep going; in_render stops a nested tick from rendering. No Amiga
+			 * interrupt is dispatched meanwhile (dispatch needs a level above the interrupted IPL 5). */
+			u16 t0 = t2_now();
+			render_due = 0;
+			in_render = 1;
+			__asm__ volatile ("move.w #0x2500,%%sr" ::: "memory", "cc");
+			vecs_render();
+			__asm__ volatile ("move.w #0x2600,%%sr" ::: "memory", "cc");
+			in_render = 0;
+			{ u32 dt = (u16)(t0 - t2_now()); rnd_clk += dt; if (dt > rnd_max) rnd_max = dt; }
+		}
+	}
+	CW(0x004) = (u16)(0x8000 | (chip_aga ? 0x2300 : chip_ecs ? 0x2000 : 0) | ((vpos_c >> 8) & 1));   /* VPOSR: LOF (always a long frame) + V8; Agnus id 0 (OCS PAL), $20 (ECS 8372 PAL) or $23 (Alice PAL), WinUAE custom.cpp VPOSR */
+	/* VHPOSR: V7-V0 and the horizontal position H8-H1 in colour clocks (227 per PAL line), from the
+	 * part of the current line VIA T2 has run (t2_acc, 0..49 VIA clocks): graphics busy-waits on H
+	 * with interrupts disabled (e.g. graphics.library at $F87CB6). */
+	CW(0x006) = (u16)((vpos_c << 8) | (u16)(t2_acc * 227 / 50));
+
+	CIAA(0xD) = lastw_a = (u8)(pend_a ? (0x80 | pend_a) : 0);   /* ICR read value: IR bit + flags */
+	CIAB(0xD) = lastw_b = (u8)(pend_b ? (0x80 | pend_b) : 0);
+
+	adb_tick();
+	/* inputs (adb.c): mouse counters and buttons, one key per handshake into CIA-A SDR + SP flag */
+	{
+		static u32 key_ticks;
+		u32 pb = joy_bits, pr = (pb >> JOY_RIGHT) & 1, pl = (pb >> JOY_LEFT) & 1;   /* joystick layer: port 2 */
+		int ml = mouse_left, mr = mouse_right;
+		u8 ddr, in;
+		ddr = CIAA(2); in = (u8)(((pb >> JOY_RED) & 1 ? 0 : 0x80) | (ml ? 0 : 0x40));   /* /FIR1 = red, /FIR0 = left */
+		CIAA(0) = (u8)((CIAA(0) & ddr) | (in & ~ddr & 0xC0) | (CIAA(0) & ~ddr & 0x3F));
+		CW(0x016) = (u16)(0x5500 & ~(mr ? 0x0400 : 0) & ~((pb >> JOY_BLUE) & 1 ? 0x4000 : 0));   /* POTINP: DATLY = right, DATRY = blue */
+		CW(0x00A) = (u16)((mouse_y << 8) | mouse_x);                          /* JOY0DAT */
+		CW(0x00C) = (u16)((pr << 1) | (pl << 9) | (((pb >> JOY_DOWN) & 1) ^ pr) | ((((pb >> JOY_UP) & 1) ^ pl) << 8));   /* JOY1DAT (HRM) */
+		if (++key_ticks >= 8 && (mask_a & 0x08) && !(pend_a & 0x08)) {
+			int k = key_pop();
+			if (k >= 0) {
+				u8 raw = (u8)k;
+				CIAA(0xC) = (u8)~(u8)((raw << 1) | (raw >> 7));               /* SDR, active low, rotated */
+				pend_a |= 0x08;                                                /* ICR SP */
+				key_ticks = 0;
+				keys_delivered++;
+			}
+		}
+	}
+	/* CIA ICR state -> INTREQ (PORTS = CIA-A, EXTER = CIA-B); the server chain clears INTREQ */
+	/* Raise the CIA interrupt for any pending flag, not only the ones the inferred ICR mask
+	 * enables: the mask is only seen as the last value in the RAM cell per tick, so two mask writes
+	 * between ticks lost an enable (timer.device never completed; trackdisk and strap hung).
+	 * cia.resource ANDs ICR with its own enable mask and calls only enabled handlers, as on an
+	 * 8520, so extra interrupts are harmless. */
+	if (pend_a) intreq |= 0x0008;
+	if (pend_b) intreq |= 0x2000;
+	CW(0x01E) = intreq;
+	if (!(intena & 0x4000)) return -1;
+	{
+		/* Amiga levels (HRM): 0-2 -> 1, 3 -> 2, 4-6 -> 3, 7-10 -> 4, 11-12 -> 5, 13 (EXTER) -> 6, run at 5
+		 * here so the VIA tick (IPL 6) can always nest. Deliver the highest level above the IPL. */
+		static const u8 lev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5 };
+		static const u8 order[14] = { 13, 12, 11, 10, 9, 8, 7, 5, 6, 4, 3, 2, 1, 0 };
+		static int last_bit = -1;
+		static u32 same_c;
+		u16 p = (u16)(intreq & intena & 0x3fff);
+		int k;
+		if (!p) { last_bit = -1; return -1; }
+		for (k = 0; k < 14; k++) {
+			int b = order[k];
+			if ((p >> b) & 1 && lev[b] > ipl) {
+				/* nobody clears it: drop it once and say so. Only a bit still set from the tick before
+				 * counts: one that was clear when this tick began was cleared by its handler and raised
+				 * again, a new event (devices complete requests via AUD0 on every tick under load). */
+				if (b == last_bit && ((ir_in >> b) & 1) && ++same_c > 2000) {
+					puts_("[vecs] INTREQ bit "); hex((u32)b, 2); puts_(" never cleared; dropped\n");
+					intreq &= (u16)~(1u << b); CW(0x01E) = intreq; same_c = 0; return -1;
+				}
+				if (b != last_bit || !((ir_in >> b) & 1)) same_c = 0;
+				last_bit = b;
+				if (b == 3) deliv_a = 1;
+				if (b == 13) deliv_b = 1;
+				if (b == 5) vbl_pend = 0;
+				disp_sr = (u16)(0x2000 | (lev[b] << 8));
+				return b;
+			}
+		}
+	}
+	return -1;
+}
+
+/* ---- load-time ROM rewrite (D4 idea): ICR reads -> read-clear stubs ---- */
+extern u32 icr_stubs_a[8], icr_stubs_b[8];
+static int patch_icr_reads(void)
+{
+	volatile u16 *w = (volatile u16 *)0x00F80000;
+	int n = 0;
+	u32 i;
+	for (i = 0; i + 3 < 0x80000 / 2; i++) {
+		u16 op = w[i];
+		if ((op & 0xF1FF) == 0x1039) {            /* move.b abs.l,Dn */
+			u32 a = ((u32)w[i + 1] << 16) | w[i + 2];
+			u32 *tab = a == 0x00BFED01 ? icr_stubs_a : a == 0x00BFDD00 ? icr_stubs_b : 0;
+			if (tab) {
+				u32 s = tab[(op >> 9) & 7];
+				w[i] = 0x4EB9; w[i + 1] = (u16)(s >> 16); w[i + 2] = (u16)s;   /* jsr stub.l */
+				n++;
+			}
+		}
+	}
+	return n;
+}
+
+/* exec's coldstart check ($F800DA, tested at $F801A6): the end-around-carry sum of the 512K Kickstart
+ * must be $FFFFFFFF, or exec shows the red screen and resets. The cold boot passes it with the image
+ * the loader copied; the patches above then change that image in RAM, so every warm reboot
+ * (ColdReboot, Ctrl-Amiga-Amiga, an Alert dead end) failed it and reset again: a reboot loop. Refit
+ * the checksum longword at $FFFFE8 after patching. */
+static void ks_checksum(void)
+{
+	volatile u32 *ks = (volatile u32 *)0x00F80000, *slot = (volatile u32 *)0x00FFFFE8;
+	u32 s = 0, i;
+	*slot = 0;
+	for (i = 0; i < 0x80000 / 4; i++) { u32 t = s + ks[i]; s = t + (t < s); }
+	*slot = ~s;
+}
+
+/* exec's ColdReboot and CrashReset end in GoAway (exceptions.asm, MagicResetCode): RESET, then a jump
+ * to ColdStart, at the interrupt level of the caller. RESET does not quiet the Mac's interrupt sources
+ * (qemu: the VIAs keep running), so the cartridge's VIA1 tick went on interrupting exec's ColdStart
+ * (its 1 KB TEMP_SUP_STACK at $400, the MMU still on) up to the early hook. GoAway now raises the IPL
+ * to 7 first, as the loader does before a cold boot: same 20 bytes, RESET and JMP still share a
+ * longword, the ColdStart address still from the Kickstart header ($F80004). 1 = patched. */
+static int patch_goaway(void)
+{
+	static const u16 pat[10] = { 0x41F9, 0x0100, 0x0000, 0x91E8, 0xFFEC, 0x2068, 0x0004, 0x5588, 0x4E70, 0x4ED0 };
+	static const u16 rep[10] = { 0x46FC, 0x2700, 0x2079, 0x00F8, 0x0004, 0x5588, 0x4E71, 0x4E71, 0x4E70, 0x4ED0 };
+	volatile u16 *p;
+	int i;
+	for (p = (volatile u16 *)0x00F80000; p < (volatile u16 *)0x00FFFFE8; p += 2) {     /* CNOP 0,4 */
+		for (i = 0; i < 10 && p[i] == pat[i]; i++) ;
+		if (i == 10) {
+			for (i = 0; i < 10; i++) p[i] = rep[i];
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* ---- hooks ---- */
+/* Mac-native replacements for Kickstart modules (cart/devices/): disable the ROM module of the same
+ * name in the RAM copy of Kickstart before exec scans for RomTags. Weak: absent until implemented. */
+extern void romdev_patch(void) __attribute__((weak));
+
+/* ColdReboot: the cartridge rebuilds its writable state on every exec cold start. The first start
+ * of a Mac boot keeps a copy of its initial .data (link.ld cart_data..cart_data_end, including
+ * cart.S .cartbss) at cart_copy and marks HWINFO[63]; a later start (a ColdReboot) copies it back
+ * and clears .bss, so the cartridge starts as it did on the first boot. Runs before
+ * anything writes a cartridge variable. */
+#define DATA_COPY_MAGIC 0x41435044   /* 'ACPD' */
+extern u32 cart_data[], cart_data_end[], cart_bss_end[], cart_copy[];
+static void cart_state(void)
+{
+	volatile u32 *d = cart_data, *c = cart_copy, *p;
+	u32 i, n = (u32)(cart_data_end - cart_data);
+	if (HWINFO[63] != DATA_COPY_MAGIC) {
+		for (i = 0; i < n; i++) c[i] = d[i];
+		HWINFO[63] = DATA_COPY_MAGIC;
+		return;
+	}
+	for (i = 0; i < n; i++) d[i] = c[i];
+	for (p = cart_data_end; p < cart_bss_end; p++) *p = 0;
+}
+
+void vecs_early(void)
+{
+	cart_state();
+	if (HWINFO[0] == HW_MAGIC) {     /* real Mac: the loader set up the SCC (9600 8N1, both ports) */
+		have_hw = 1;
+		cons_off = (HWINFO[48] & 3) == 1;
+		scc = HWINFO[8];
+		dual_scc = (HWINFO[2] & 2) != 0;
+		HWINFO[13]++;
+		puts_("\r\n[vecs] cartridge early hook (exec coldstart), boot #"); hex(HWINFO[13], 2); puts_("\n");
+	} else {
+		scc = 0x5000C020;        /* bootinfo not parsed yet; q800 value (qemu q800.c SCC_BASE) */
+		scc_init();
+		puts_("\n[vecs] cartridge early hook (exec coldstart)\n");
+	}
+	{
+		int n;
+		/* Start exec the way a cold boot does: MMU off (custom-chip writes are trapped only from
+		 * vecs_init's mmu_on), VBR 0. ColdReboot's RESET instruction leaves both as they were: the MMU
+		 * on, so exec's first INTENA/DMACON writes fault through vector 2 before exec has set any
+		 * vector, and the VBR on a RAM copy of the table (startup moves it there, with 68040.library's
+		 * FPU handlers). After a crash that wrote over low memory or that RAM, each such fault went
+		 * through garbage: a reboot loop, or a double fault that halts the CPU. */
+		__asm__ volatile("cpusha %%bc\n\tmoveq #0, %%d0\n\tmovec %%d0, %%tc\n\tpflusha\n\tmovec %%d0, %%vbr"
+		                 ::: "d0", "memory");
+		/* and the VIAs quiet, as the loader hands them over: else the cartridge's VIA1 tick (level 6)
+		 * keeps interrupting exec's own level-6 handler, which cannot clear it, before vecs_init */
+		{
+			volatile u8 *v1 = (volatile u8 *)0x50F00000, *v2 = (volatile u8 *)0x50F02000;
+			v1[0x1C00] = 0x7F; v1[0x1A00] = 0x7F; v2[0x1C00] = 0x7F; v2[0x1A00] = 0x7F;
+		}
+		n = patch_icr_reads();
+		asc_quiet();             /* IPL 7 here: nothing the Mac left in the sound chip may interrupt later */
+		if (n == 0) {
+			/* Kickstart already patched: a warm reboot after audio.device ran. FIFO mode off, as
+			 * the Mac ROM leaves it at a cold boot (mode 00); else the FIFO interrupt (level 5)
+			 * keeps hitting exec's handler before vecs_init installs l5_handler */
+			ASC[0x801] = 0;
+			(void)ASC[0x804];
+		}
+		if (romdev_patch) romdev_patch();
+		if (patch_goaway()) puts_("[vecs] ColdReboot/CrashReset: IPL 7 before RESET\n");
+		ks_checksum();
+		__asm__ volatile("cpusha %%bc" ::: "memory");
+		puts_("[vecs] ICR reads rewritten to read-clear stubs: "); hex((u32)n, 2); puts_("\n");
+	}
+}
+
+/* ---- diagnostics: exceptions, Alert(), Mac interrupts, heartbeat ---- */
+extern void exc_hook(void), alert_hook(void), macirq_hook(void), l5_handler(void), super_flush(void), super_dtt1(u32 v);
+extern u32 alert_orig, super_orig, super_probe_c;
+extern void super_hook(void);
+static u32 exc_orig[64];
+static u32 exc_count, macirq_count[8];
+
+static void put_name(u32 task)
+{
+	u32 nm, i;
+	if (!task || !ram_addr(task)) { puts_("-"); return; }
+	nm = *(volatile u32 *)(task + 10);           /* ln_Name (exec/nodes.i) */
+	if (!nm || !ram_addr(nm)) { puts_("?"); return; }
+	for (i = 0; i < 24 && ((volatile char *)nm)[i]; i++) putc_(((volatile char *)nm)[i]);
+}
+
+u32 exc_report(u32 frame)
+{
+	u16 sr = *(volatile u16 *)frame, fv = *(volatile u16 *)(frame + 6);
+	u32 pc = *(volatile u32 *)(frame + 2), v = (fv & 0xfff) >> 2;
+	/* exec Supervisor() raises a privilege violation on purpose at "ori.w #$2000,sr" (007C 2000) */
+	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return exc_orig[8];
+	if (exc_count++ < 32) {
+		u32 eb = *(volatile u32 *)4;
+		puts_("[exc] vector "); hex(v, 2); puts_(" sr "); hex(sr, 4); puts_(" pc "); hex(pc, 8);
+		puts_(" fmt "); hex(fv >> 12, 1);
+		if ((fv >> 12) == 7) { puts_(" addr "); hex(*(volatile u32 *)(frame + 0x14), 8); puts_(" ssw "); hex(*(volatile u16 *)(frame + 0x0C), 4); }
+		if (eb && ram_addr(eb)) { puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114)); }
+		puts_("\n");
+	}
+	return exc_orig[v & 63];
+}
+
+void alert_report(u32 num, u32 caller)
+{
+	puts_("[alert] Alert("); hex(num, 8); puts_(") from "); hex(caller, 8); puts_("\n");
+}
+
+void macirq_report(u32 fv)
+{
+	u32 lvl = ((fv & 0xfff) - 0x60) >> 2;
+	lvl &= 7;
+	if (macirq_count[lvl]++ == 0) { puts_("[vecs] Mac interrupt at level "); hex(lvl, 1); puts_(" (first)\n"); }
+	if (lvl == 2) { volatile u8 *v2 = (volatile u8 *)HWINFO[10]; v2[0x1C00] = 0x7f; v2[0x1A00] = 0x7f; }
+	if (lvl == 4) { volatile u8 *c = (volatile u8 *)(scc + 2); *c = 9; *c = 0; *c = 0; *c = 0x38; }  /* MIE off, reset IUS */
+}
+
+static void heartbeat(u32 pc, u32 ipl)
+{
+	u32 eb = *(volatile u32 *)4, i;
+	puts_("[hb] t "); hex(ticks_c, 8); puts_(" frame "); hex(frames_c, 6); puts_(" pc "); hex(pc, 8);
+	puts_(" ipl "); hex(ipl, 1);
+	if (eb && ram_addr(eb)) {
+		puts_(" idn "); hex(*(volatile u8 *)(eb + 0x126), 2); puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114));
+	}
+	for (i = 2; i < 6; i++) if (macirq_count[i]) { puts_(" irq"); hex(i, 1); puts_("="); hex(macirq_count[i], 6); }
+	if (l5_c) { puts_(" snd "); hex(l5_c, 6); }
+	if (exc_count) { puts_(" exc "); hex(exc_count, 4); }
+	puts_(" wr "); hex(wfaults_c, 6); puts_(" blit "); hex(blits_c, 5); puts_(" big "); hex(bigblits_c, 5); puts_(" aud "); hex(aud_irqs_c, 5);
+	if (cmfaults_c) { puts_(" movem "); hex(cmfaults_c, 4); }
+	if (trfaults_c) { puts_(" traced "); hex(trfaults_c, 6); }
+	if (super_probe_c) { puts_(" mmuprobe "); hex(super_probe_c, 2); }
+	puts_(" adb "); hex(adb_sr_c, 6); puts_("/"); hex(adb_replies_c, 4); puts_(" st "); hex(adb_last_status, 2); hex(adb_last_state, 1);
+	puts_(" keys "); hex(adb_keys_c, 4); puts_(" mouse "); hex(adb_mouse_c, 4); puts_(" btn "); hex(adb_btn_c, 3);
+	puts_(" kd "); hex(keys_delivered, 3); puts_(" ma "); hex(mask_a, 2); puts_(" mb "); hex(mask_b, 2);
+	puts_(" pra "); hex(CIAA(0), 2); puts_(" ddra "); hex(CIAA(2), 2); puts_(" pot "); hex(CR(0x016), 4);
+	{ volatile u8 *v = (volatile u8 *)0x50F00000; puts_(" via ier "); hex(v[0x1C00], 2); puts_(" ifr "); hex(v[0x1A00], 2); puts_(" acr "); hex(v[0x1600], 2); puts_(" b "); hex(v[0], 2); }
+	puts_(" ie "); hex(intena, 4); puts_(" ir "); hex(intreq, 4);
+	puts_(" rnd "); hex(rnd_clk, 8); puts_("/"); hex(rnd_rows, 6); puts_("/"); hex(rnd_full, 4); puts_("/"); hex(rnd_max, 4);
+	puts_("\n");
+}
+
+static void install_diag(void)
+{
+	static const u8 vecs[] = { 2, 3, 4, 5, 6, 7, 8, 10, 11, 14, 24 };
+	u32 i, eb = *(volatile u32 *)4;
+	for (i = 0; i < sizeof vecs; i++) {
+		volatile u32 *slot = (volatile u32 *)(vecs[i] * 4);
+		exc_orig[vecs[i]] = *slot;
+		*slot = (u32)exc_hook;
+	}
+	if (have_hw)                     /* levels 2-4 are Mac devices here; Amiga levels come from l6_handler */
+		for (i = 0x68; i <= 0x70; i += 4) *(volatile u32 *)i = (u32)macirq_hook;
+	*(volatile u32 *)0x74 = (u32)l5_handler;     /* level 5: the sound chip (both boot paths) */
+	if (eb && ram_addr(eb) && *(volatile u16 *)(eb - 108) == 0x4EF9) {   /* Alert LVO -108: JMP abs.l */
+		alert_orig = *(volatile u32 *)(eb - 106);
+		*(volatile u32 *)(eb - 106) = (u32)alert_hook;
+	}
+	if (eb && ram_addr(eb) && *(volatile u16 *)(eb - 30) == 0x4EF9) {    /* Supervisor LVO -30 */
+		super_orig = *(volatile u32 *)(eb - 28);
+		*(volatile u32 *)(eb - 28) = (u32)super_hook;
+	}
+	super_flush();
+}
+
+
+/* ---- fast RAM ----
+ * A real Amiga gets memory beyond chip RAM from autoconfig boards; the Mac has none, so exec only
+ * finds the 2 MB chip RAM at 0 (and Mac RAM at $C00000 as "slow" RAM). Every RAM chunk (ck[], mapped
+ * by mmu_enable) minus the reserved ranges goes on exec's list as MEMF_FAST|MEMF_PUBLIC, priority 0
+ * (above chip -10), one AddMemList (LVO -618: d0 size, d1 attributes, d2 pri, a0 base, a1 name) per
+ * contiguous range. Reserved: chip RAM $0-$1FFFFF, $A00000-$FFFFFF (loader-zeroed: CIA cells, slow
+ * RAM, custom page, autoconfig space, cartridge, MMU tables, handoff, Kickstart image), the
+ * framebuffer if it is in RAM, and every MemHeader exec already has (header through mh_Upper). */
+static const char fast_name[] = "aos31mac68k fast memory";
+#define MAXRES 24
+static u32 res_lo[MAXRES], res_hi[MAXRES];
+static int res_n;
+static void res_add(u32 lo, u32 hi) { if (hi > lo && res_n < MAXRES) { res_lo[res_n] = lo; res_hi[res_n] = hi; res_n++; } }
+void dec_(u32 v) { char b[12]; int i = 0; do { b[i++] = (char)('0' + v % 10); v /= 10; } while (v); while (i--) putc_(b[i]); }
+static void add_mem(u32 lo, u32 size)
+{
+	register u32 d0 __asm__("d0") = size;
+	register u32 d1 __asm__("d1") = 0x0005;          /* MEMF_PUBLIC | MEMF_FAST */
+	register u32 d2 __asm__("d2") = 0;
+	register u32 a0 __asm__("a0") = lo;
+	register u32 a1 __asm__("a1") = (u32)fast_name;
+	register u32 a6 __asm__("a6") = *(volatile u32 *)4;
+	__asm__ volatile("jsr -618(%%a6)" : "+d"(d0), "+d"(d1), "+a"(a0), "+a"(a1) : "d"(d2), "a"(a6) : "memory", "cc");
+}
+static void add_fast_ram(void)
+{
+	u32 eb = *(volatile u32 *)4, n, total = 0, have = 0;
+	int i, k, ranges = 0;
+	res_n = 0;
+	res_add(0, 0x00200000);
+	res_add(0x00A00000, 0x01000000);
+	if (fb && fb < 0x40000000) res_add(fb, fb + fbrow * fbh);
+	for (n = *(volatile u32 *)(eb + 322); n && *(volatile u32 *)n; n = *(volatile u32 *)n) {   /* MemList */
+		u32 lo = *(volatile u32 *)(n + 20), hi = *(volatile u32 *)(n + 24);                /* mh_Lower, mh_Upper */
+		res_add(n < lo ? n : lo, hi);
+	}
+	for (i = 0; i < ck_n; i++) {
+		u32 a = ck[2 * i], e = a + ck[2 * i + 1];
+		have += ck[2 * i + 1];
+		while (a < e && total < fast_limit) {
+			u32 end = e, lo, hi;
+			int in = 0;
+			for (k = 0; k < res_n; k++) {
+				if (a >= res_lo[k] && a < res_hi[k]) { a = res_hi[k]; in = 1; break; }
+				if (res_lo[k] > a && res_lo[k] < end) end = res_lo[k];
+			}
+			if (in) continue;
+			lo = (a + 15) & ~15u; hi = end & ~15u;
+			if (hi > lo && hi - lo > fast_limit - total) hi = lo + ((fast_limit - total) & ~0xFFFu);   /* boot settings cap */
+			if (hi > lo && hi - lo >= 0x1000) {
+				add_mem(lo, hi - lo);
+				puts_("[vecs] fast RAM $"); hex(lo, 8); puts_("-$"); hex(hi - 1, 8); puts_(" ("); dec_((hi - lo) >> 10); puts_(" KB)\n");
+				total += hi - lo; ranges++;
+			}
+			a = end;
+		}
+	}
+	puts_("[vecs] RAM summary: "); dec_((u32)ck_n); puts_(" chunk(s), "); dec_(have >> 20); puts_(" MB mapped (RAM size ");
+	dec_(ram_size >> 20); puts_(" MB); "); dec_((u32)ranges); puts_(" fast range(s) added, fast RAM total ");
+	dec_(total >> 10); puts_(" KB");
+	if (fast_limit != 0xFFFFFFFF) { puts_(" (boot settings: at most "); dec_(fast_limit >> 10); puts_(" KB)"); }
+	puts_("\n");
+}
+
+/* Boot settings (HWINFO format 3, written by the boot selector in stage 2; bootsel.h):
+ * [17] bits 0-1 chip set (0 = this build's, 1 OCS, 2 ECS, 3 AGA), bit 8 P96 Mac.card off, bit 9 game
+ * pad layer on at startup, bits 12-13 layout (0 joystick 1 button, 1 joystick 2 buttons, 2 CD32),
+ * bits 16-17 source (0 built-in defaults, 1 saved on the boot disk, 2 chosen in the selector);
+ * [18] fast RAM limit in bytes ($FFFFFFFF = all); [19..21] pad keys (raw ADB codes, MSB first:
+ * up down left right / red blue green yellow / play forward reverse -; $FF = none). */
+static void boot_settings(void)
+{
+	u32 f = HWINFO[17], i;
+	static const char *const cs_name[4] = { "build default", "OCS", "ECS", "AGA" };
+	static const char *const src_name[4] = { "built-in defaults", "saved on the boot disk", "boot selector", "?" };
+	if (!have_hw || HWINFO[1] < 3) return;
+	if (f & 3) chip_select((int)(f & 3) - 1);
+	fast_limit = HWINFO[18];
+	rtg_off = (f >> 8) & 1;
+	for (i = 0; i < JOY_N; i++) joy_keys[i] = (u8)(HWINFO[19 + i / 4] >> (24 - 8 * (i % 4)));
+	joy_layout = (u8)((f >> 12) & 3);
+	if (joy_layout > 2) joy_layout = 2;
+	joy_on = (f >> 9) & 1;
+	if (HWINFO[22] & 2) { mouse_left = 1; puts_("[vecs] Mac mouse button held at takeover\n"); }   /* its release is an ADB change */
+	puts_("[vecs] boot settings ("); puts_(src_name[(f >> 16) & 3]); puts_("): chip set "); puts_(cs_name[f & 3]);
+	puts_(", fast RAM "); if (fast_limit == 0xFFFFFFFF) puts_("all"); else { dec_(fast_limit >> 10); puts_(" KB max"); }
+	puts_(rtg_off ? ", P96 Mac.card off" : ", P96 Mac.card on"); puts_(", joystick layer ");
+	puts_(joy_on ? "on" : "off"); puts_(", layout "); puts_(joy_layout == 2 ? "CD32\n" : joy_layout == 1 ? "2 Buttons\n" : "1 Button\n");
+}
+
+void vecs_init(void)
+{
+	u32 i;
+	if (have_hw) {
+		fb = HWINFO[3]; fbrow = HWINFO[4]; fbw = HWINFO[5]; fbh = HWINFO[6]; fbdepth = HWINFO[7];
+		render_div = HWINFO[14] ? HWINFO[14] : 1; clut_mode = (int)HWINFO[15];
+		ram_size = HWINFO[12];
+		if (HWINFO[24] >= 1 && HWINFO[24] <= MAXCK)
+			for (i = 0; i < HWINFO[24]; i++) ck_add(HWINFO[25 + 2 * i], HWINFO[26 + 2 * i]);
+		else
+			ck_add(0, ram_size);           /* format-1 loader: RAM contiguous from 0 */
+		boot_settings();
+	} else {
+		bootinfo();
+	}
+	/* exec sets DTT1 = $00FFC000 (cached, write-through, everything: exceptions.asm 538); make the
+	 * Mac I/O space above 16 MB non-cached serialized (CM=10, bits 6-5) like DTT0. */
+	super_dtt1(0x00FFC040);            /* resident init runs in user mode: go through Supervisor() */
+	puts_("[vecs] resident init: fb "); hex(fb, 8); puts_(" "); hex(fbw, 4); puts_("x"); hex(fbh, 4);
+	puts_(" depth "); hex(fbdepth, 2); puts_(" row "); hex(fbrow, 4); puts_(" scc "); hex(scc, 8); puts_("\n");
+	/* 8-bit built-in video (DAFB: qemu q800, Quadra 700/800/900/950, Centris/Quadra 610/650 by Gestalt
+	 * machine type): the CLUT is set to RGB332 here for every chip set, and with AGA the renderer then
+	 * loads it itself (clut_own, clut_load()). Not only the loader's CLUT: after a ColdReboot (Early
+	 * Startup Control "Use", chip set AGA -> ECS/OCS) the DAFB still held the AGA session's own palette,
+	 * so the ECS/OCS renderer's RGB332 pixels showed the wrong colours (Workbench background black). */
+	if (fbdepth == 8 && (fb >> 24) == 0xF9) {
+		u32 m = have_hw ? HWINFO[11] : 35;
+		if (m == 20 || m == 22 || m == 26 || m == 30 || m == 35 || m == 36 || m == 52 || m == 53) {
+			clut_own = chip_aga; clut_mode = 1; clut_rgb332();
+		}
+	}
+	RTGINFO[1] = fb; RTGINFO[2] = fbrow; RTGINFO[3] = fbw; RTGINFO[4] = fbh; RTGINFO[5] = fbdepth;   /* P96 Mac.card */
+	RTGINFO[6] = 0; RTGINFO[7] = (u32)clut_mode; RTGINFO[8] = (u32)puts_; RTGINFO[9] = (u32)hex;
+	RTGINFO[0] = rtg_off ? 0 : RTG_MAGIC;   /* boot settings "P96 off": Mac.card's FindCard finds no card */
+	if (rtg_off) puts_("[vecs] P96 Mac.card disabled by the boot settings: Workbench uses the chip set display\n");
+	fill_screen(0x024);
+	for (i = 0; i < 16; i++) { CIAA(i) = 0; CIAB(i) = 0; }
+	install_diag();
+	/* DENISEID ($DFF07C): an OCS Denise has no ID register; the read returns the floating bus,
+	 * which graphics' get_denise_id() (graphics/c/misc.asm) primes with an INTENA write of $0009 and
+	 * then rejects (low nibble 9 = no id). A constant 0 here would read as ECS-hires + AGA Lisa
+	 * (graphics/c/cpwrup.c), so present the OCS answer. Agnus: VPOSR id 0 (PAL OCS).
+	 * AGA build: Lisa $00F8 (A1200; MemType 3 = 4x bandwidth) and Alice id $23 in VPOSR (vecs_service),
+	 * the values WinUAE presents (custom.cpp DENISEID/VPOSR). BPLCON3/BPLCON4 get Lisa's reset
+	 * meaning for programs that never write them (sprite colours from 16). */
+	CW(0x07C) = chip_aga ? 0x00F8 : chip_ecs ? 0xFFFC : 0x0009;     /* ECS Denise 8373: $FC (WinUAE DENISEID) */
+	if (chip_aga) { CW(0x106) = 0x0C00; CW(0x10C) = 0x0011; }
+	chip_init();
+	ck_n = mmu_enable(ck, ck_n);   /* custom page read-only from here; writes trap into custom_write() */
+	puts_("[vecs] MMU on: custom-chip writes trapped (D2), blitter emulated\n");
+	add_fast_ram();                /* RAM chunks are mapped now */
+	joy_hook();                    /* joystick layer: lowlevel.library ReadJoyPort (adb.c) */
+	*(void (**)(void))0x78 = l6_handler;     /* level-6 autovector (VIA1 in GLUE A/UX mode) */
+	if (have_hw) *(void (**)(void))0x64 = l6_handler;   /* level 1: VIA1 if GLUE stayed in classic mode */
+	VIA1[vIER] = 0x7f;
+	VIA1[vIFR] = 0x7f;
+	VIA1[vACR] = (u8)((VIA1[vACR] & 0x1f) | 0x40);   /* T1 free-running; T2 one-shot (keeps counting) */
+	VIA1[vT2CL] = 0xff;            /* T2: free-running wall clock for via_elapsed() */
+	VIA1[vT2CH] = 0xff;
+	VIA1[vT1LL] = 200;             /* 783360 Hz / 200 = 3916.8 Hz: LINES_PER_TICK lines per tick */
+	VIA1[vT1LH] = 0;
+	VIA1[vT1CL] = 200;
+	VIA1[vT1CH] = 0;
+	VIA1[vIER] = 0xc0;             /* T1 */
+	adb_init();                    /* starts the first Talk; its SR interrupt is taken once enabled */
+	VIA1[vIER] = 0x84;             /* + shift register (ADB) */
+	puts_("[vecs] level-6 vector installed, VIA1 T1 running; diagnostics hooks in\n");
+}
+
+/* ---- renderer ---- */
+/* Device pixel for a 24-bit colour. Depth 24 (qemu bootinfo) and 32 are 32-bit xRGB; 16 is x1555;
+ * 8 uses the RGB332 CLUT (clut_mode 1: set by the loader, or by clut_rgb332() here) else the Mac
+ * standard CLUT (6x6x6 cube at 0..214 from white, black at 255); 4/2 use the loader's gray ramp
+ * (clut_mode 2, 0 = black) else the Mac default (0 = white); 1 is Mac mono (1 = black). */
+static u32 pix24(u32 c)
+{
+	u32 r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255, l;
+	switch (fbdepth) {
+	case 32: case 24: return c & 0x00FFFFFF;
+	case 16: return ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+	case 8:
+		if (clut_mode == 1) return (r >> 5) << 5 | (g >> 5) << 2 | (b >> 6);
+		{       /* Mac standard 8-bit CLUT: cube 0..214 (no black), ramps 215..254, black 255 */
+			u32 i = (5 - (r * 5 + 127) / 255) * 36 + (5 - (g * 5 + 127) / 255) * 6 + (5 - (b * 5 + 127) / 255);
+			return i == 215 ? 255 : i;
+		}
+	}
+	l = (r * 3 + g * 6 + b + 85) / 170;                    /* 0..15 */
+	if (fbdepth == 4) return clut_mode == 2 ? l : 15 - l;
+	if (fbdepth == 2) return clut_mode == 2 ? l >> 2 : 3 - (l >> 2);
+	return l < 8;
+}
+static u32 pix(u16 c)                                      /* 12-bit Amiga colour */
+{
+	u32 hi = ((u32)(c & 0xF00) << 12) | ((u32)(c & 0x0F0) << 8) | ((u32)(c & 0x00F) << 4);
+	return pix24(hi | (hi >> 4));
+}
+
+/* CLUT of the built-in video, AGA build in 8-bit mode (clut_own). DAFB: write 0 to $F9800200 to
+ * reset the index, then R,G,B bytes per entry to $F9800213 (Linux drivers/video/fbdev/macfb.c
+ * dafb_setpalette; qemu hw/display/macfb.c); the index only restarts from 0, so entries 0..last
+ * changed are written. Two states, chosen per frame in vecs_render:
+ *   direct: the CLUT holds the Amiga palette and a framebuffer byte is the colour index. Exact
+ *     24-bit colours for up to 256 colours, no palette lookup per pixel, and a palette change
+ *     (LoadRGB, fades, colour cycling) costs 768 register writes instead of a redraw;
+ *   mapped: a fixed RGB332 CLUT and the nearest entry per pixel, for what one CLUT cannot show:
+ *     HAM, and frames whose palette changes below the first display line (copper splits, a
+ *     second screen dragged into view). Lossy (8 levels red/green, 4 blue), like the OCS build. */
+#define DAFB_RESET (*(volatile u32 *)0xF9800200)
+#define DAFB_LUT   (*(volatile u8 *)0xF9800213)
+static u32 clut_cur[256];
+static int clut_valid, clut_direct;
+static void clut_load(const u32 *rgb)
+{
+	u32 i, n = 256;
+	if (clut_valid) while (n && clut_cur[n - 1] == rgb[n - 1]) n--;
+	if (!n) return;
+	DAFB_RESET = 0;
+	for (i = 0; i < n; i++) {
+		u32 c = rgb[i];
+		DAFB_LUT = (u8)(c >> 16); DAFB_LUT = (u8)(c >> 8); DAFB_LUT = (u8)c;
+		clut_cur[i] = c;
+	}
+	clut_valid = 1;
+}
+static void clut_rgb332(void)
+{
+	static u32 t[256];
+	u32 i;
+	if (!t[255]) for (i = 0; i < 256; i++) t[i] = ((i >> 5) * 255 / 7) << 16 | (((i >> 2) & 7) * 255 / 7) << 8 | ((i & 3) * 85);
+	clut_load(t);
+}
+
+static void put_px(u32 row, u32 x, u32 v)
+{
+	switch (fbdepth) {
+	case 32: case 24: ((volatile u32 *)row)[x] = v; break;
+	case 16: ((volatile u16 *)row)[x] = (u16)v; break;
+	case 8: ((volatile u8 *)row)[x] = (u8)v; break;
+	case 4: { volatile u8 *p = (volatile u8 *)row + (x >> 1); u32 s = (x & 1) ? 0 : 4; *p = (u8)((*p & ~(15 << s)) | (v << s)); break; }
+	case 2: { volatile u8 *p = (volatile u8 *)row + (x >> 2); u32 s = 6 - 2 * (x & 3); *p = (u8)((*p & ~(3 << s)) | (v << s)); break; }
+	default: { volatile u8 *p = (volatile u8 *)row + (x >> 3); u32 s = 7 - (x & 7); *p = (u8)((*p & ~(1 << s)) | (v << s)); break; }
+	}
+}
+static void fill_px(u32 v)
+{
+	u32 y, x;
+	if (!fb || !fbrow) return;
+	for (y = 0; y < fbh; y++) {
+		u32 row = fb + y * fbrow;
+		if (fbdepth == 8) { volatile u8 *d = (volatile u8 *)row; for (x = 0; x < fbw; x++) d[x] = (u8)v; }
+		else if (fbdepth >= 24) { volatile u32 *d = (volatile u32 *)row; for (x = 0; x < fbw; x++) d[x] = v; }
+		else for (x = 0; x < fbw; x++) put_px(row, x, v);
+	}
+}
+static void fill_screen(u16 c12) { fill_px(pix(c12)); }
+
+/* Copper interpreter (HRM: MOVE = IR1 bit 0 clear; WAIT = IR1 bit 0 set, IR2 bit 0 clear; SKIP
+ * otherwise; COPJMP1 $088 / COPJMP2 $08A restart at COP1LC / COP2LC; the list ends with WAIT
+ * $FFFF,$FFFE). The frame is executed once: every MOVE is recorded with the line it takes effect on,
+ * then the renderer replays them line by line. Waits past line 255 follow a WAIT on line $FF. */
+#define MAXEV 2048                      /* one 256-colour AGA viewport alone is ~530 moves */
+struct cev { u16 line, reg, val; };
+static struct cev ev[MAXEV];
+static u32 cop_c2;
+
+static u32 copper_run(void)
+{
+	u32 pc = CRL(0x080) & 0x001FFFFE, c1 = pc, c2 = CRL(0x084) & 0x001FFFFE, n = 0, steps = 0;
+	u16 line = 0;
+	int hi = 0;
+	while (steps++ < 8192 && n < MAXEV && pc && pc < 0x00200000) {
+		u16 a = *(volatile u16 *)pc, b = *(volatile u16 *)(pc + 2);
+		pc += 4;
+		if (!(a & 1)) {
+			u16 reg = (u16)(a & 0x1FE);
+			if (reg == 0x088) { pc = c1; continue; }
+			if (reg == 0x08A) { pc = c2; continue; }
+			if (reg == 0x080) c1 = (c1 & 0xFFFF) | ((u32)b << 16);
+			if (reg == 0x082) c1 = (c1 & 0xFFFF0000) | b;
+			if (reg == 0x084) c2 = (c2 & 0xFFFF) | ((u32)b << 16);
+			if (reg == 0x086) c2 = (c2 & 0xFFFF0000) | b;
+			ev[n].line = line; ev[n].reg = reg; ev[n].val = b; n++;
+		} else if (!(b & 1)) {
+			u16 v = (u16)((a >> 8) & 0xFF), L;
+			if (a == 0xFFFF && b == 0xFFFE) break;
+			L = (u16)(v + ((hi && v != 0xFF) ? 256 : 0));
+			if (v == 0xFF) hi = 1;
+			if (L > line) line = L;
+			if (line >= 312) break;
+		}
+	}
+	cop_c2 = c2;
+	return n;
+}
+
+/* Fast line writer for the common framebuffer depths: idx[] holds Amiga colour indexes for w
+ * pixels, each drawn xs pixels wide. With the Amiga palette in the CLUT (clut_direct) the indexes are
+ * the pixels: copied a long at a time. */
+static void out_line(u32 rowa, int X0, int w, int xs, const u8 *idx, const u32 *pal)
+{
+	int x;
+	rnd_rows++;
+	if (fbdepth == 8) {
+		volatile u8 *d = (volatile u8 *)rowa + X0;
+		if (clut_direct) {
+			if (xs == 2) for (x = 0; x < w; x++) { u16 c = idx[x]; *(volatile u16 *)d = (u16)(c | (c << 8)); d += 2; }
+			else {
+				/* the empty asm keeps each load apart from its store: GCC 16 fuses the plain copy into
+				 * "move.l (a0)+,(0,a0,d4.l)", whose destination the 68k addresses with the already
+				 * incremented a0 (the picture lands 4 pixels to the right) */
+				const u32 *s = (const u32 *)(const void *)idx;
+				volatile u32 *dl = (volatile u32 *)d;
+				for (x = 0; x + 4 <= w; x += 4) { u32 v = *s++; __asm__("" : "+d"(v)); *dl++ = v; }
+				for (; x < w; x++) { u32 v = idx[x]; __asm__("" : "+d"(v)); d[x] = (u8)v; }
+			}
+		}
+		else if (xs == 2) for (x = 0; x < w; x++) { u8 c = (u8)pal[idx[x]]; d[0] = c; d[1] = c; d += 2; }
+		else for (x = 0; x < w; x++) d[x] = (u8)pal[idx[x]];
+	} else if (fbdepth == 32 || fbdepth == 24) {
+		volatile u32 *d = (volatile u32 *)rowa + X0;
+		if (xs == 2) for (x = 0; x < w; x++) { u32 c = pal[idx[x]]; d[0] = c; d[1] = c; d += 2; }
+		else for (x = 0; x < w; x++) d[x] = pal[idx[x]];
+	} else {
+		for (x = 0; x < w; x++) { put_px(rowa, (u32)(X0 + x * xs), pal[idx[x]]); if (xs == 2) put_px(rowa, (u32)(X0 + x * xs + 1), pal[idx[x]]); }
+	}
+}
+
+/* The same for a line of 24-bit pixels (HAM). */
+static void out_rgb(u32 rowa, int X0, int w, int xs, const u32 *c)
+{
+	int x, k;
+	rnd_rows++;
+	if (fbdepth == 32 || fbdepth == 24) {
+		volatile u32 *d = (volatile u32 *)rowa + X0;
+		for (x = 0; x < w; x++) for (k = 0; k < xs; k++) *d++ = c[x];
+	} else if (fbdepth == 16) {
+		volatile u16 *d = (volatile u16 *)rowa + X0;
+		for (x = 0; x < w; x++) { u32 v = c[x]; u16 q = (u16)(((v >> 9) & 0x7C00) | ((v >> 6) & 0x03E0) | ((v >> 3) & 0x001F)); for (k = 0; k < xs; k++) *d++ = q; }
+	} else if (fbdepth == 8 && clut_mode == 1) {
+		volatile u8 *d = (volatile u8 *)rowa + X0;
+		for (x = 0; x < w; x++) { u32 v = c[x]; u8 q = (u8)(((v >> 16) & 0xE0) | ((v >> 11) & 0x1C) | ((v >> 6) & 3)); for (k = 0; k < xs; k++) *d++ = q; }
+	} else {
+		for (x = 0; x < w; x++) for (k = 0; k < xs; k++) put_px(rowa, (u32)(X0 + x * xs + k), pix24(c[x]));
+	}
+}
+
+/* Hold-and-modify (HRM "Hold-And-Modify Mode"; AGA: WinUAE drawing.cpp decode_ham_pixel_aga_fast).
+ * HAM6: planes 5,6 are the control bits (00 palette 0-15, 01 blue, 10 red, 11 green), the 4 data
+ * bits go to both nibbles of the gun. HAM8: planes 1,2 are the control bits, the 6 data bits (planes
+ * 3-8) index colours 0-63 or replace the gun's top 6 bits. The colour is held along the line from
+ * its first fetched pixel, starting at the border colour. idx[] is after the BPLAM XOR. */
+static void ham_line(const u8 *idx, int n, int ham8, const u32 *p24, u32 *out)
+{
+	u32 c = p24[0];
+	int x;
+	if (ham8) for (x = 0; x < n; x++) {
+		u32 v = idx[x], d = v >> 2;
+		switch (v & 3) {
+		case 0: c = p24[d]; break;
+		case 1: c = (c & 0xFFFF03) | (d << 2); break;
+		case 2: c = (c & 0x03FFFF) | (d << 18); break;
+		default: c = (c & 0xFF03FF) | (d << 10);
+		}
+		out[x] = c;
+	} else for (x = 0; x < n; x++) {
+		u32 v = idx[x], d = v & 15;
+		switch ((v >> 4) & 3) {
+		case 0: c = p24[d]; break;
+		case 1: c = (c & 0xFFFF00) | (d * 17); break;
+		case 2: c = (c & 0x00FFFF) | ((d * 17) << 16); break;
+		default: c = (c & 0xFF00FF) | ((d * 17) << 8);
+		}
+		out[x] = c;
+	}
+}
+
+/* One line of sprite 0 (the pointer) as a list of pixels of the output line. wb = bytes per sprite
+ * data word (FMODE bits 3-2: 16, 32 or 64 pixels wide); row k's DATA and DATB words follow the two
+ * control words of the same width. x35 = horizontal start, pw35 = sprite pixel width (BPLCON3
+ * SPRES), both in 35 ns units (1/4 lores pixel); res = playfield resolution (0 lores, 1 hires,
+ * 2 super-hires), hstart = DIW start in lores pixels, w = line width in playfield pixels. */
+#define MAXSP 256
+static int spr_line(u32 sp, int wb, int k, int x35, int pw35, int res, int hstart, int w, u8 cbase, u16 *px, u8 *pc)
+{
+	const volatile u8 *A = (const volatile u8 *)(sp + 2 * (u32)wb + (u32)k * 2 * (u32)wb), *B = A + wb;
+	int b, n = 0, unit = 4 >> res, a = x35 - hstart * 4;
+	for (b = 0; b < wb * 8; b++, a += pw35) {
+		u32 c = ((A[b >> 3] >> (7 - (b & 7))) & 1) | (((B[b >> 3] >> (7 - (b & 7))) & 1) << 1);
+		int x0, x1;
+		if (!c || a + pw35 <= 0) continue;
+		x0 = a < 0 ? 0 : a / unit; x1 = (a + pw35 - 1) / unit;
+		for (; x0 <= x1; x0++) if (x0 < w && n < MAXSP) { px[n] = (u16)x0; pc[n] = (u8)(cbase + c); n++; }
+	}
+	return n;
+}
+
+/* Render policy (dirty lines): a full redraw when the display setup changes (copper moves or the
+ * display/colour registers); otherwise only lines whose bitplane data a blit wrote (dr_lo/dr_hi
+ * from chip.c), the rows under the pointer's old and new position, and a rolling band of every
+ * 64th line (CPU writes to bitplanes show within 64 frames) instead of a whole-screen redraw
+ * once a second, which stalled everything for one long frame. */
+static u32 last_sig, roll;
+static int spr_ovs = -1, spr_ove = -1;
+static u32 spr_osig;
+static u8 dline[320];
+
+static u32 sig_add(u32 h, u32 v) { return (h ^ v) * 16777619u; }
+
+
+/* Interlace (BPLCON0 LACE): each field shows every other row of the bitmap; graphics loads the long-
+ * or short-field copper list (View->LOFCprList / SHFCprList, graphics/view.h) by VPOSR LOF. Both
+ * fields are drawn every frame here (no flicker): the row between two field rows lies one bitmap
+ * row away, BytesPerRow = (fetched bytes + field modulo) / 2, below for the long field (even rows)
+ * and above for the short field. GfxBase->ActiView is at offset 34 (graphics/gfxbase.h); exec's
+ * LibList at SysBase+378. */
+static u32 gfx_base;
+static u32 find_gfx(void)
+{
+	u32 sys = *(volatile u32 *)4, n;
+	static const char nm[] = "graphics.library";
+	if (!sys) return 0;
+	for (n = *(volatile u32 *)(sys + 378); n && *(volatile u32 *)n; n = *(volatile u32 *)n) {
+		const char *s = *(const char *volatile *)(n + 10);
+		int i;
+		if (!s) continue;
+		for (i = 0; nm[i] && s[i] == nm[i]; i++) ;
+		if (!nm[i] && !s[i]) return n;
+	}
+	return 0;
+}
+static int short_field(u32 cop1, u32 cop2)
+{
+	u32 v, l;
+	if (!gfx_base && frames_c > 50) gfx_base = find_gfx();
+	if (!gfx_base) return 0;
+	v = *(volatile u32 *)(gfx_base + 34);
+	if (!v || !ram_addr(v)) return 0;
+	l = *(volatile u32 *)(v + 8);                       /* SHFCprList */
+	if (!l || !ram_addr(l)) return 0;
+	l = *(volatile u32 *)(l + 4);                       /* ->start */
+	return l && ((cop2 & 0x001FFFFE) == (l & 0x001FFFFE) || (cop1 & 0x001FFFFE) == (l & 0x001FFFFE));
+}
+
+static int nplanes(u16 c0)                       /* BPLCON0 BPU; AGA: BPU3 (bit 4) alone = 8 planes */
+{
+	int n = (c0 >> 12) & 7;
+	if (chip_aga && (c0 & 0x0010)) return n ? 0 : 8;
+	return n;
+}
+/* Extra Half-Brite (HRM: 6 planes, not HAM BPLCON0 bit 11, not dual playfield bit 10; ECS KILLEHB =
+ * BPLCON2 bit 9): colour 32+n = colour n with each gun halved. */
+static int is_ehb(u16 c0, u16 c2, int planes) { return planes == 6 && !(c0 & 0x0C00) && !(c2 & 0x0200); }
+static int is_ham(u16 c0, int planes) { return (c0 & 0x0C00) == 0x0800 && (planes == 5 || planes == 6 || planes == 8); }
+static u32 half24(u32 c)
+{
+	if (chip_aga) return (c >> 1) & 0x7F7F7F;
+	c = (c >> 5) & 0x070707;                        /* OCS: the 4-bit gun halved */
+	return c | (c << 4);
+}
+
+#define MAXW 2048                                /* pixels in one fetched line (super-hires overscan is < 1500) */
+
+/* AGA additions (active in the AGA build only; WinUAE custom.cpp/drawing.cpp, AGA guide):
+ *   planes     BPLCON0 BPU3; BPL7PT/BPL8PT ($F8-$FE).
+ *   palette    256 x 24 bit through BPLCON3 bank/LOCT (aga_setcol), replayed per line like OCS colours.
+ *   BPLCON4    BPLAM (bits 15-8) is XORed into the pixel's colour index; ESPRM (bits 7-4) x 16 is the
+ *              colour base of sprite 0.
+ *   FMODE      bits 1-0: 16/32/32/64-bit bitplane fetches. A fetch unit is max(8, (16 << bw) / pixels
+ *              per colour clock) colour clocks and holds unit x pixels-per-clock / 16 words per plane;
+ *              a line has ceil((DDFSTOP - DDFSTRT) / unit) + 1 units (lores FMODE 3, $38-$D0: 6 x 64
+ *              pixels, hence the modulo of -8 such screens use). The first pixel appears
+ *              16/8/4 lores pixels (+1) after DDFSTRT for a fetch period of >= 8 / 4 / 2 colour clocks
+ *              (graphics CalcScroll's model). Bits 3-2: sprite width 16/32/32/64.
+ *   BPLCON1    8-bit scroll in 35 ns units (bits 9-8, 3-0, 11-10), limited to the fetch width.
+ *   BPLCON0    SHRES (bit 6): 4 pixels per lores pixel; shown 2:1 when wider than the Mac screen.
+ *   DIWHIGH    ($1E4, when written after DIWSTRT/DIWSTOP): V8-V10 and H8 of the window edges.
+ *   HAM8       see ham_line. Sprite 0: SPRES (BPLCON3 bits 7-6), SPRxCTL bits 4-3 (70/35 ns).
+ * Not done: dual playfield (PF2OF), sprites 1-7, BSCAN2/SSCAN2, border blank, programmable beam. */
+void vecs_render(void)
+{
+	static u16 r[256];
+	static u32 lastcop, lastc2, lastcon, lastn, lastbg = 0xffffffff;
+	static u32 last_esig, last_gen, last_dsig, dsig, s_bg24, pal_key;
+	static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_valid, pal_ehb, clut_chk;
+	static u16 s_sfm;
+	static u32 raw32[MAXW / 4 + 8];         /* one line of chunky pixels (colour indexes), 32-bit aligned */
+	static u32 rgbl[MAXW + 16];             /* one line of 24-bit pixels (HAM) */
+	static u32 fpal[256], pal0[256], refpal[256], pal[256];
+	static u16 spx[MAXSP];
+	static u8 spc[MAXSP];
+	static u32 c2p_t[256][2];               /* plane byte -> 8 pixels with bit 0 set where the bit is set */
+	static int c2p_ok;
+	static const u8 bwsh[4] = { 0, 1, 1, 2 };
+	u8 *raw = (u8 *)raw32;
+	u32 nev, e = 0, y, p, i, cop = CRL(0x080), pt[8], sig = 2166136261u, esig = 2166136261u;
+	u32 dlo[32], dhi[32], bgpx;
+	const u32 *lp;
+	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb;
+	int svs = -1, sve = -1, shs = 0, lace_frame = 0, shf = 0, firstp, lastp, hl = 1;
+	u32 sp = 0, ssig = 0;
+
+	if (!c2p_ok) {
+		for (i = 0; i < 256; i++) {
+			u32 a = 0, b = 0, j;
+			for (j = 0; j < 4; j++) { a |= ((i >> (7 - j)) & 1) << (24 - 8 * j); b |= ((i >> (3 - j)) & 1) << (24 - 8 * j); }
+			c2p_t[i][0] = a; c2p_t[i][1] = b;
+		}
+		c2p_ok = 1;
+	}
+
+	/* P96 Mac.card: while its RTG screen is switched in, the framebuffer (and the CLUT) is not ours;
+	 * when it is switched back out, force one full redraw (background fill and CLUT included). */
+	{
+		static u32 rtg_was;
+		if (RTGINFO[6]) { rtg_was = 1; return; }
+		if (rtg_was) { rtg_was = 0; last_sig = 0; lastbg = 0xffffffff; clut_valid = 0; }   /* new signature -> full redraw */
+	}
+
+	if (!gfx_base && frames_c > 50 && (renders & 15) == 0) gfx_base = find_gfx();
+	if (gfx_base) {
+		static u16 lastrev = 0xffff;
+		u16 rev = *(volatile u16 *)(gfx_base + 236);        /* gb_ChipRevBits0, gb_MemType (graphics/gfxbase.h) */
+		if (rev != lastrev) {
+			lastrev = rev;
+			puts_("[vecs] graphics ChipRevBits0 "); hex((u32)rev >> 8, 2); puts_(" MemType "); hex(rev & 255u, 2); puts_("\n");
+		}
+	}
+
+	for (i = 0; i < 256; i++) r[i] = CR(i * 2);
+	nev = copper_run();
+	for (p = 0; p < 8; p++) pt[p] = ((u32)r[(0xE0 >> 1) + 2 * p] << 16) | r[(0xE2 >> 1) + 2 * p];
+	/* signatures: sig = the display setup, esig = the colour moves (with pal_gen: the palette) */
+	sig = sig_add(sig, nev);
+	for (i = 0; i < nev; i++) {
+		u32 reg = ev[i].reg, v = ev[i].val, k = ((u32)ev[i].line << 16) ^ (reg << 20);
+		if (reg >= 0x180 && reg < 0x1C0) { esig = sig_add(esig, k ^ v); continue; }
+		if (reg == 0x106) { esig = sig_add(esig, k ^ v); v &= 0x1DFF; }          /* bank/LOCT: colours only */
+		sig = sig_add(sig, k ^ v);
+	}
+	for (i = 0x8E >> 1; i <= (0x94 >> 1); i++) sig = sig_add(sig, r[i]);
+	for (i = 0xE0 >> 1; i < (0x100 >> 1); i++) sig = sig_add(sig, r[i]);
+	for (i = 0x100 >> 1; i <= (0x10C >> 1); i++) sig = sig_add(sig, r[i]);
+	sig = sig_add(sig, r[0x1E4 >> 1]); sig = sig_add(sig, r[0x1FC >> 1]);
+	/* top-of-frame state for the log line */
+	{
+		u32 k = 0;
+		u16 t[256];
+		for (i = 0; i < 256; i++) t[i] = r[i];
+		while (k < nev && ev[k].line < 0x20) { t[ev[k].reg >> 1] = ev[k].val; k++; }
+		{
+			u16 bplcon0 = t[0x100 >> 1], bg = t[0x180 >> 1];
+			if (cop != lastcop || cop_c2 != lastc2 || bplcon0 != lastcon || (nev != lastn && (renders & 63) == 0)) {
+				puts_("[vecs] frame "); hex(frames_c, 6); puts_(" cop "); hex(cop, 8); puts_(" cop2 "); hex(cop_c2, 8);
+				puts_(" moves "); hex(nev, 3); puts_(" bplcon0 "); hex(bplcon0, 4);
+				puts_(" diw "); hex(t[0x8E >> 1], 4); puts_("/"); hex(t[0x90 >> 1], 4);
+				puts_(" col0 "); hex(bg, 4); puts_(" blits "); hex(blits_c, 5); puts_("\n");
+			}
+			lastcop = cop; lastc2 = cop_c2; lastcon = bplcon0; lastn = nev;
+		}
+	}
+	/* Frame scan, only when the copper moves, the registers or the palette changed: the lines that
+	 * show bitplanes (inside the display window, BPU > 0: an interlaced view's window spans the whole
+	 * field, e.g. 256 lines, while the screen may use fewer, WB 640x400 = 200), the palette at the
+	 * first of them (refpal), whether it changes further down or HAM is used (then one CLUT cannot
+	 * show the frame), and the palette the frame leaves behind: like the registers of the chips, the
+	 * palette keeps what the copper wrote. dsig = signature of the colours the frame shows. */
+	if (sig != last_sig || esig != last_esig || pal_gen != last_gen) {
+		u16 c0 = r[0x100 >> 1], c2 = r[0x104 >> 1], c3 = r[0x106 >> 1], ds = r[0x8E >> 1], de = r[0x90 >> 1], d2 = 0;
+		int v2 = 0, yy, chg = -1, ehb0 = 0, ehbm = 0, colev = 0;
+		u32 k = 0;
+		last_esig = esig;
+		s_firstp = s_lastp = -1; s_ham = 0; s_sfm = r[0x1FC >> 1]; s_bg24 = aga_pal[0];
+		dsig = 2166136261u;
+		for (i = 0; i < 256; i++) fpal[i] = pal0[i] = aga_pal[i];
+		for (yy = 0; yy < 312; yy++) {
+			int vs, ve, np;
+			if (yy == 0x20) s_bg24 = fpal[0];
+			while (k < nev && ev[k].line <= (u16)yy) {
+				u16 reg = ev[k].reg, v = ev[k].val;
+				if (reg >= 0x180 && reg < 0x1C0) {
+					colev = 1;
+					if (aga_setcol(fpal, (u32)(reg - 0x180) >> 1, v, c3, c2) && s_firstp >= 0 && chg < 0) chg = yy;
+					if (s_firstp >= 0) { dsig = sig_add(dsig, ((u32)yy << 16) ^ reg); dsig = sig_add(dsig, ((u32)c3 << 16) ^ v); }
+				}
+				else if (reg == 0x100) c0 = v; else if (reg == 0x104) c2 = v; else if (reg == 0x106) c3 = v;
+				else if (reg == 0x8E) { ds = v; v2 = 0; } else if (reg == 0x90) { de = v; v2 = 0; }
+				else if (reg == 0x1E4) { d2 = v; v2 = chip_ecs; }
+				else if (reg == 0x1FC) s_sfm = v;
+				k++;
+			}
+			vs = (ds >> 8) | (v2 ? (d2 & 7) << 8 : 0);
+			ve = (de >> 8) | (v2 ? ((d2 >> 8) & 7) << 8 : (de & 0x8000) ? 0 : 0x100);
+			np = nplanes(c0);
+			if (yy >= vs && yy < ve && np) {
+				int eh = is_ehb(c0, c2, np);
+				if (s_firstp < 0) { s_firstp = yy; ehb0 = eh; for (i = 0; i < 256; i++) refpal[i] = fpal[i]; }
+				else if (eh != ehb0) ehbm = 1;
+				s_lastp = yy;
+				if (is_ham(c0, np)) s_ham = 1;
+			}
+		}
+		if (s_firstp < 0) for (i = 0; i < 256; i++) refpal[i] = fpal[i];
+		s_multi = ehbm || (chg >= 0 && chg <= s_lastp);
+		for (i = 0; i < 256; i++) dsig = sig_add(dsig, refpal[i]);
+		dsig = sig_add(dsig, s_bg24);
+		if (ehb0 && !s_multi) for (i = 0; i < 32; i++) refpal[32 + i] = half24(refpal[i]);    /* for the CLUT */
+		if (colev) for (i = 0; i < 256; i++) if (aga_pal[i] != fpal[i]) { aga_pal[i] = fpal[i]; pal_gen++; }
+		last_gen = pal_gen;
+		clut_chk = 1;
+	}
+	firstp = s_firstp; lastp = s_lastp;
+	renders++;
+	if (!fb) return;
+	direct = clut_own && !s_ham && !s_multi;
+	if (clut_own && (clut_chk || direct != last_direct || !clut_valid)) {
+		if (direct) clut_load(refpal); else clut_rgb332();
+		clut_chk = 0;
+	}
+	clut_direct = direct;
+	bgpx = direct ? 0 : pix24(s_bg24);
+	full = sig != last_sig || direct != last_direct || (!direct && dsig != last_dsig);
+	if (bgpx != lastbg || direct != last_direct) { fill_px(bgpx); lastbg = bgpx; full = 1; }
+	last_direct = direct; last_dsig = dsig;
+	if (full) { last_sig = sig; rnd_full++; }
+	roll = (roll + 1) & 63;
+	/* take the blitter's dirty ranges (we run inside the VIA tick, where no Amiga code and so no
+	 * blit runs; chip.c adds them at IPL 7) */
+	nd = dr_n;
+	if (nd > 32) nd = 32;
+	for (i = 0; i < (u32)nd; i++) { dlo[i] = dr_lo[i] - 2; dhi[i] = dr_hi[i] + 2; }
+	dr_n = 0;
+	/* pointer (sprite 0): position/shape signature; mark old and new rows */
+	/* SPR0PT is loaded by graphics' copper list each frame: take it from the copper moves, not
+	 * from the CPU-written cells */
+	{
+		u16 shi = r[0x120 >> 1], slo = r[0x122 >> 1];
+		for (i = 0; i < nev; i++) {
+			if (ev[i].reg == 0x120) shi = ev[i].val;
+			if (ev[i].reg == 0x122) slo = ev[i].val;
+		}
+		sp = (((u32)shi << 16) | slo) & 0x001FFFFE;
+	}
+	swb = !chip_aga || !(s_sfm & 0x000C) ? 2 : (s_sfm & 0x000C) == 0x000C ? 8 : 4;
+	if (sp) {
+		u16 pos = *(volatile u16 *)sp, ctl = *(volatile u16 *)(sp + (u32)swb);
+		svs = (pos >> 8) | ((ctl & 4) << 6); sve = (ctl >> 8) | ((ctl & 2) << 7);
+		shs = (((pos & 0xFF) << 1) | (ctl & 1)) << 2;               /* 35 ns units */
+		if (chip_aga) shs |= (ctl >> 3) & 3;                         /* SH1 (bit 4, 70 ns), SH0 (bit 3, 35 ns) */
+		if (sve <= svs || sve - svs > 256) svs = sve = -1;
+		ssig = sp ^ ((u32)pos << 8) ^ ((u32)ctl << 20) ^ (u32)swb;
+		if (svs >= 0) for (i = 0; i < (u32)(sve - svs) * (u32)swb; i++) ssig = sig_add(ssig, *(volatile u16 *)(sp + 2 * (u32)swb + i * 2));
+	}
+	if (ssig != spr_osig) {
+		int a;
+		for (a = spr_ovs; a >= 0 && a < spr_ove && a < 320; a++) dline[a] = 1;
+		for (a = svs; a >= 0 && a < sve && a < 320; a++) dline[a] = 1;
+	}
+	/* line palette: one for the frame (refpal), or replayed from the frame's start when it changes */
+	lp = refpal;
+	if (s_multi) { for (i = 0; i < 256; i++) fpal[i] = pal0[i]; lp = fpal; pal_valid = 0; }
+	palok = !s_multi && pal_valid && pal_key == dsig;
+	for (y = 0; y < 312; y++) {
+		u16 bplcon0, diwstrt, diwstop, ddfstrt, ddfstop, c1, dh;
+		int planes, res, mult, bw, words, w, wd, cx, vstart, vstop, hstart, hstop, xs, ox, row, rowe, skip, draw, ham, ehb, dec;
+		s16 mod1, mod2;
+		while (e < nev && ev[e].line <= y) {
+			u16 reg = ev[e].reg;
+			r[reg >> 1] = ev[e].val;
+			if (reg >= 0xE0 && reg < 0x100) { p = (reg - 0xE0) >> 2; pt[p] = ((u32)r[(0xE0 >> 1) + 2 * p] << 16) | r[(0xE2 >> 1) + 2 * p]; }
+			else if (reg >= 0x180 && reg < 0x1C0) { if (s_multi && aga_setcol(fpal, (u32)(reg - 0x180) >> 1, ev[e].val, r[0x106 >> 1], r[0x104 >> 1])) palok = 0; }
+			else if (reg == 0x8E || reg == 0x90) dhv = 0;
+			else if (reg == 0x1E4) dhv = chip_ecs;          /* DIWHIGH: ECS Agnus and later */
+			e++;
+		}
+		diwstrt = r[0x8E >> 1]; diwstop = r[0x90 >> 1]; dh = r[0x1E4 >> 1];
+		vstart = (diwstrt >> 8) | (dhv ? (dh & 7) << 8 : 0);
+		vstop = (diwstop >> 8) | (dhv ? ((dh >> 8) & 7) << 8 : (diwstop & 0x8000) ? 0 : 0x100);
+		if ((int)y < vstart || (int)y >= vstop) continue;
+		bplcon0 = r[0x100 >> 1];
+		planes = nplanes(bplcon0);
+		res = (chip_ecs && (bplcon0 & 0x0040)) ? 2 : (bplcon0 & 0x8000) ? 1 : 0;     /* SHRES: ECS Denise and later */
+		mult = 1 << res;
+		bw = chip_aga ? bwsh[r[0x1FC >> 1] & 3] : 0;
+		ddfstrt = r[0x92 >> 1]; ddfstop = r[0x94 >> 1];
+		mod1 = (s16)r[0x108 >> 1]; mod2 = (s16)r[0x10A >> 1];
+		if (!chip_aga) words = ((int)(ddfstop - ddfstrt) >> (3 - res)) + (1 << res);   /* 1/2/4 words per 8 colour clocks */
+		else {
+			int unit = (16 << bw) >> (res + 1), d = (int)ddfstop - (int)ddfstrt;
+			if (unit < 8) unit = 8;
+			words = d < 0 ? 0 : ((d + unit - 1) / unit + 1) * ((unit << (res + 1)) >> 4);
+		}
+		if (planes == 0 || words <= 0 || words > MAXW / 16 - 2 || (!chip_aga && (planes > 6 || words > (res == 2 ? 128 : 64)))) continue;
+		hstart = (diwstrt & 0xFF) | (dhv ? ((dh >> 5) & 1) << 8 : 0);
+		hstop = (diwstop & 0xFF) | (dhv ? ((dh >> 13) & 1) << 8 : 0x100);
+		c1 = r[0x102 >> 1];
+		{
+			/* all in 35 ns units (1/4 lores pixel), then playfield pixels */
+			int m = 2 - res + bw, lead = m >= 2 ? 16 : m == 1 ? 8 : 4, dl = (c1 & 15) << 2;
+			if (chip_aga) dl = (dl | ((c1 >> 8) & 3) | (((c1 >> 10) & 3) << 6)) & ((64 << bw) - 1);   /* 16/32/64 lores px */
+			skip = ((hstart - 2 * (int)ddfstrt - lead - 1) * 4 - dl) / (4 >> res);
+			w = (hstop - hstart) * mult;
+			if (skip < 0) { w += skip; skip = 0; }
+			if (skip + w > words * 16) w = words * 16 - skip;
+			if (w <= 0) { for (p = 0; p < (u32)planes; p++) pt[p] += words * 2 + ((p & 1) ? mod2 : mod1); continue; }
+		}
+		ham = is_ham(bplcon0, planes); ehb = is_ehb(bplcon0, r[0x104 >> 1], planes);
+		if (vfirst < 0) {
+			/* Non-interlaced: stretch the display window to the full Mac screen height (PAL 256 ->
+			 * 480 lines: also the right aspect for 1:2 hires pixels on a 4:3 screen). Interlaced:
+			 * 2 x the field lines; 1:1 and centred when they fit (NTSC 400 in 480), else scaled. */
+			vfirst = (int)y; hfirst = vstop - vstart;
+			if (hfirst <= 0) hfirst = 1;
+			lace_frame = (bplcon0 & 4) != 0;
+			if (lace_frame) shf = short_field(cop, cop_c2);
+			ys = lace_frame ? 2 : 1;
+			hl = (firstp >= 0 && lastp >= firstp) ? lastp - firstp + 1 : hfirst;
+			oy = (lace_frame && 2 * hl <= (int)fbh) ? ((int)fbh - 2 * hl) / 2 : -1;
+			{ static int last_oy = -2; if (oy != last_oy) { last_oy = oy; fill_px(bgpx); full = 1; } }   /* bars: no leftovers */
+			if (chip_aga) {         /* the fetch layout of the first display line, when it changes */
+				static u32 lastlay;
+				u32 lay = sig_add(sig_add(sig_add(sig_add(bplcon0, r[0x1FC >> 1]), ((u32)ddfstrt << 16) | ddfstop), ((u32)words << 16) | (u16)mod1), ((u32)skip << 16) | (u32)w);
+				if (lay != lastlay) {
+					lastlay = lay;
+					puts_("[vecs] aga line "); hex(y, 3); puts_(" bplcon0 "); hex(bplcon0, 4); puts_(" fmode "); hex(r[0x1FC >> 1], 4);
+					puts_(" ddf "); hex(ddfstrt, 4); puts_("/"); hex(ddfstop, 4); puts_(" words "); hex((u32)words, 2);
+					puts_(" mod "); hex((u16)mod1, 4); puts_(" skip "); hex((u32)skip, 3); puts_(" w "); hex((u32)w, 3);
+					puts_(" pt "); hex(pt[0], 6); puts_(" "); hex(pt[1], 6); puts_(" diwh "); hex(dhv ? dh : 0xffff, 4);
+					puts_(" con1 "); hex(c1, 4); puts_(" con3 "); hex(r[0x106 >> 1], 4); puts_(" con4 "); hex(r[0x10C >> 1], 4);
+					puts_(direct ? " clut direct\n" : clut_own ? " clut rgb332\n" : "\n");
+				}
+			}
+		}
+		/* output: super-hires wider than the screen is shown 2:1; lores is doubled when it fits;
+		 * anything still wider than the screen is cropped evenly on both sides */
+		dec = (res == 2 && w > (int)fbw);
+		wd = dec ? w >> 1 : w;
+		xs = (res == 0 && wd * 2 <= (int)fbw) ? 2 : 1;
+		cx = 0;
+		if (wd * xs > (int)fbw) { cx = (wd - (int)fbw / xs) / 2; wd = (int)fbw / xs; }
+		ox = ((int)fbw - wd * xs) / 2; if (ox < 0) ox = 0;
+		row = (((int)y - vfirst) * (int)fbh) / hfirst;
+		rowe = (((int)y - vfirst + 1) * (int)fbh) / hfirst;
+		if (oy >= 0) { row = oy + 2 * ((int)y - vfirst); rowe = row + 2; }
+		draw = full || dline[y] || (y & 63) == roll;
+		if (!draw)
+			for (p = 0; p < (u32)planes && !draw; p++) {
+				u32 a = pt[p] & 0x001FFFFE, b = a + (u32)words * 2, k;
+				if (ys == 2) { u32 bpr = (u32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2; if (shf) a -= bpr; else b += bpr; }
+				for (k = 0; k < (u32)nd; k++) if (a < dhi[k] && b > dlo[k]) { draw = 1; break; }
+			}
+		if (rowe > (int)fbh) rowe = (int)fbh;
+		if (draw && row >= 0 && rowe > row) {
+			int rr, half, nh = ys == 2 ? 2 : 1;
+			u32 x32 = chip_aga ? (u32)(r[0x10C >> 1] >> 8) * 0x01010101u : 0;      /* BPLAM */
+			if (!direct && !ham && (!palok || pal_ehb != ehb)) {
+				for (i = 0; i < 256; i++) pal[i] = pix24(lp[i]);
+				if (ehb) for (i = 0; i < 32; i++) pal[32 + i] = pix24(half24(lp[i]));
+				palok = 1; pal_ehb = ehb;
+				if (!s_multi) { pal_valid = 1; pal_key = dsig; }
+			}
+			for (half = 0; half < nh; half++) {
+				u32 base[8];
+				int r0 = row, r1 = rowe, nsp = 0, k;
+				for (p = 0; p < (u32)planes; p++) {
+					s32 bpr = (s32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2;
+					s32 off = nh == 1 ? 0 : shf ? (half ? 0 : -bpr) : (half ? bpr : 0);
+					base[p] = (pt[p] + (u32)off) & 0x001FFFFE;
+				}
+				if (nh == 2) {
+					if (oy >= 0) { r0 = row + half; r1 = r0 + 1; }
+					else { int s = 2 * ((int)y - vfirst) + half; r0 = s * (int)fbh / (2 * hl); r1 = (s + 1) * (int)fbh / (2 * hl); }
+					if (r1 > (int)fbh) r1 = (int)fbh;
+				}
+				/* planar -> chunky a byte (8 pixels) per plane at a time through c2p_t */
+				for (i = 0; i < (u32)(skip + w + 7) >> 3; i++) {
+					u32 a = 0, b = 0;
+					for (p = 0; p < (u32)planes; p++) { u8 v = ((volatile u8 *)base[p])[i]; a |= c2p_t[v][0] << p; b |= c2p_t[v][1] << p; }
+					raw32[2 * i] = a ^ x32; raw32[2 * i + 1] = b ^ x32;
+				}
+				/* sprite 0 = the Intuition pointer (HRM SPRxPOS/SPRxCTL/SPRxDATA/DATB; colours 17-19, AGA:
+				 * from BPLCON4 ESPRM), put into the line before the row is written: the row never shows
+				 * without the pointer */
+				if (svs >= 0 && (int)y >= svs && (int)y < sve) {
+					int sres = chip_aga ? (r[0x106 >> 1] >> 6) & 3 : 0;
+					int pw = sres == 3 ? 1 : (sres == 2 || (sres == 0 && res == 2)) ? 2 : 4;
+					nsp = spr_line(sp, swb, (int)y - svs, shs, pw, res, hstart, w, chip_aga ? (u8)(r[0x10C >> 1] & 0xF0) : 16, spx, spc);
+				}
+				if (ham) {
+					u32 *L = rgbl + skip;
+					ham_line(raw, skip + w, planes == 8, lp, rgbl);
+					for (k = 0; k < nsp; k++) L[spx[k]] = lp[spc[k]];
+					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
+					for (rr = r0; rr < r1; rr++) out_rgb(fb + (u32)rr * fbrow, ox, wd, xs, L + cx);
+				} else {
+					u8 *L = raw + skip;
+					for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
+					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
+					for (rr = r0; rr < r1; rr++) out_line(fb + (u32)rr * fbrow, ox, wd, xs, L + cx, pal);
+				}
+			}
+		}
+		for (p = 0; p < (u32)planes; p++) pt[p] += words * 2 + ((p & 1) ? mod2 : mod1);
+	}
+	for (i = 0; i < 320; i++) dline[i] = 0;
+	spr_ovs = svs; spr_ove = sve; spr_osig = ssig;
+	(void)ys; (void)oy;
+}

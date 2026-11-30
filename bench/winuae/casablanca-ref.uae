@@ -1,0 +1,20 @@
+; aos31mac68k reference bench: MacroSystem Casablanca (stock A3000 KS 3.1 + DraCo/Casablanca ext ROM on non-Amiga 68040 hw).
+; ROM 231 is assembled by WinUAE from the two chip dumps found via unix.rom_path (CRC match 1bdcd18c / 6ccb0431).
+config_description=aos31mac68k: Casablanca reference, 68040+MMU, gdbserver 127.0.0.1:2347
+use_gui=no
+chipset=aga
+chipset_compatible=Casablanca
+immediate_blits=false
+cpu_model=68040
+fpu_model=68040
+mmu_model=68040
+cpu_24bit_addressing=false
+cpu_threaded=false
+chipmem_size=4
+z3mem_size=64
+z3mem_start=0x40000000
+unix.rom_path=/Volumes/osport/resources/dumps/casablanca/
+kickstart_rom_file_id=2EC384E3,Casablanca 74095 - 00 717 - 02
+nr_floppies=0
+debugging_features=gdbserver
+gdb_port=2347

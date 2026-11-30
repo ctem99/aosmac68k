@@ -1,0 +1,33 @@
+/* aos31mac68k cartridge: shared declarations */
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16; typedef int s32;
+
+#define CR(off)  (*(volatile u16 *)(0x00DFF000 + (off)))      /* read a custom-chip cell */
+#define CRL(off) (*(volatile u32 *)(0x00DFF000 + (off)))
+extern volatile u16 *cw;          /* write window: $DFF000, or the writable alias $DFE000 once the MMU is on */
+#define CW(off) (cw[(off) >> 1])
+#define CWL(off, v) do { u32 _v = (v); CW(off) = (u16)(_v >> 16); CW((off) + 2) = (u16)_v; } while (0)
+
+extern u16 intena, intreq, dmacon;
+extern u32 blits_c, wfaults_c, cmfaults_c, trfaults_c, bigblits_c;
+void custom_write(u32 off, u16 v);
+extern int chip_set, chip_aga, chip_ecs;   /* chip set presented: 0 OCS, 1 ECS, 2 AGA (chip.c) */
+void chip_select(int set);
+/* joystick layer on port 2 (adb.c): functions, keys (raw ADB codes), state */
+enum { JOY_UP, JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_RED, JOY_BLUE, JOY_GREEN, JOY_YELLOW, JOY_PLAY, JOY_FWD, JOY_RWD, JOY_N };
+extern u8 joy_keys[JOY_N];
+extern volatile u8 joy_on, joy_layout;
+extern volatile u32 joy_bits;
+void joy_hook(void);
+int adb_from_amiga(u8 raw);         /* adb.c: ADB key code of an Amiga raw key code, $FF none */
+extern u32 aga_pal[256], pal_gen; /* palette, 24-bit RGB, and its change counter (chip.c) */
+int aga_setcol(u32 *pal, u32 n, u16 v, u16 bplcon3, u16 bplcon2);
+extern volatile u32 dr_lo[], dr_hi[];
+extern volatile int dr_n;
+void chip_init(void);
+int mmu_enable(u32 *ck, int n);
+void audio_tick(u32 via_clocks);
+extern u32 aud_irqs_c;
+
+void puts_(const char *s);
+void hex(u32 v, int n);
+void dec_(u32 v);
