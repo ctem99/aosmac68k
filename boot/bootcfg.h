@@ -10,7 +10,8 @@
  *        bit 8 P96 Mac.card off, bit 9 joystick layer on at startup,
  *        bits 12-13 joystick layout (0 1 Button, 1 2 Buttons, 2 CD32),
  *        bits 16-17 source (0 built-in defaults, 1 saved on the boot disk, 2 Early Startup Control);
- *   [18] fast RAM limit in bytes ($FFFFFFFF = all, $800000 = 8 MB, 0 = chip RAM only);
+ *   [18] fast RAM limit in bytes ($FFFFFFFF = all, 0 = chip RAM only; the cartridge counts exec's
+ *        $C00000 memory first: cart/vecs.c patch_extmem, add_fast_ram);
  *   [19..21] joystick keys, raw ADB key codes, one byte each, MSB first: up down left right /
  *        red blue green yellow / play forward reverse $FF ($FF = no key);
  *   [22] bit 1: the Mac mouse button was down at takeover (stage 2 reads MBState last thing; an ADB
@@ -30,7 +31,8 @@
  *   [63] used by the cartridge (cart_state, ColdReboot).
  * Settings block: one 512-byte block of the AOS31_Payload partition that mkimage.py reserves (its
  * last block; LBA in the stage 2 header at +32). Longs: [0] 'AOSC', [1] version 1, [2] chip set
- * (1..3), [3] memory (0 all, 1 8 MB fast, 2 chip only), [4] flags (bit 0 P96 off, bit 1 joystick layer
+ * (1..3), [3] memory (0 all, 1 8 MB fast, 2 chip only, else the fast RAM limit in bytes, a multiple of
+ * 4096), [4] flags (bit 0 P96 off, bit 1 joystick layer
  * on), [5] joystick layout, [6..8] joystick keys as HWINFO[19..21], [9] serial as HWINFO[48],
  * [10] ~(sum of [0..9]); version 2 adds [11] Display Mode (as HWINFO[41]), [12] the Display Mode stage 2
  * last restarted the Mac for (0 = none; a second restart for the same mode is not tried) and

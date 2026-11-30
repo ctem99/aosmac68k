@@ -104,8 +104,8 @@ int dx_ok(void);
 
 /* options of the command line */
 struct opt {
-	int write, force, motor, floppy, extloop, scan, files, all;
-	u32 cyl, head, secs, unit, addr, val, len, size, debug_set, nextcd;
+	int write, force, motor, floppy, extloop, scan, files, all, tracks;
+	u32 cyl, head, secs, unit, addr, val, len, size, debug_set, nextcd, fmode;   /* fmode: floppy capture (MODE=) */
 	int has_unit, has_debug, has_nextcd;
 	const char *to, *wtest;
 };
@@ -117,6 +117,9 @@ void set_floppy(void); void set_sound(void); void set_serial(void); void set_tim
 void set_adb(void); void set_scsi(void); void set_dayna(void); void set_cache(void);
 void set_cart(void); void set_system(void); void set_test(void); void set_regs(const char *which); void set_cpu(void);
 void set_bootlog(void);
+void set_software(void); void set_snapshot(void); void set_reports(void);   /* snap.c: machine reports */
+void snap_to_hfs(const char *path);
+void cmd_profile(const char *arg);
 const char *ioerr_text(s32 e);
 void trimcpy(char *d, const u8 *s, u32 n);
 

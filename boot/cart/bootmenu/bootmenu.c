@@ -3,8 +3,9 @@
  * module (cart/devices/romdev.c; bm_tag.S: same name, priority -50, RTF_COLDSTART). Unchanged: its
  * pages, functions and the KickTag/ColdReboot mechanism. Changed: the left mouse button alone opens
  * it (the Mac has one button), the main page holds three more buttons, and three pages were added
- * in the same style: Hardware Options (chip set, memory, Picasso96), Joystick Options (cart/adb.c
- * joystick layer: layer, layout, keys) and Serial Options (HWINFO[48]); see "aos31mac68k additions". */
+ * in the same style: Hardware Options (chip set, memory, Picasso96), Memory Options (reached from
+ * Hardware Options: installed RAM and the fast RAM limit), Joystick Options (cart/adb.c joystick
+ * layer: layer, layout, keys) and Serial Options (HWINFO[48]); see "aos31mac68k additions". */
 
 
 /* Define the symbol NO_DIAGNOSTIC to compile a version of this file that
@@ -269,6 +270,13 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MSG_HW                 "Hardware Options..."
 #define MSG_JOY                "Joystick Options..."
 #define MSG_SER                "Serial Options..."
+#define MSG_HWD                "Hardware Diagnostic..."      /* machine reports, level 2 (cart/diagrun.c) */
+#define MSG_HWD_TITLE          "Hardware Diagnostic"
+#define MSG_HWD_HDR            "Part                    Status"
+#define MSG_HWD_ABSENT         "Not Present"
+#define MSG_HWD_SAVED          "Saved"
+#define MSG_HWD_NOTSAVED       "Not Saved"
+#define MSG_HWD_REPORT         "Report"
 #define MSG_SAVE               "Save"
 #define MSG_ENABLED            "Enabled"
 #define MSG_DISABLED           "Disabled"
@@ -279,8 +287,34 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MSG_HW_AGA             "AGA"
 #define MSG_HW_MEMORY          "Memory"
 #define MSG_HW_MAXIMUM         "Maximum"
-#define MSG_HW_8MB             "8 MB"
 #define MSG_HW_CHIPONLY        "Chip Only"
+#define MSG_HW_MEMOPT          "Memory Options..."
+#define MSG_MEM_TITLE          "Memory Options"
+#define MSG_MEM_INSTALLED      "Installed RAM"
+#define MSG_MEM_MAXIMUM        "Maximum (%s)"
+#define MSG_MEM_CUSTOM         "Custom"
+#define MSG_MEM_SIZE           "Custom Size"
+#define MSG_MEM_MB             "%ld MB"
+#define MSG_MEM_MBFRAC         "%ld.%s MB"
+#define MSG_MEM_KB             "%ld KB"
+#define MSG_MEM_RANGEFMT       "$%08lx-$%08lx"
+#define MSG_MEM_MAPLINE        "%s %8s %s"
+#define MSG_MEM_SUMLINE        "%-19s %8s"
+#define MSG_MEM_RANGE          "Range %ld"
+#define MSG_MEM_TOTAL          "Total"
+#define MSG_MEM_CHIP           "Chip RAM"
+#define MSG_MEM_FAST           "Fast RAM"
+#define MSG_MEM_NOTUSED        "Not Used"
+#define MSG_MEM_RESERVED       "Reserved"
+#define MSG_MEM_CIA            "CIA Space"
+#define MSG_MEM_CLOCK          "Clock, Custom Chips"
+#define MSG_MEM_AUTOCONFIG     "Autoconfig Space"
+#define MSG_MEM_EXTENSION      "Extension"
+#define MSG_MEM_MMU            "MMU Tables"
+#define MSG_MEM_HANDOFF        "Handoff Block"
+#define MSG_MEM_KICKSTART      "Kickstart"
+#define MSG_MEM_FB             "Frame Buffer"
+#define MSG_MEM_NOTMAPPED      "Not Mapped"
 #define MSG_HW_P96             "Picasso96"
 #define MSG_HW_DISPLAY         "Display Mode"
 #define MSG_HW_MACMODE         "Mac Default"
@@ -344,6 +378,14 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define SER_CONSOLE_ID        37
 #define SER_BAUD_ID           38
 #define HW_DISPLAY_ID         39
+#define MEM_USE_ID            50      /* Use, Save, Cancel: consecutive (OurButtons) */
+#define MEM_SAVE_ID           51
+#define MEM_CANCEL_ID         52
+#define MEM_CHOICE_ID         53
+#define MEM_SIZE_ID           54
+#define MEM_LIST_ID           55
+#define HW_MEMOPT_ID          56
+#define MAIN_HWDIAG_ID        90      /* Hardware Diagnostic... (machine reports) */
 
 
 /*****************************************************************************/
@@ -464,7 +506,7 @@ struct BMConfig *config;
                                  SA_VideoControl, taglist,
                                  TAG_DONE);
 
-    window = OpenWindowTags(NULL,WA_IDCMP,         (IDCMP_RAWKEY | BUTTONIDCMP | LISTVIEWIDCMP | MXIDCMP),
+    window = OpenWindowTags(NULL,WA_IDCMP,         (IDCMP_RAWKEY | BUTTONIDCMP | LISTVIEWIDCMP | MXIDCMP | SLIDERIDCMP),
                                  WA_CustomScreen,  screen,
                                  WA_Flags,         (WFLG_NOCAREREFRESH | WFLG_BORDERLESS | WFLG_ACTIVATE | WFLG_RMBTRAP),
                                  TAG_DONE);
@@ -715,7 +757,12 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_SER_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
-    DrawBevelBox(&screen->RastPort,125,49,390,113,
+    ng.ng_TopEdge    = 158;
+    ng.ng_GadgetText = MSG_HWD;
+    ng.ng_GadgetID   = MAIN_HWDIAG_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    DrawBevelBox(&screen->RastPort,125,49,390,130,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
                                     GTBB_FrameType, BBFT_RIDGE,
@@ -924,6 +971,43 @@ ULONG             tag;
 
 /*****************************************************************************/
 
+/* Hardware Diagnostic (machine reports, level 2): cart/diagrun.c runs the Kickstart extension's probes
+ * and writes Diagnostics.txt/.bin on the boot disk; the page lists each part's result in the layout
+ * of the Expansion Board Diagnostic page above. Continue returns to the main page. */
+extern int diag_run(UBYTE *res);
+static VOID HwDiagPage(struct GlobalData *gd)
+{
+static STRPTR parts[] = { "Memory", "SCSI Bus", "VIA1", "VIA2", "SCC", "Sound Chip", "ADB", "VIA1 Timer", MSG_HWD_REPORT };
+struct NewGadget ng;
+UBYTE            res[9];
+ULONG            i;
+
+    PreparePage(gd,&ng,MSG_HWD_TITLE);
+    diag_run(res);
+
+    ng.ng_LeftEdge   = 270;
+    ng.ng_GadgetText = MSG_CONTINUE;
+    ng.ng_GadgetID   = DIAG_CONTINUE_ID;
+    BMCreateGadget2(gd,BUTTON_KIND);
+
+    PutText(gd,MSG_HWD_HDR,146,28,-1,2);
+    for (i = 0; i < 9; i++)
+    {
+        STRPTR st = res[i] == 1 ? MSG_WORKING : res[i] == 2 ? MSG_DEFECTIVE : res[i] == 4 ? MSG_HWD_SAVED
+                  : res[i] == 5 ? MSG_HWD_NOTSAVED : MSG_HWD_ABSENT;
+        PutText(gd,parts[i],146,i*11+45,-1,1);
+        PutText(gd,st,338,i*11+45,-1,res[i] == 2 || res[i] == 5 ? 2 : 1);
+    }
+
+    DrawBevelBox(&screen->RastPort,125,18,390,150,
+                                    GT_VisualInfo,  visualInfo,
+                                    GTBB_Recessed,  TRUE,
+                                    TAG_DONE);
+    CompletePage(gd);
+}
+
+/*****************************************************************************/
+
 /* aos31mac68k additions: Hardware Options, Joystick Options and Serial Options. They edit the
  * cartridge's settings in the handoff page HWINFO ($F7F000, stage2.c / bootcfg.h / cart/vecs.c
  * boot_settings), which a ColdReboot keeps; like the Display Options above they take effect with the
@@ -949,7 +1033,6 @@ extern void dec_(ULONG v);
 #endif
 
 static STRPTR chipLabels[]    = { MSG_HW_ORIGINAL, MSG_HW_ECS, MSG_HW_AGA, NULL };
-static STRPTR memLabels[]     = { MSG_HW_MAXIMUM, MSG_HW_8MB, MSG_HW_CHIPONLY, NULL };
 static STRPTR enableLabels[]  = { MSG_ENABLED, MSG_DISABLED, NULL };
 static STRPTR layerLabels[]   = { MSG_DISABLED, MSG_ENABLED, NULL };
 static STRPTR layoutLabels[]  = { MSG_JOY_1BUTTON, MSG_JOY_2BUTTONS, MSG_JOY_CD32, NULL };
@@ -972,7 +1055,6 @@ static char           joyText[11][36];
 
 static BOOL  hwValid(void) { return HWINFO[0] == HW_MAGIC && HWINFO[1] >= 3; }
 static ULONG hwChip(void)  { ULONG c = HWINFO[17] & 3; return c ? c - 1 : (ULONG)chip_set; }
-static ULONG hwMem(void)   { ULONG l = HWINFO[18]; return !hwValid() || l == 0xFFFFFFFF ? 0 : l ? 1 : 2; }
 static ULONG hwDisplay(void)    /* Display Mode labels from the loader's list; -> active label */
 {
 ULONG i, n = 1, act = 0, m;
@@ -989,6 +1071,229 @@ ULONG i, n = 1, act = 0, m;
     }
     dmLabels[n] = NULL;
     return act;
+}
+
+/* Memory Options: the cartridge's memory figures (cart/vecs.c struct mem_info, same layout, filled by
+ * add_fast_ram) and the fast RAM limit HWINFO[18] ($FFFFFFFF all, 0 chip RAM only, else bytes, exec's
+ * $C00000 memory counted first: vecs.c patch_extmem). Choices: Maximum (all fast RAM the reserved
+ * ranges leave), two tiers below it (the largest power of two not above half and not above a quarter
+ * of the maximum, each at least 1 MB, equal tiers merged), Custom (512 KB steps below 4 MB, 1 MB
+ * steps above, up to the maximum) and Chip Only. */
+struct mem_info
+{
+    ULONG ram_n, ram_lo[8], ram_sz[8], ram_map[8];
+    ULONG fb_lo, fb_hi;
+    ULONG n, lo[16], hi[16], used[16];
+    ULONG fast_max, fast_used;
+};
+extern struct mem_info mem_info;
+
+#define MEM_LINES 72
+#define MEM_TIER_MIN 0x00100000
+static BOOL           hwKept;               /* Hardware Options choices kept over Memory Options */
+static ULONG          hwKeep[3];
+static struct MinList memList;
+static struct Node    memNodes[MEM_LINES];
+static char           memText[MEM_LINES][52];
+static ULONG          memN;
+static STRPTR         memLabels[6];
+static char           memLabelText[3][24];
+static ULONG          memVal[5];            /* HWINFO[18] per choice; memCustom: the slider's value */
+static ULONG          memCustom, memChip, memLevels, memLevel;
+
+static VOID MemSize(char *out, ULONG b)     /* "57.75 MB", "512 KB" */
+{
+static STRPTR frac[4] = { "", "25", "5", "75" };
+
+    if (b >= 0x00100000 && !(b & 0x000FFFFF))
+        sprintf(out, MSG_MEM_MB, b >> 20);
+    else if (b >= 0x00100000 && !(b & 0x0003FFFF))
+        sprintf(out, MSG_MEM_MBFRAC, b >> 20, frac[(b >> 18) & 3]);
+    else
+        sprintf(out, MSG_MEM_KB, b >> 10);
+}
+
+static ULONG MemStep(ULONG i)               /* Custom: 512 KB .. 3.5 MB, then 4 MB, 5 MB, ... */
+{
+    return i < 7 ? (i + 1) << 19 : (i - 3) << 20;
+}
+
+static ULONG MemValue(ULONG i)              /* the last level is the maximum itself */
+{
+    return i + 1 >= memLevels ? mem_info.fast_max : MemStep(i);
+}
+
+static ULONG MemLevelOf(ULONG v)
+{
+ULONG i = 0;
+
+    while (i + 1 < memLevels && MemValue(i + 1) <= v)
+        i++;
+    return i;
+}
+
+static ULONG MemPow2(ULONG v)               /* largest power of two not above v (0 for 0) */
+{
+ULONG p = 1;
+
+    if (!v)
+        return 0;
+    while (p <= v / 2)
+        p <<= 1;
+    return p;
+}
+
+static VOID MemSummary(char *out)           /* the setting in effect, for Hardware Options */
+{
+ULONG l = hwValid() ? HWINFO[18] : 0xFFFFFFFF;
+
+    if (l == 0xFFFFFFFF || (mem_info.fast_max && l >= mem_info.fast_max))
+        strcpy(out, MSG_HW_MAXIMUM);
+    else if (!l)
+        strcpy(out, MSG_HW_CHIPONLY);
+    else
+        MemSize(out, l);
+}
+
+static VOID MemLine(struct GlobalData *gd, STRPTR fmt, STRPTR a, STRPTR s, STRPTR name)
+{
+    if (memN >= MEM_LINES)
+        return;
+    sprintf(memText[memN], fmt, a, s, name);
+    memNodes[memN].ln_Name = memText[memN];
+    AddTail((struct List *)&memList, &memNodes[memN]);
+    memN++;
+}
+
+/* the listview lines: the Mac's RAM ranges, the totals, then every part of that RAM by address */
+static VOID MemFill(struct GlobalData *gd)
+{
+struct mem_info *m = &mem_info;
+ULONG  plo[MEM_LINES], phi[MEM_LINES], t, total = 0, i, j, k, n = 0;
+STRPTR pname[MEM_LINES], tn;
+char   a[24], s[16], name[16];
+static const ULONG rlo[] = { 0x00A00000, 0x00DC0000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000 };
+static const ULONG rhi[] = { 0x00C00000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000, 0x01000000 };
+static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_AUTOCONFIG, MSG_MEM_EXTENSION,
+                          MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART };
+
+#define PART(l, h, nm) do { if ((h) > (l) && n < MEM_LINES) { plo[n] = (l); phi[n] = (h); pname[n] = (nm); n++; } } while (0)
+    NewList((struct List *)&memList);
+    memN = 0;
+    for (i = 0; i < m->ram_n && i < 8; i++)
+    {
+        sprintf(a, MSG_MEM_RANGEFMT, m->ram_lo[i], m->ram_lo[i] + m->ram_sz[i] - 1);
+        MemSize(s, m->ram_sz[i]);
+        sprintf(name, MSG_MEM_RANGE, i + 1);
+        MemLine(gd,MSG_MEM_MAPLINE, a, s, name);
+        total += m->ram_sz[i];
+        PART(m->ram_lo[i] + m->ram_map[i], m->ram_lo[i] + m->ram_sz[i], MSG_MEM_NOTMAPPED);
+    }
+
+    /* Chip RAM: exec's MaxLocMem ($200000); reserved ranges in $A00000-$FFFFFF: Amiga Hardware
+     * Reference Manual memory map (CIAs, clock and custom chips, reserved, autoconfig), stage2.S
+     * takeover (extension at $F00000, handoff block at $F7F000, Kickstart at $F80000), cart/chip.c
+     * MMU_ROOT .. MMU_AREA_END (MMU tables); exec's $C00000 memory is the first fast RAM range */
+    PART(0, SysBase->MaxLocMem, MSG_MEM_CHIP);
+    for (i = 0; i < 8; i++)
+        PART(rlo[i], rhi[i], rname[i]);
+    PART(m->fb_lo, m->fb_hi, MSG_MEM_FB);
+    for (i = 0; i < m->n && i < 16; i++)
+    {
+        PART(m->lo[i], m->lo[i] + m->used[i], MSG_MEM_FAST);
+        PART(m->lo[i] + m->used[i], m->hi[i], MSG_MEM_NOTUSED);
+    }
+    for (i = 1; i < n; i++)                  /* by address */
+        for (j = i; j > 0 && plo[j - 1] > plo[j]; j--)
+        {
+            t = plo[j]; plo[j] = plo[j - 1]; plo[j - 1] = t;
+            t = phi[j]; phi[j] = phi[j - 1]; phi[j - 1] = t;
+            tn = pname[j]; pname[j] = pname[j - 1]; pname[j - 1] = tn;
+        }
+#undef PART
+
+    MemSize(s, total);
+    MemLine(gd,MSG_MEM_SUMLINE, MSG_MEM_TOTAL, s, "");
+    MemSize(s, SysBase->MaxLocMem);
+    MemLine(gd,MSG_MEM_SUMLINE, MSG_MEM_CHIP, s, "");
+    MemSize(s, m->fast_used);
+    MemLine(gd,MSG_MEM_SUMLINE, MSG_MEM_FAST, s, "");
+    if (m->fast_max > m->fast_used)
+    {
+        MemSize(s, m->fast_max - m->fast_used);
+        MemLine(gd,MSG_MEM_SUMLINE, MSG_MEM_NOTUSED, s, "");
+    }
+    t = total - SysBase->MaxLocMem - m->fast_max;
+    MemSize(s, t);
+    MemLine(gd,MSG_MEM_SUMLINE, MSG_MEM_RESERVED, s, "");
+    MemLine(gd,MSG_MEM_SUMLINE, "", "", "");
+    for (k = 0; k < n; k++)
+    {
+        sprintf(a, MSG_MEM_RANGEFMT, plo[k], phi[k] - 1);
+        MemSize(s, phi[k] - plo[k]);
+        MemLine(gd,MSG_MEM_MAPLINE, a, s, pname[k]);
+    }
+}
+
+/* the choices from the maximum; -> the active one for HWINFO[18] */
+static ULONG MemChoices(VOID)
+{
+ULONG max = mem_info.fast_max, t1, t2, l, i, n = 0, act;
+
+    MemSize(memLabelText[2], max);
+    sprintf(memLabelText[0], MSG_MEM_MAXIMUM, memLabelText[2]);
+    memLabels[n] = memLabelText[0]; memVal[n++] = 0xFFFFFFFF;
+    t1 = MemPow2(max / 2);
+    t2 = MemPow2(max / 4);
+    if (t1 >= MEM_TIER_MIN && t1 < max)
+    {
+        MemSize(memLabelText[1], t1);
+        memLabels[n] = memLabelText[1]; memVal[n++] = t1;
+    }
+    if (t2 >= MEM_TIER_MIN && t2 < t1)
+    {
+        MemSize(memLabelText[2], t2);
+        memLabels[n] = memLabelText[2]; memVal[n++] = t2;
+    }
+    memCustom = n;
+    memLabels[n] = MSG_MEM_CUSTOM; memVal[n++] = 0;
+    memChip = n;
+    memLabels[n] = MSG_HW_CHIPONLY; memVal[n++] = 0;
+    memLabels[n] = NULL;
+
+    for (memLevels = 0; MemStep(memLevels) < max; memLevels++)
+        ;
+    if (max)
+        memLevels++;                         /* the maximum itself */
+
+    l = hwValid() ? HWINFO[18] : 0xFFFFFFFF;
+    act = memCustom;
+    if (l == 0xFFFFFFFF || (max && l >= max))
+        act = 0;
+    else if (!l)
+        act = memChip;
+    for (i = 1; i < memCustom; i++)
+        if (l == memVal[i])
+            act = i;
+    memLevel = MemLevelOf(act == memCustom ? l : act == 0 || act == memChip ? max : l);
+    return act;
+}
+
+static VOID MemShowSize(struct GlobalData *gd)
+{
+char s[16], t[24];
+ULONG i, n;
+
+    s[0] = 0;
+    if (memLevels)
+        MemSize(s, MemValue(memLevel));
+    n = strlen(s);
+    for (i = 0; i < 20; i++)                 /* centred in 20 columns: the spaces clear the last text */
+        t[i] = ' ';
+    t[20] = 0;
+    for (i = 0; i < n; i++)
+        t[(20 - n) / 2 + i] = s[i];
+    PutText(gd,t,450,157,-1,1);
 }
 static ULONG hwBaud(void)  { ULONG i, b = (HWINFO[48] >> 8) & 0xFF; for (i = 0; i < 12; i++) if (baudIndex[i] == b) return i; return 6; }
 
@@ -1071,7 +1376,10 @@ static VOID OurButtons(struct GlobalData *gd, struct NewGadget *ng, UWORD useID)
 static VOID HwPage(struct GlobalData *gd)
 {
 struct NewGadget ng;
+ULONG dact;
+char  sum[24];
 
+    dact = hwDisplay();
     PreparePage(gd,&ng,MSG_HW_TITLE);
     OurButtons(gd,&ng,HW_USE_ID);
 
@@ -1084,18 +1392,24 @@ struct NewGadget ng;
                                       GTMX_Labels,     chipLabels,
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     hwChip(),
+                                      GTMX_Active,     hwKept ? hwKeep[0] : hwChip(),
                                       TAG_DONE);
 
-    ng.ng_LeftEdge   = 290;
-    ng.ng_GadgetText = MSG_HW_MEMORY;
-    ng.ng_GadgetID   = HW_MEMORY_ID;
-    ourGad[1] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
-                                      GTMX_Labels,     memLabels,
-                                      GTMX_TitlePlace, PLACETEXT_ABOVE,
-                                      GTMX_Spacing,    5,
-                                      GTMX_Active,     hwMem(),
-                                      TAG_DONE);
+    /* Memory: the setting in effect and the button of its page (Memory Options) */
+    PutText(gd,MSG_HW_MEMORY,290,69,-1,2);
+    MemSummary(sum);
+    PutText(gd,sum,290,85,-1,1);
+    ng.ng_Flags      = 0;
+    ng.ng_LeftEdge   = 282;
+    ng.ng_TopEdge    = 93;
+    ng.ng_Width      = 150;
+    ng.ng_GadgetText = MSG_HW_MEMOPT;
+    ng.ng_GadgetID   = HW_MEMOPT_ID;
+    ourGad[1] = NULL;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+    ng.ng_Width      = 87;
+    ng.ng_TopEdge    = 75;
+    ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
 
     ng.ng_LeftEdge   = 440;
     ng.ng_GadgetText = MSG_HW_P96;
@@ -1104,7 +1418,7 @@ struct NewGadget ng;
                                       GTMX_Labels,     enableLabels,
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     (HWINFO[17] >> 8) & 1,
+                                      GTMX_Active,     hwKept ? hwKeep[1] : (HWINFO[17] >> 8) & 1,
                                       TAG_DONE);
 
     ng.ng_LeftEdge   = 260;
@@ -1115,9 +1429,10 @@ struct NewGadget ng;
     ng.ng_GadgetID   = HW_DISPLAY_ID;
     ourGad[3] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
                                       GTCY_Labels,     dmLabels,
-                                      GTCY_Active,     hwDisplay(),
+                                      GTCY_Active,     hwKept ? hwKeep[2] : dact,
                                       TAG_DONE);
     PutText(gd,MSG_HW_DISPLAY_INFO,0,163,WIDTH,1);
+    hwKept = FALSE;
 
     DrawBevelBox(&screen->RastPort,100,52,440,75,
                                     GT_VisualInfo,  visualInfo,
@@ -1129,16 +1444,24 @@ struct NewGadget ng;
 
 static VOID HwUse(struct GlobalData *gd)
 {
-ULONG c = 0, m = 0, p = 0, d = 0;
+ULONG c = 0, p = 0, d = 0;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
-    GT_GetGadgetAttrs(ourGad[1],window,NULL,GTMX_Active,&m,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[2],window,NULL,GTMX_Active,&p,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&d,TAG_DONE);
     if (HWINFO[1] >= 4 && d <= DM_MAX && dmLabels[d])
         HWINFO[41] = dmModes[d];
     HWINFO[17] = (HWINFO[17] & ~0x30103) | (c + 1) | (p ? 0x100 : 0) | 0x20000;
-    HWINFO[18] = m == 0 ? 0xFFFFFFFF : m == 1 ? 0x00800000 : 0;
+}
+
+/* Memory Options... leaves the Hardware Options page: its choices not yet in use are kept for its
+ * return (HwPage) */
+static VOID HwKeep(struct GlobalData *gd)
+{
+    GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&hwKeep[0],TAG_DONE);
+    GT_GetGadgetAttrs(ourGad[2],window,NULL,GTMX_Active,&hwKeep[1],TAG_DONE);
+    GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&hwKeep[2],TAG_DONE);
+    hwKept = TRUE;
 }
 
 static VOID JoyPage(struct GlobalData *gd)
@@ -1300,6 +1623,78 @@ ULONG c = 0, b = 6;
     HWINFO[48] = (c ? 1 : 0) | ((ULONG)baudIndex[b < 12 ? b : 6] << 8);   /* other bits reserved 0 */
 }
 
+
+static VOID MemPage(struct GlobalData *gd)
+{
+struct NewGadget ng;
+ULONG act;
+
+    MemFill(gd);
+    act = MemChoices();
+    PreparePage(gd,&ng,MSG_MEM_TITLE);
+    OurButtons(gd,&ng,MEM_USE_ID);
+
+    ng.ng_LeftEdge   = 10;
+    ng.ng_TopEdge    = 30;
+    ng.ng_Width      = 425;
+    ng.ng_Height     = 144;
+    ng.ng_Flags      = PLACETEXT_ABOVE | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_MEM_INSTALLED;
+    ng.ng_GadgetID   = MEM_LIST_ID;
+    gd->gd_LastAdded = BMCreateGadget(gd,LISTVIEW_KIND,
+                                      GTLV_Labels,     &memList,
+                                      GTLV_ReadOnly,   TRUE,
+                                      GTLV_ScrollWidth,18,
+                                      TAG_DONE);
+
+    ng.ng_LeftEdge   = 450;
+    ng.ng_TopEdge    = 42;
+    ng.ng_Width      = 87;
+    ng.ng_Height     = 14;
+    ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_HW_MEMORY;
+    ng.ng_GadgetID   = MEM_CHOICE_ID;
+    ourGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
+                                      GTMX_Labels,     memLabels,
+                                      GTMX_TitlePlace, PLACETEXT_ABOVE,
+                                      GTMX_Spacing,    5,
+                                      GTMX_Active,     act,
+                                      TAG_DONE);
+
+    ng.ng_TopEdge    = 136;
+    ng.ng_Width      = 170;
+    ng.ng_Height     = 11;
+    ng.ng_Flags      = PLACETEXT_ABOVE | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_MEM_SIZE;
+    ng.ng_GadgetID   = MEM_SIZE_ID;
+    ourGad[1] = gd->gd_LastAdded = BMCreateGadget(gd,SLIDER_KIND,
+                                      GTSL_Min,        0,
+                                      GTSL_Max,        memLevels ? memLevels - 1 : 0,
+                                      GTSL_Level,      memLevel,
+                                      GA_RelVerify,    TRUE,
+                                      GA_Immediate,    TRUE,
+                                      GA_Disabled,     !memLevels,
+                                      TAG_DONE);
+    MemShowSize(gd);
+    CompletePage(gd);
+}
+
+static VOID MemSlider(struct GlobalData *gd, UWORD level)
+{
+    memLevel = level;
+    MemShowSize(gd);
+    GT_SetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,memCustom,TAG_DONE);
+}
+
+static VOID MemUse(struct GlobalData *gd)
+{
+ULONG c = 0;
+
+    GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
+    HWINFO[18] = c == memCustom ? (memLevels ? MemValue(memLevel) : 0xFFFFFFFF) : memVal[c];
+    HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
+}
+
 /* "Save": the settings block of the boot disk (bootcfg.h), CMD_WRITE through macscsi.device */
 static VOID SaveSettings(struct GlobalData *gd)
 {
@@ -1310,7 +1705,7 @@ static const char tag[] = "aos31mac68k boot settings (Early Startup Control)";
 #endif
 struct MsgPort   *mp;
 struct IOStdReq  *io;
-ULONG            *b, i, s = 0, s2 = 0, lba = HWINFO[23];
+ULONG            *b, i, l, s = 0, s2 = 0, lba = HWINFO[23];
 LONG              err = -1;
 
     if (!hwValid() || !lba || !(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
@@ -1318,7 +1713,8 @@ LONG              err = -1;
     b[0] = 0x414F5343;                     /* 'AOSC', version 2 */
     b[1] = 2;
     b[2] = hwChip() + 1;
-    b[3] = hwMem();
+    l    = HWINFO[18];                     /* bootcfg.h: 0 all, 1 8 MB, 2 chip only, else the limit in bytes */
+    b[3] = l == 0xFFFFFFFF ? 0 : l == 0 ? 2 : l == 0x00800000 ? 1 : l;
     b[4] = (HWINFO[17] >> 8) & 3;          /* bit 0 P96 off, bit 1 joystick layer on */
     b[5] = (HWINFO[17] >> 12) & 3;
     b[6] = HWINFO[19]; b[7] = HWINFO[20]; b[8] = HWINFO[21] | 0xFF;
@@ -1392,6 +1788,10 @@ STRPTR               state;
                     chips->beamcon0 = (gd->gd_NTSC? 0x0000 : 0x0020);
                 }
             }
+            else if ((class == IDCMP_MOUSEMOVE || class == IDCMP_GADGETDOWN) && gad && gad->GadgetID == MEM_SIZE_ID)
+            {
+                MemSlider(gd,icode);
+            }
             else if (class == IDCMP_GADGETUP)
             {
                 switch (gad->GadgetID)
@@ -1416,6 +1816,9 @@ STRPTR               state;
                     case MAIN_SER_ID     : SerPage(gd);
                                            break;
 
+                    case MAIN_HWDIAG_ID  : HwDiagPage(gd);
+                                           break;
+
                     case HW_SAVE_ID      : HwUse(gd);
                                            SaveSettings(gd);
                                            MainPage(gd);
@@ -1423,6 +1826,22 @@ STRPTR               state;
 
                     case HW_USE_ID       : HwUse(gd);
                     case HW_CANCEL_ID    : MainPage(gd);
+                                           break;
+
+                    case HW_MEMOPT_ID    : HwKeep(gd);
+                                           MemPage(gd);
+                                           break;
+
+                    case MEM_SAVE_ID     : MemUse(gd);
+                                           SaveSettings(gd);
+                                           HwPage(gd);
+                                           break;
+
+                    case MEM_USE_ID      : MemUse(gd);
+                    case MEM_CANCEL_ID   : HwPage(gd);
+                                           break;
+
+                    case MEM_SIZE_ID     : MemSlider(gd,icode);
                                            break;
 
                     case JOY_SAVE_ID     : JoyUse(gd);

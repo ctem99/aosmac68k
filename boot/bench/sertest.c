@@ -23,6 +23,7 @@
  *   RBRK                "GO", then one 10-byte read -> RBRK err actual
  *   RESET               CMD_RESET (terminator set again) -> RESET err baud rbuflen serflags
  *   QUIT                -> BYE, exit
+ * The program runs at task priority 5 (see _start).
  * Built by "make sertest" (position-independent code in one hunk, like bench/agatest.c). */
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -319,6 +320,12 @@ __attribute__((section(".text.entry"))) int _start(void)
 	struct ctx cx, *c = &cx;
 	s8 e;
 	c->exec = *(void **)4;
+	/* Task priority 5 (SetTaskPri, FindTask(0)): above Workbench (1) and the Shell that started the
+	 * program (0), below the filesystems (10) and input.device (20). The transfers without handshake
+	 * (RECV) need a read at least once per receive buffer: 1024 bytes last 1.07 s at 9600 baud, and
+	 * Workbench, started right after S:User-Startup, draws its windows and icons for longer than that
+	 * at priority 1: at priority 0 the reads wait and the buffer overflows (SerErr_BufOverflow). */
+	CALL(c->exec, -300, 5, 0, 0, CALL(c->exec, -294, 0, 0, 0, 0));
 	c->dos = (void *)CALL(c->exec, -552, 36, 0, 0, "dos.library");
 	if (!c->dos) return 20;
 	c->out = CALL(c->dos, -60, 0, 0, 0, 0);

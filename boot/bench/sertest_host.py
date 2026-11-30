@@ -30,6 +30,7 @@ class Port:
     def __init__(self, spec, baud, telnet):
         self.telnet, self.buf, self.flow, self.ready = telnet, bytearray(), bytearray(), False
         self.sock = self.fd = None
+        self.baud, self.free = baud, 0.0
         if spec.startswith('tcp:'):
             _, h, p = spec.split(':')
             for _ in range(600):
@@ -43,6 +44,7 @@ class Port:
             self.fd = os.open(spec, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
             self.speed(baud)
     def speed(self, baud, rtscts=False):
+        self.baud = baud
         if self.fd is None: return
         a = termios.tcgetattr(self.fd)
         a[0] = 0; a[1] = 0; a[3] = 0
@@ -52,6 +54,16 @@ class Port:
     def send(self, b, raw=False):
         if self.telnet and not raw: b = b.replace(b'\xff', b'\xff\xff')
         note('>', b)
+        # TCP (qemu): qemu's ESCC takes a byte as soon as the guest has read the one before
+        # (hw/char/escc.c escc_can_receive), whatever the baud rate. Pieces of 50 ms of line time
+        # (10 bits a byte) keep the bytes at the rate of a serial line, as the UART does on a cable.
+        step = max(1, self.baud // 200) if self.sock else len(b) or 1
+        for i in range(0, len(b), step):
+            if self.sock:
+                time.sleep(max(0.0, self.free - time.time()))
+                self.free = max(self.free, time.time()) + len(b[i:i + step]) * 10.0 / self.baud
+            self._write(b[i:i + step])
+    def _write(self, b):
         while b:
             try:
                 n = self.sock.send(b) if self.sock else os.write(self.fd, b)
@@ -110,8 +122,8 @@ def st(r, k=2):                                       # status word of a reply, 
 def par(baud, xdis, wire):
     P.send(b'PAR %d %d %d\r' % (baud, xdis, wire))
     ok = P.line(15)
-    if P.fd is not None:
-        time.sleep(0.05); P.speed(baud, rtscts=bool(wire))
+    if P.fd is not None: time.sleep(0.05)
+    P.speed(baud, rtscts=bool(wire))
     r = P.line(15)
     check('SETPARAMS %d xdis %d 7wire %d' % (baud, xdis, wire), ok == 'OK' and r == 'PAR %d 0 %02x' % (baud, 0x20 | (0x80 if xdis else 0) | (4 if wire else 0)), '%s / %s' % (ok, r))
 
@@ -200,7 +212,7 @@ if A.scenario == 'main':
     r = cmd('RBUF 1024'); check('SETPARAMS io_RBufLen 1024', r == 'RBUF 0 1024', r)
     r = cmd('UNIT1 x'); check('unit 1 refused while the debug console uses the printer port', r == 'U1 1 -9', r)
     r = cmd('RESET'); check('CMD_RESET: defaults back', r == 'RESET 0 %d 1024 20' % A.expect_baud, r)
-    if P.fd is not None: P.speed(A.expect_baud)
+    P.speed(A.expect_baud)
     check('PING after RESET', cmd('PING') == 'PONG')
 elif A.scenario == 'consoleoff':
     r = cmd('RESET'); check('default baud from HWINFO[48]', r == 'RESET 0 %d 1024 20' % A.expect_baud, r)

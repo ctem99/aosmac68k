@@ -483,6 +483,7 @@ dos_name:  .asciz "dos.library"
 exc_hook:
 	subq.l	#4, %sp
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	movem.l	%d0-%d7/%a0-%a7, crash_regs	/* registers at the exception (crash.c) */
 	move.l	%sp, %a1
 	ISTACK	%a1
 	pea	20(%a1)
@@ -497,6 +498,7 @@ exc_hook:
 	.globl	alert_hook
 alert_hook:
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	movem.l	%d0-%d7/%a0-%a7, crash_regs	/* registers at the call (crash.c) */
 	move.l	16(%sp), -(%sp)
 	move.l	%d7, -(%sp)
 	jsr	alert_report

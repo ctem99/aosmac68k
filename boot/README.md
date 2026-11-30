@@ -31,7 +31,8 @@ exec (DESIGN.md D3, D4).
   and restarts once.
 - Serial: 9600 8N1, the same text on both mini-DIN-8 ports (modem = SCC A, printer = SCC B).
 - Screen: stage 2 paints black bands near the top as it progresses (1: screen found, 2: checks
-  passed, 3: takeover). Three bands lower down mean it stopped before the takeover; serial says why.
+  passed, 3: takeover; a fourth band below them: Mac profile written, "Machine reports"). Three bands
+  lower down mean it stopped before the takeover; serial says why.
 - SysError IDs from stage 1: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read,
   105 SCSI status, 106 payload magic.
 
@@ -99,9 +100,10 @@ inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images w
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
 button state over in HWINFO[22]): the cartridge's fork of Kickstart 3.1's Early Startup Control
 (cart/bootmenu/, built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module)
-opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory
-Maximum/8 MB/Chip Only, Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
-video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Joystick Options (keyboard joystick on port 2:
+opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory: the
+setting in effect and Memory Options..., Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
+video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory Options
+(reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
 lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
 baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
@@ -113,8 +115,28 @@ the driver does not offer, or a restart that did not select it, leaves the Mac's
 Mac.card offers the mode the Mac runs in to Picasso96: 8 bits CLUT, 16 bits R5G5B5 or 32 bits
 A8R8G8B8. With the debug console disabled, stage 2 and the
 cartridge print nothing. The mouse button held through a ColdReboot (Boot included) opens the
-menu again, as at any reset of an Amiga. Memory Chip Only leaves exec no $C00000 memory either;
-8 MB counts it.
+menu again, as at any reset of an Amiga.
+
+Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
+the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
+of that RAM by address: chip RAM $0-$1FFFFF, the fast RAM ranges, and the reserved ranges (CIA space
+$A00000-$BFFFFF, clock and custom chips $DC0000-$DFFFFF, reserved $E00000-$E7FFFF, autoconfig space
+$E80000-$EFFFFF, the cartridge $F00000-$F3FFFF (shown as Extension), MMU tables $F40000-$F7EFFF, handoff block
+$F7F000-$F7FFFF, Kickstart $F80000-$FFFFFF, a frame buffer in RAM, RAM the MMU does not map). Fast RAM
+is all RAM outside those ranges, exec's $C00000 memory ($C00000-$DBFFFF) included; the figures come
+from the extension's own accounting (cart/vecs.c add_fast_ram, struct mem_info). Memory choices:
+
+| Choice | Fast RAM limit (HWINFO[18]) |
+|---|---|
+| Maximum (size) | all ($FFFFFFFF) |
+| Two tiers | the largest power of two not above half, and not above a quarter, of the maximum; each at least 1 MB, equal tiers merged (64 MB of RAM: 16 MB and 8 MB; 20 MB: 4 MB and 2 MB) |
+| Custom | the Custom Size slider: 512 KB steps below 4 MB, 1 MB steps above, the maximum as its last step |
+| Chip Only | 0 |
+
+The limit counts exec's $C00000 memory first: below 1792 KB the extension sets the upper bound of
+exec's sizing of that memory to the limit in whole 256 KB blocks, and Chip Only skips the sizing
+(cart/vecs.c patch_extmem). The settings block keeps the old values (0 all, 1 8 MB, 2 Chip Only) and
+holds any other limit in bytes.
 
 ColdReboot works: the early hook enters exec like a cold boot and refits the Kickstart checksum;
 the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting Mac OS from another
@@ -247,7 +269,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe sprtest; the release test also
+tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest sprtest; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -256,21 +278,36 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 |---|---|---|
 | wb_rom | Mac ROM, single image | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_rom.ppm.gz (1 % of the pixels, title bar masked), S:Boot.log starts with the cartridge's first line and holds every console line |
 | wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
-| menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off, no SetSwitch |
+| menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Memory Options..., 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
 | sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
-| serial | Mac ROM | bench/sertest + bench/sertest_host.py (modem port on TCP), scenario main: every check PASS |
+| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS |
 | joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
 | multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
 | sprites | -kernel | bench/sprtest: all 8 sprites with DMA (reuse in one list) and in manual mode (copper and CPU writes), an attached pair, BPLCON2 priorities in single and dual playfield (PF2H scroll), AGA BPLCON4 colour banks and 32-pixel sprites; every display pixel of each phase and the CLXDAT values equal bench/check_sprtest.py's model |
 | release | Mac ROM, single image | make RELEASE=1 with the trace scan clean (binaries and image), Workbench screen = tests/ref/release.ppm.gz, no serial output |
 | hwprobe | Mac ROM | bench/hwprobe SYSTEM, CART, TEST and SCSI from S:User-Startup: the four reports in S:Probe, all 10 blitter patterns pass, serial.device answers afterwards, no [alert]/[exc] |
+| profile | Mac ROM | P held during the stage 2 countdown: Mac profile.txt with every section (ROM checksum matching), Mac profile.bin records, the HFS volume readable by hfsutils, the takeover after it |
+| crash | Mac ROM | bench/crashtest: three crash report entries, written at once (illegal instruction), after 10 s with the SCSI bus held (zero divide) and at the next start (dead-end Alert()) |
+| diag | Mac ROM | Early Startup Control, Hardware Diagnostic...: the page, Diagnostics.txt with every section and no RAM test error, Diagnostics.bin records |
+| snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
 tests/qemu.py. A failed test runs once more (--retries; the Mac ROM boot on qemu stops at the
 happy Mac now and then, more often with several Mac ROM runs starting together); the failed run's
 files stay in out/tests/<test>.run1/. --update-refs stores new reference screens.
+
+Layout test: `make layouttest TEST_HDF=<hdf>` (= python3 -I tests/layout.py) runs tests of the suite (--only,
+serial by default) on cartridges with perturbed memory layouts: base, N bytes of code in cart/vecs.c, and an
+N-byte array at the end of the cartridge's .bss, N = 16, 32, 64, 4096 (--pads). Each layout is built and
+tested in its own copy of boot/ (out/layout/<layout>/); out/layout/summary.txt holds the result and the
+addresses of cart_data, vbr_tab, istack and cart_bss_end per layout. A result that differs between layouts
+points at a memory fault (a variable on a write-protected page, a stack running into its neighbour, a read
+of memory never written) rather than at timing.
+
+Build checks: net/chkautoinc.py checks every compiled binary (cartridge, stage 2, Mac.card, the net and bench
+programs) for the m68k-elf-gcc 16.2 -O2 auto-increment miscompile, in the functions of its symbol table only.
 
 ## Releases
 
@@ -313,7 +350,8 @@ Probe sets:
 | Set | Contents | Changes |
 |---|---|---|
 | `FLOPPY` | SWIM mode at entry, IWM-to-ISM switch, SWIM or SWIM2, ISM registers, the 16 status lines of both drives | controller mode, restored |
-| `FLOPPY MOTOR [CYL=n] [HEAD=n]` | also: motor on, tacho rate, recalibration, seek, MFM reads at setup `$28`/`$20` with HDSEL off/on (mark bytes, Amiga sector header or IBM ID after the first marks), capture in S:Probe/track_<cyl>_<head>.bin | moves the drive; never writes, never ejects |
+| `FLOPPY MOTOR [CYL=n] [HEAD=n] [MODE=n]` | also: motor on, tacho rate, SETMFM, recalibration, seek; 450 ms captures (two revolutions) of the track in ten read modes: ISM MFM at setup `$28`, `$38`, `$20` with DD parameters, at `$28` with the HD parameters and with the parameters at entry, at `$28` restarted after each sector; IWM read at mode `$1F`, `$17`, `$0F`, `$07`; per capture bytes, mark bytes, `$A1` mark bytes, error register, first Amiga sector header with its header checksum or IBM ID; files S:Probe/Track_<cyl>_<head>_<capture>.bin (`MODE=n`: capture n only) | moves the drive; setup, parameter RAM and controller mode, restored; never writes, never ejects |
+| `FLOPPY MOTOR TRACKS [MODE=n]` | the capture of `MODE=n` (1 by default) on cylinders 0-79, heads 0 and 1 | as above; Ctrl-C ends it |
 | `SOUND` | sound chip registers, extension mixer state, `$804` bits per 1 ms while the FIFOs are fed with silence (all at once, 22254, 11127, 44509 bytes/s; extension mixer held), the four set-ups of the extension (tones of 440, 554, 659, 880 Hz) | tones; set-up 1 restored |
 | `SERIAL [EXTLOOP]` | SCC read registers and baud rates, serial.device units, channel A internal loopback at 300-57600 baud (characters, errors, measured rate); `EXTLOOP`: the same through a loopback plug | channel A, only while serial.device unit 0 is closed; loader set-up restored |
 | `TIMERS` | VIA1 T1 latch, VIA2 T2, the extension tick, timer.device E-clock, CIA TOD, DateStamp over 1 s of VIA1 T2; timer.device requests; clock chip against the system time | none |
@@ -326,16 +364,108 @@ Probe sets:
 | `RAMLOG` | the RAM log ring to S:Probe/RAMLog.txt | none |
 | `SYSTEM` | exec (tasks with stack use, libraries, devices, resources, interrupt vectors and servers, memory), DOS list, screens, ChipRevBits0, display database, Picasso96 boards and modes | none |
 | `TEST [SIZE=KB]` | blitter patterns against a reference (copy, descending copy, minterm, fills, five lines), copper COPER timing (native display only), CIA timers against VIA1 T2, audio.device tone, Paula DMA tone with its interrupt rate, channel A loopback, free fast RAM test, SCSI read verify (two reads, READ(10) against CMD_READ) | tones; COP2LC restored; serial as SERIAL |
+| `SOFTWARE` | resident modules (address, version, priority, owner), trap and exception code of every task, the CPU vectors through the vector layer (CPU table and Amiga table, owner of each slot), memory lists with free-chunk sizes, the crash report log | none |
+| `REPORTS` | the report table and the Mac profile, diagnostics and crash report files of the boot disk, copied into S:Probe (text with LF line ends) | none |
+| `SNAPSHOT` | levels 1 and 2 as recorded on the boot disk, then SYSTEM, SOFTWARE, CART, CPU, REGS ALL, TIMERS, ADB, SCSI, DAYNA and FLOPPY (no motor); also written to Snapshot.txt on the HFS partition ("Machine reports") | Snapshot.txt on the boot disk |
+| `PROFILE [ALWAYS\|KEY] [WRITE]` | when stage 2 collects the Mac profile: at every Mac startup or with P held | `WRITE`: the report table's flag |
 | `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, SERIAL, ADB, SCSI, DAYNA, FLOPPY, CACHE, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
 
-Switches: `WRITE` (monitor writes, Toolbox settings, file write test), `FORCE` (Toolbox commands
-without page `$31`), `TO=<file>`, `QUIET`, `UNIT=<id>`, `SIZE=<KB>`, `SECS=<n>`, `CYL=<n>`, `HEAD=<n>`.
+Switches: `WRITE` (monitor writes, Toolbox settings, file write test, PROFILE), `FORCE` (Toolbox commands
+without page `$31`), `TO=<file>`, `QUIET`, `UNIT=<id>`, `SIZE=<KB>`, `SECS=<n>`, `CYL=<n>`, `HEAD=<n>`, `MODE=<n>`, `TRACKS`.
 
 The extension state comes from its diagnostic table (cart/diag.h; address in RTGINFO[15]): numbered
 cells only, the labels are in the probe's string table. ADB requests go through the extension's
 one-shot request byte; the replies come from its transaction log (cart/adb.c), so the probe never
 drives the VIA1 shift register itself. Reports hold numbers as read: under qemu the floppy status lines,
 the SCC loopback rate, the cache timings and the sound chip status bits do not show Quadra 800 behaviour.
+
+## Machine reports
+
+Three levels record the connected Mac into files on the HFS partition of the boot disk, which Mac OS
+and the host read without AmigaOS: hardware faults, software faults and parts for the build are
+traced on a machine that does not reach AmigaOS as well as under it.
+
+| Level | Written by | When | Files on the HFS partition |
+|---|---|---|---|
+| 1: Mac profile | stage 2 under the Mac ROM (s2prof.c), through the ROM File Manager | P held at the Mac startup or during the 3 s countdown; every Mac startup when the report table's flag is set | Mac profile.txt, Mac profile.bin |
+| 2: crash capture | Kickstart extension (cart/crash.c), block writes straight to the 53C96 | every exception that ends a program or the system, every dead-end Alert() | Crash report.txt, Crash report.bin |
+| 2: diagnostic run | Kickstart extension (cart/diagrun.c), before DOS | Early Startup Control ▸ Hardware Diagnostic... | Diagnostics.txt, Diagnostics.bin |
+| 3: snapshot | HWProbe under AmigaOS | `HWProbe SNAPSHOT` | Snapshot.txt (and S:Probe/Snapshot.txt) |
+
+Files. mkimage.py reserves the seven files (contiguous, fixed length) and writes their table into the
+block before the boot settings block (report.h: magic `RPTT`, flags, then per file its first block,
+block count, slots, kind and name). No writer changes a file's length, so its blocks stay where the
+table says, and the Kickstart extension and HWProbe write them by block. Text files are Mac text (CR
+line ends, type TEXT, creator ttxt), padded with spaces; their first line names the level, sections
+start with `== Name ==`. A .bin file holds a 16-byte header (`MPRF`, `CRSD` or `DIAG`, version 1,
+bytes used) and records: tag (4 bytes), length (4 bytes), data padded to a long; `END ` ends.
+
+Level 1 (Mac profile). Boot blocks run before the file system is set up (the ROM reads them through
+the driver), so stage 2 calls InitFS and MountVol as the System's boot blocks do (Boot1.a), writes the
+two files and unmounts the volume again. Sections: Machine (Gestalt machine type, processor, FPU,
+MMU, RAM, Mac clock, the key or the flag that started it), Gestalt (36 selectors, "selector not
+defined" where the ROM has none), ROM (base, version, size, stored and calculated checksum), Low
+memory, Slots (sInfo record and declaration ROM format header of slots 0 and 9-14), sResources (every
+sResource, disabled ones too: type, name, driver, hwDevId, flags, minor and major base), Video modes
+(each mode of each video sResource), PRAM (256 bytes), ADB devices (the ADB Manager's table), SCSI bus
+(INQUIRY, TEST UNIT READY, READ CAPACITY per ID). Records: `GEST`, `ROMH` (ROM header), `ROMC`,
+`LOWM` ($0000-$1FFF), `SINF`, `FHDR`, `SRSC`, `VPB `, `PRAM`, `ADB `, `INQ `. The setting:
+`HWProbe PROFILE ALWAYS WRITE` (or `KEY`), or `mkimage.py --profile-always`.
+
+Level 2 (crash capture). An exception is recorded when it reaches exec's handler and the task's
+trap code ends the task (exec's default, a dead-end alert, or dos.library's "Software Failure"
+requester, both in the ROM) or the CPU was in supervisor mode; a program's own trap handler may
+resume, so its exceptions are not recorded. Alert() through its vector is recorded when it is a dead
+end, unless it repeats the exception just recorded. One entry: Event (vector or alert number, SR, PC,
+frame format, access address and SSW), Task (name, CLI command, state, stack, trap code, nesting),
+Registers, Segment (program and hunk with offset, a Kickstart module by RomTag, the Kickstart
+extension, or the nearest library), Code, Stack, Machine (VBR, CACR, TC, the Amiga table's handler),
+RAM log tail; records `HEAD`, `FRAM`, `TASK`, `REGS`, `CODE` (PC ± 256), `STAK` (4 KB), `BLOG`.
+The entry goes into the next of 8 slots (entry numbers count up; the oldest slot is reused). The
+blocks are written at once when no request holds macscsi.device's semaphore; otherwise the record
+waits in RAM outside the image (link.ld crash_buf, kept by ColdReboot and by the reset of a dead-end
+alert) and the VIA1 tick writes it when the bus is free, after 10 s by force (the holder is taken as
+dead), or at the next start; the entry says which.
+
+Level 2 (diagnostic run). Early Startup Control ▸ Hardware Diagnostic... runs, without DOS:
+Hand-off (HWINFO), CPU and MMU registers, Mac chips (SCC RR0, VIA1/VIA2 registers and timer 2, sound
+chip version), Memory list (free chunks by size), RAM test (the largest free fast RAM block, up to
+8 MB: address in address, $AAAAAAAA, $55555555, caches pushed in between), Timer (VIA1 ticks per
+second), ADB (shift register interrupts), SCSI bus, Resident modules, Diagnostic table (every cell
+of cart/diag.h by id), Crash report entries, RAM log, Summary. The page lists each part as Working,
+Defective or Not Present, and the report as Saved or Not Saved. Records: `HWIN`, `RTGI`, `CPU `,
+`VIA1`, `VIA2`, `MEML`, `RAMT`, `TIME`, `INQ `, `RESM`, `DXCE`, `BLOG` (the whole ring).
+
+Level 3 (HWProbe). `SOFTWARE`, `REPORTS`, `SNAPSHOT` and `PROFILE` ("Hardware probe" above).
+
+Reading the files:
+
+    python3 -I reports.py <image>                          # the table
+    python3 -I reports.py <image> --show "Mac profile.txt"  # a text file (LF line ends)
+    python3 -I reports.py <image> --crash                  # crash entries, oldest first, records decoded
+    python3 -I reports.py <image> --dump "Diagnostics.bin" # the records of a .bin file
+    python3 -I reports.py <image> --extract <dir>          # every file
+
+`<image>`: out/HD00_512.hda after a qemu run, or the BlueSCSI image file (HD00_512.hda) from the SD
+card. hfsutils: `dd if=<image> of=hfs.img bs=512 skip=96 count=8192`, `hmount hfs.img`,
+`hcopy -t ":Mac profile.txt" -`. On a Mac: the files on the HFS volume of the boot disk.
+
+Floppy research. An AmigaDOS track is MFM at 250 kbit/s on a drive turning at 300 rpm: 6250 MFM
+words per revolution and 11 sectors of 544 words. Each sector opens with the sync `$4489 $4489`, the
+IBM MFM address mark `$A1` with a missing clock bit. The SuperDrive turns at 300 rpm in MFM mode, and
+the ISM reads and flags this mark (SWIM Chip User's Reference). The ISM starts a read after 64 minimum
+cells followed by a mark. An Amiga sector has 16 minimum cells before its sync, and the track gap
+has more. Captures 1-3 of `FLOPPY MOTOR` show whether a read started before the gap keeps byte frame
+through the following sectors, and capture 6 whether the short sector preamble resynchronises it.
+The IWM read path returns groups of 8 cells from a 1 cell and drops the zero cells between them;
+captures 7-10 hold the VIA1 T2 time of each byte. `python3 -I bench/hwprobe/mfmscan.py [--adf FILE]
+[--out FILE] FILE...` decodes Amiga and IBM sectors from the capture files and from raw MFM bit
+streams; `bench/hwprobe/test_mfmscan.py` is its self test on synthetic tracks. Under qemu the SWIM
+has register sets only, and every capture is empty.
+
+Under qemu: the Mac profile, the crash capture, the diagnostic run and the snapshot run as on the
+Mac (tests profile, crash, diag, snapshot); the VIA1 tick runs slower than 3917 Hz there, and the
+floppy captures, the SCC and the sound chip timing show no Quadra 800 behaviour.
 
 ## Bench
 

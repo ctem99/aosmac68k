@@ -5,6 +5,9 @@ OBJCOPY = m68k-elf-objcopy
 CFLAGS  = -mcpu=68040 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wall -Wno-array-bounds
 DONOR   = /Volumes/osport/resources/os/hddump/appleaux/AUX31/AUX31.img
 PY      = python3 -I
+# net/chkautoinc.py: every compiled binary is checked for the m68k-elf-gcc 16.2 -O2 auto-increment
+# miscompile ("move.b (a0)+,0(a0,a5.l)"), in its functions only (ELF symbol table)
+CHKAI   = $(PY) net/chkautoinc.py
 # make RELEASE=1: no diagnostic log text in stage 2, the cartridge and Mac.card (-DRELEASE), neutral
 # RomTag and partition names, no RAM log (cart/bootlog.c); output in out/release/, checked by "make scan"
 RELEASE ?=
@@ -42,7 +45,8 @@ $(O)/stage1.bin: stage1.S | $(O)
 	test $$(wc -c < $@) -eq 1024
 
 # make S2FLAGS=-DHWINFO48=0x0101 O=out/s48: test build, the loader hands over a serial configuration
-# word (HWINFO[48], layout in cart/devices/serial.c) whatever the saved settings say
+# word (HWINFO[48], layout in cart/devices/serial.c) whatever the saved settings say;
+# make S2FLAGS=-DRAMCAP=0x01400000 O=out/r20: the loader hands over that many bytes of RAM (stage2.c)
 S2FLAGS ?=
 $(O)/stage2.o: stage2.c bootcfg.h | $(O)
 	$(CC) $(CFLAGS) $(CHIPFLAGS) $(S2FLAGS) -mpcrel -c stage2.c -o $@
@@ -51,11 +55,15 @@ $(O)/bootcfg.o: bootcfg.c bootcfg.h | $(O)
 	$(CC) $(CFLAGS) -mpcrel -c bootcfg.c -o $@
 $(O)/stage2s.o: stage2.S | $(O)
 	$(CC) $(CFLAGS) -c stage2.S -o $@
+# Mac profile (s2prof.c, report.h): level 1 of the machine reports
+$(O)/s2prof.o: s2prof.c report.h | $(O)
+	$(CC) $(CFLAGS) -Os -mpcrel -c s2prof.c -o $@
 
 # PIC check: link at 0 and at 0x10000; the binaries must be identical
-$(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/stage2s.o stage2.ld
-	cd $(O) && $(LD) --defsym BASE=0 -T $(CURDIR)/stage2.ld -o stage2.elf stage2s.o stage2.o bootcfg.o && \
-	  $(LD) --defsym BASE=0x10000 -T $(CURDIR)/stage2.ld -o stage2b.elf stage2s.o stage2.o bootcfg.o
+$(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/s2prof.o $(O)/stage2s.o stage2.ld
+	cd $(O) && $(LD) --defsym BASE=0 -T $(CURDIR)/stage2.ld -o stage2.elf stage2s.o stage2.o bootcfg.o s2prof.o && \
+	  $(LD) --defsym BASE=0x10000 -T $(CURDIR)/stage2.ld -o stage2b.elf stage2s.o stage2.o bootcfg.o s2prof.o
+	$(CHKAI) $(O)/stage2.elf
 	$(OBJCOPY) -O binary $(O)/stage2.elf $@
 	$(OBJCOPY) -O binary $(O)/stage2b.elf $(O)/stage2b.bin
 	cmp $@ $(O)/stage2b.bin
@@ -77,7 +85,7 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/vecs.h cart/diag.h cart/link.ld $(DEVSRC) | $(O)
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/crash.c cart/diagrun.c cart/vecs.h cart/diag.h report.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
@@ -86,6 +94,8 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) -c cart/scsi.c -o $(O)/scsi.o
 	$(CC) $(CFLAGS) -c cart/adb.c -o $(O)/adb.o
 	$(CC) $(CFLAGS) -c cart/vbr.c -o $(O)/vbr.o
+	$(CC) $(CFLAGS) -Os -c cart/crash.c -o $(O)/crash.o
+	$(CC) $(CFLAGS) -Os -c cart/diagrun.c -o $(O)/diagrun.o
 	$(CC) $(CFLAGS) -c cart/devices/romdev.c -o $(O)/romdev.o
 	$(CC) $(CFLAGS) -c cart/devices/battclock.c -o $(O)/battclock.o
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/devices/romtags.S -o $(O)/romtags.o
@@ -96,14 +106,15 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
 	$(CC) $(CFLAGS) -c cart/bootmenu/bm_tag.S -o $(O)/bm_tag.o
 	$(CC) $(CFLAGS) -fomit-frame-pointer -c cart/bootlog.c -o $(O)/bootlog.o
-	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(CHKAI) $(O)/cart.elf
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 
 # qemu -kernel bench ELF of the same cartridge (no Mac ROM boot; bootinfo path)
 $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cp cart/ks.rom $(O)/ks.rom
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
-	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
 $(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py
 	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL)
@@ -137,6 +148,12 @@ test:
 	$(PY) tests/run.py $(if $(TEST_HDF),--hdf "$(TEST_HDF)")
 .PHONY: test
 
+# Layout test (tests/layout.py; README.md "Test suite"): tests of the suite (serial by default) on cartridges
+# with perturbed memory layouts: make layouttest TEST_HDF=<hdf>
+layouttest:
+	$(PY) tests/layout.py $(if $(TEST_HDF),--hdf "$(TEST_HDF)")
+.PHONY: layouttest
+
 # networking over the BlueSCSI DaynaPORT (Wi-Fi): $(O)/net/daynaport.device, dhcpc, httpget
 # (install with AmiTCP/IP 3.0b2: net/install.py <hdf> --id <SCSI ID>)
 net:
@@ -149,6 +166,7 @@ agatest: out/agatest
 out/agatest: bench/agatest.c bench/mkhunk.py stage2.ld | out
 	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/agatest.c -o out/agatest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/agatest.elf out/agatest.o
+	$(CHKAI) out/agatest.elf
 	$(OBJCOPY) -O binary out/agatest.elf out/agatest.bin
 	$(PY) bench/mkhunk.py out/agatest.bin $@
 .PHONY: agatest
@@ -165,7 +183,7 @@ out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
 
 # bench/hwprobe: hardware probe and monitor (README.md "Hardware probe"); several C files linked at 0,
 # one HUNK_CODE with RELOC32 (p96/elf2hunk.py). -fno-auto-inc-dec: m68k-elf-gcc 16.2 -O2 miscompiles
-# "move.b (a0)+,0(a0,a5.l)" byte copies (net/chkautoinc.py checks the output where present).
+# "move.b (a0)+,0(a0,a5.l)" byte copies (net/chkautoinc.py checks the output).
 HWP_SRC = $(wildcard bench/hwprobe/*.c) bench/hwprobe/rt.S
 HWP_OBJ = $(patsubst bench/hwprobe/%,out/hwp/%.o,$(HWP_SRC))
 hwprobe: out/hwp/HWProbe
@@ -177,7 +195,7 @@ out/hwp/%.S.o: bench/hwprobe/%.S
 	$(CC) $(CFLAGS) -c $< -o $@
 out/hwp/HWProbe: $(HWP_OBJ) bench/hwprobe/hwprobe.ld p96/elf2hunk.py
 	$(LD) -q -T bench/hwprobe/hwprobe.ld -o out/hwp/hwprobe.elf $(HWP_OBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
-	$(if $(wildcard net/chkautoinc.py),$(PY) net/chkautoinc.py out/hwp/hwprobe.elf)
+	$(CHKAI) out/hwp/hwprobe.elf
 	$(PY) p96/elf2hunk.py out/hwp/hwprobe.elf $@
 .PHONY: hwprobe
 
@@ -187,6 +205,7 @@ sertest: out/sertest
 out/sertest: bench/sertest.c bench/mkhunk.py stage2.ld | out
 	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/sertest.c -o out/sertest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/sertest.elf out/sertest.o
+	$(CHKAI) out/sertest.elf
 	$(OBJCOPY) -O binary out/sertest.elf out/sertest.bin
 	$(PY) bench/mkhunk.py out/sertest.bin $@
 .PHONY: sertest
@@ -197,6 +216,7 @@ clocktest: out/clocktest
 out/clocktest: bench/clocktest.c bench/mkhunk.py stage2.ld | out
 	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/clocktest.c -o out/clocktest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/clocktest.elf out/clocktest.o
+	$(CHKAI) out/clocktest.elf
 	$(OBJCOPY) -O binary out/clocktest.elf out/clocktest.bin
 	$(PY) bench/mkhunk.py out/clocktest.bin $@
 .PHONY: clocktest
@@ -207,6 +227,7 @@ joytest: out/joytest
 out/joytest: bench/joytest.c bench/mkhunk.py stage2.ld | out
 	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/joytest.c -o out/joytest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/joytest.elf out/joytest.o
+	$(CHKAI) out/joytest.elf
 	$(OBJCOPY) -O binary out/joytest.elf out/joytest.bin
 	$(PY) bench/mkhunk.py out/joytest.bin $@
 .PHONY: joytest
@@ -216,6 +237,7 @@ audtest: out/audtest
 out/audtest: bench/audtest.c bench/mkhunk.py stage2.ld | out
 	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/audtest.c -o out/audtest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/audtest.elf out/audtest.o
+	$(CHKAI) out/audtest.elf
 	$(OBJCOPY) -O binary out/audtest.elf out/audtest.bin
 	$(PY) bench/mkhunk.py out/audtest.bin $@
 .PHONY: audtest
@@ -226,6 +248,7 @@ shutdown: out/ShutDown
 out/ShutDown: amiga/shutdown.c bench/mkhunk.py stage2.ld | out
 	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c amiga/shutdown.c -o out/shutdown.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/shutdown.elf out/shutdown.o
+	$(CHKAI) out/shutdown.elf
 	$(OBJCOPY) -O binary out/shutdown.elf out/shutdown.bin
 	$(PY) bench/mkhunk.py out/shutdown.bin $@
 .PHONY: shutdown
@@ -235,9 +258,20 @@ reboot: out/reboot
 out/reboot: bench/reboot.c bench/mkhunk.py stage2.ld | out
 	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/reboot.c -o out/reboot.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/reboot.elf out/reboot.o
+	$(CHKAI) out/reboot.elf
 	$(OBJCOPY) -O binary out/reboot.elf out/reboot.bin
 	$(PY) bench/mkhunk.py out/reboot.bin $@
 .PHONY: reboot
+
+# bench/crashtest: deliberate crashes for the crash report (cart/crash.c); run it from S:User-Startup
+# ("Run >NIL: crashtest"); the three steps in the source header (same one-hunk build as agatest)
+crashtest: out/crashtest
+out/crashtest: bench/crashtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/crashtest.c -o out/crashtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/crashtest.elf out/crashtest.o
+	$(OBJCOPY) -O binary out/crashtest.elf out/crashtest.bin
+	$(PY) bench/mkhunk.py out/crashtest.bin $@
+.PHONY: crashtest
 
 # bench/paulatest: Paula audio test (direct DMA, manual AUDxDAT, attach, with audio.device); run it
 # from S:User-Startup with a WAV capture (qemu -audiodev wav); segments in the source header
@@ -245,6 +279,7 @@ paulatest: out/paulatest
 out/paulatest: bench/paulatest.c bench/mkhunk.py stage2.ld | out
 	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/paulatest.c -o out/paulatest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/paulatest.elf out/paulatest.o
+	$(CHKAI) out/paulatest.elf
 	$(OBJCOPY) -O binary out/paulatest.elf out/paulatest.bin
 	$(PY) bench/mkhunk.py out/paulatest.bin $@
 .PHONY: paulatest

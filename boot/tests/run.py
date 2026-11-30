@@ -16,7 +16,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              against tests/ref/wb_rom.ppm.gz, S:Boot.log on the boot partition with the console text
   wb_bench   bench: Workbench with Mac.card, no Alert or exception, screen against tests/ref/wb_bench
   menu       rom: Early Startup Control opened with the mouse button held; Hardware Options,
-             Picasso96 Disabled, Use, Boot; after the ColdReboot the settings line says Mac.card off
+             Picasso96 Disabled, Memory Options (16 MB, Use), Use, Boot; after the ColdReboot the
+             settings line says Mac.card off and a 16 MB fast RAM limit, the fast RAM total is 16 MB,
              and no SetSwitch follows
   sound      bench: bench/audtest plays a 998.6 Hz tone for 1.00 s; qemu's WAV output checked for
              pitch (2 %) and duration (15 %)
@@ -31,6 +32,11 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              CLXDAT values checked against bench/check_sprtest.py
   release    rom: make RELEASE=1 (binaries and the single image pass the trace scan, tests/scan.py), the
              image boots to Workbench (screen against tests/ref/release) with no serial output
+  hwprobe    rom: bench/hwprobe SYSTEM, CART, TEST and SCSI reports in S:Probe
+  profile    rom: P held during the stage 2 countdown: Mac profile.txt/.bin on the HFS partition
+  crash      rom: bench/crashtest: three crash report entries (at once, after 10 s, at the next start)
+  diag       rom: Early Startup Control, Hardware Diagnostic...: Diagnostics.txt/.bin on the HFS partition
+  snapshot   rom: HWProbe SOFTWARE, REPORTS, SNAPSHOT, PROFILE: S:Probe and Snapshot.txt on the HFS partition
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -196,6 +202,12 @@ def t_menu(args, d):
         check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
         check(q.click(448, 173, shot), 'Not clicked: Picasso96 Disabled')
+        # Memory Options (64 MB: Maximum 57.75 MB, tiers 16 MB and 8 MB); Picasso96 Disabled is kept
+        check(q.click(357, 185, shot), 'Not clicked: Memory Options...')
+        time.sleep(1)
+        check(q.click(459, 111, shot), 'Not clicked: Memory 16 MB')
+        check(q.click(111, 355, shot), 'Not clicked: Use (Memory Options)')
+        time.sleep(1)
         check(q.click(111, 355, shot), 'Not clicked: Use')
         time.sleep(1)
         start = len(q.log())
@@ -204,12 +216,14 @@ def t_menu(args, d):
         check(m, 'Not rebooted: no second boot')
         m = q.wait_log(r'boot settings[^\n]*Mac\.card off', 30, start=m.start())
         check(m, 'Not applied: Picasso96 Disabled (settings line after the reboot)')
+        check('fast RAM 16384 KB max' in m.group(0), 'Not applied: Memory 16 MB (settings line after the reboot)')
         after = m.start()
+        check(q.wait_log(r'fast RAM total 16384 KB', 30, start=after), 'Not applied: Memory 16 MB (fast RAM total)')
         check(q.wait_log(r'DH0: unit', 60, start=after), 'Not booted: DH0 after the reboot')
         time.sleep(20)
         check('SetSwitch on' not in q.log()[after:], 'Not applied: Mac.card started after the reboot')
         no_bad(q)
-    return 'Picasso96 Disabled applied via ColdReboot'
+    return 'Picasso96 Disabled and Memory 16 MB applied via ColdReboot'
 
 
 def tone(path):
@@ -410,10 +424,154 @@ def t_hwprobe(args, d):
     return '%d blitter patterns, 4 reports' % passes
 
 
+def reports(img, *opt):
+    """reports.py (the machine reports on the HFS partition of a boot image) on img"""
+    r = subprocess.run(PY + [os.path.join(BOOT, 'reports.py'), img] + list(opt), stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True)
+    check(r.returncode == 0, 'Not read: reports of %s (%s)' % (img, r.stdout.strip()[-200:]))
+    return r.stdout
+
+
+def boot_copy(d):
+    """a copy of the boot image the test may write to (the machine reports)"""
+    img = os.path.join(d, 'HD00_512.hda')
+    clone(os.path.join(OUT, 'HD00_512.hda'), img)
+    return img
+
+
+def t_profile(args, d):
+    """P held during stage 2's countdown: the Mac profile (level 1) written through the Mac ROM's File
+    Manager to Mac profile.txt/.bin; its sections read back from the image, the HFS volume readable by
+    hfsutils, the boot going on to the takeover"""
+    hdf = prep_hdf(args, d)
+    img = boot_copy(d)
+    with Q.Qemu('profile', d, scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 90), 'Not reached: stage 2 countdown')
+        q.sendkey('p', 2500)
+        m = q.wait_log(r'Mac profile: (written|not)[^\n]*', 60)
+        check(m and 'written,' in m.group(0), 'Not written: Mac profile (%s)' % (m.group(0) if m else 'no line'))
+        check(q.wait_log(r'cartridge early hook', 60), 'Not taken over after the Mac profile')
+    text = reports(img, '--show', 'Mac profile.txt')
+    with open(os.path.join(d, 'Mac profile.txt'), 'w') as f: f.write(text)
+    want = ['== Machine ==', 'Machine: Quadra 800', 'Started by: P held', '== Gestalt ==', "'mach': $00000023",
+            'calculated: $F1ACAD13 (matches)', '== Slots ==', 'Slot 0: state', '== sResources ==', '== Video modes ==',
+            'mode $83: 640x480x8', '== PRAM ==', '== ADB devices ==', 'Devices: 2', '== SCSI bus ==', 'ID 0: type 0',
+            '(boot disk)', 'ID 7: host adapter', '== End ==']
+    miss = [w for w in want if w not in text]
+    check(not miss, 'Not in the Mac profile: %s' % miss)
+    dump = reports(img, '--dump', 'Mac profile.bin')
+    check('MPRF version 1' in dump and 'PRAM: 256 bytes' in dump and 'LOWM: 8192 bytes' in dump, 'Not complete: Mac profile.bin (%s)' % dump[:200])
+    hfs = os.path.join(d, 'hfs.img')
+    start, count = 96, 8192
+    with open(img, 'rb') as f, open(hfs, 'wb') as o:
+        f.seek(start * 512); o.write(f.read(count * 512))
+    env = dict(os.environ, HOME=d)
+    r = subprocess.run(['hmount', hfs], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    check(r.returncode == 0, 'Not mounted by hfsutils: HFS partition (%s)' % r.stdout.strip())
+    r = subprocess.run(['hcopy', '-t', ':Mac profile.txt', '-'], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    subprocess.run(['humount'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.remove(hfs)
+    check(r.returncode == 0 and b'== End ==' in r.stdout, 'Not read by hfsutils: Mac profile.txt')
+    return '%d sections, ROM checksum matches, HFS volume readable' % text.count('== ')
+
+
+def t_crash(args, d):
+    """bench/crashtest: three crashes, each recorded by the crash capture (level 2) in Crash report.txt/.bin:
+    an illegal instruction (written at once), a zero divide with the SCSI bus held (written by the
+    VIA1 tick after 10 s) and a dead-end Alert() with the bus held (written at the next start)"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'crashtest'), 'c/crashtest')], ['Run >NIL: crashtest'])
+    img = boot_copy(d)
+    with Q.Qemu('crash', d, scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'\[crash\] report 1 written', 150), 'Not written: crash report 1 (illegal instruction)')
+        check(q.wait_log(r'\[crash\] report 2 written', 60), 'Not written: crash report 2 (zero divide, bus held)')
+        m = q.wait_log(r'boot #02', 120)
+        check(m, 'Not reset: dead-end Alert() of step 3')
+        check(q.wait_log(r'\[crash\] report 3 written', 60, start=m.start()), 'Not written: crash report 3 (Alert(), next start)')
+        time.sleep(10)
+        q.mouse_button(1); time.sleep(0.3); q.mouse_button(0)      # the alert shown after the reset
+        check(q.wait_log(r'\[crashtest\] later boot', 120, start=m.start()), 'Not booted: Workbench after the reset')
+    text = reports(img, '--crash')
+    with open(os.path.join(d, 'crash.txt'), 'w') as f: f.write(text)
+    ents = text.split('---- entry ')[1:]
+    check(len(ents) == 3, 'Not 3 entries: %d crash report entries' % len(ents))
+    want = [['Exception: vector 4 (illegal instruction)', 'Mode: user', '"crashtest child 1" (process)',
+             'PC in program "crashtest", hunk 0', '== Registers ==', '== Code ==', '== Stack ==', 'registers: D0='],
+            ['Exception: vector 5 (zero divide)', 'Written after 10 s', 'STAK: 4096 bytes'],
+            ['Alert: $81000009 (dead end)', 'Command: "crashtest"', 'Written at the next start']]
+    for k, (e, w) in enumerate(zip(ents, want)):
+        miss = [x for x in w if x not in e]
+        check(not miss, 'Not in crash report entry %d: %s' % (k + 1, miss))
+    return '3 entries: written at once, after 10 s, at the next start'
+
+
+def t_diag(args, d):
+    """Early Startup Control, Hardware Diagnostic...: the diagnostic run (level 2) without DOS; its page
+    shows the parts' results, Diagnostics.txt/.bin hold its sections"""
+    hdf = prep_hdf(args, d)
+    img = boot_copy(d)
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('diag', d, scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        check(q.click(320, 308, shot), 'Not clicked: Hardware Diagnostic...')
+        m = q.wait_log(r'\[diag\] report (written|not)[^\n]*', 90)
+        check(m and 'written to' in m.group(0), 'Not written: Diagnostics (%s)' % (m.group(0) if m else 'no line'))
+        time.sleep(2)
+        q.screendump(os.path.join(d, 'hwdiag.ppm'))
+    text = reports(img, '--show', 'Diagnostics.txt')
+    with open(os.path.join(d, 'Diagnostics.txt'), 'w') as f: f.write(text)
+    want = ['Diagnostics (level 2', '== Hand-off ==', '== CPU and MMU ==', 'TC $00008000', '== Memory list ==',
+            '== RAM test ==', 'errors: 0', '== Mac chips ==', 'VIA1:', 'timer 2 counting', '== Timer ==', '== ADB ==',
+            '== SCSI bus ==', 'ID 0: type 0', '== Resident modules ==', '"exec.library"', '== Diagnostic table ==',
+            '== Crash report entries ==', '== Summary ==', 'Part memory: working', 'Part SCSI bus: working', '== End ==']
+    miss = [w for w in want if w not in text]
+    check(not miss, 'Not in Diagnostics.txt: %s' % miss)
+    dump = reports(img, '--dump', 'Diagnostics.bin')
+    check('DIAG version 1' in dump and 'HWIN: 256 bytes' in dump and 'DXCE' in dump, 'Not complete: Diagnostics.bin (%s)' % dump[:200])
+    return 'Diagnostics.txt %d lines, page shown' % text.count('\n')
+
+
+def t_snapshot(args, d):
+    """level 3: HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE from S:User-Startup (P held during the countdown,
+    so the Mac profile exists); S:Probe/Software.txt and Snapshot.txt, the copies of the level 1 files, and
+    Snapshot.txt on the HFS partition of the boot disk"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
+                   ['MakeDir S:Probe', 'HWProbe SOFTWARE', 'HWProbe REPORTS', 'HWProbe SNAPSHOT QUIET', 'HWProbe PROFILE',
+                    'Echo >SER: done'])
+    img = boot_copy(d)
+    with Q.Qemu('snapshot', d, scsi(0, img, snapshot=False) + scsi(1, hdf, snapshot=False)) as q:
+        check(q.wait_log(r'taking over', 90), 'Not reached: stage 2 countdown')
+        q.sendkey('p', 2500)
+        check(q.wait_log(r'done', 900, ch='A'), 'Not finished: HWProbe runs (no "done" on serial.device unit 0)')
+        no_bad(q)
+    reps = {}
+    for n in ('Software.txt', 'Snapshot.txt', 'Reports.txt', 'Mac profile.txt'):
+        p = os.path.join(d, n)
+        if os.path.exists(p): os.remove(p)
+        subprocess.run([XDF, hdf, 'read', 's/Probe/' + n, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        check(os.path.exists(p), 'Not written: S:Probe/%s' % n)
+        reps[n] = open(p, encoding='latin-1').read()
+    sw = ['Resident modules', 'exec.library', 'Trap and exception code of tasks', 'CPU vectors through the vector layer',
+          'Amiga table: $', '(to the Amiga table)', 'Memory lists and fragmentation', 'Crash report log']
+    miss = [w for w in sw if w not in reps['Software.txt']]
+    check(not miss, 'Not in S:Probe/Software.txt: %s' % miss)
+    sn = ['Snapshot (level 3', 'Level 1: Mac profile.txt', 'Mac profile (level 1', 'Level 2: Diagnostics.txt',
+          'Level 2: Crash report.txt', 'Level 3: probe sets', 'Tasks (', 'Resident modules', 'MMU translation', 'SCSI ID 0']
+    miss = [w for w in sn if w not in reps['Snapshot.txt']]
+    check(not miss, 'Not in S:Probe/Snapshot.txt: %s' % miss)
+    check('Machine: Quadra 800' in reps['Mac profile.txt'], 'Not copied: Mac profile.txt by REPORTS')
+    hfs = reports(img, '--show', 'Snapshot.txt')
+    check('Snapshot (level 3' in hfs and 'Level 3: probe sets' in hfs, 'Not written: Snapshot.txt on the HFS partition')
+    return 'Software.txt, Snapshot.txt (%d KB, also on the HFS partition), level 1 copied' % (len(reps['Snapshot.txt']) >> 10)
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
-         ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe)]
+         ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
+         ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot)]
 
 
 def main():
@@ -434,8 +592,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe sprtest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'sprtest'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest sprtest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'sprtest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

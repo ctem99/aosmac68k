@@ -10,6 +10,7 @@
 #include "vecs.h"
 #include "diag.h"
 extern struct dx_tab dx_tab;
+void crash_exc(u32 frame, u32 vec), crash_alert(u32 num, u32 caller), crash_tick(void);   /* crash.c */
 static void dx_fill(void);
 #define VIA1 ((volatile u8 *)0x50F00000)
 #define vT1CL 0x0800
@@ -73,6 +74,7 @@ static int ram_addr(u32 a)
 	for (i = 0; i < ck_n; i++) if (a - ck[2 * i] < ck[2 * i + 1]) return 1;
 	return 0;
 }
+int vecs_ram_addr(u32 a) { return ram_addr(a); }          /* crash.c, diagrun.c */
 static u32 renders;
 volatile u32 frames_c, ticks_c;
 
@@ -474,6 +476,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		static u32 hb_frame;
 		if (frames_c - hb_frame >= 250) { hb_frame = frames_c; heartbeat(pc, (u32)ipl); }   /* every 5 s (50 Hz) */
 	}
+	crash_tick();                        /* crash.c: a crash report waiting for the SCSI bus */
 	icr_track(&CIAA(0xD), &mask_a, lastw_a);
 	icr_track(&CIAB(0xD), &mask_b, lastw_b);
 	/* A delivered flag is dropped once the ICR read stub reports it consumed (icr_taken_*), or after
@@ -705,21 +708,28 @@ static int patch_goaway(void)
 	return 0;
 }
 
-/* Boot setting "Chip Only" (HWINFO[18] = 0): no memory but chip RAM. Exec's cold start sizes the
- * A500-style "$C00000" memory itself (coldstart.asm sizeExtMem, $C00000-$DC0000 in 256 KB blocks:
- * romconstants.i EXT_MEM_LOWER/UPPER) before any module runs, and on the Mac that range is RAM, so
- * it found 1.5 MB there whatever the setting. For Chip Only the call is replaced by "suba.l a4,a4"
- * (A4 = 0: MaxExtMem 0, cs_NoExtMem), for the other settings it is put back; the 8 MB limit counts
- * that memory (add_fast_ram). Same 2 bytes, checksum refit by ks_checksum. 1 = done. */
-static int patch_extmem(int chip_only)
+/* Boot setting fast RAM limit (HWINFO[18]; 0 = Chip Only). Exec's cold start sizes the A500-style
+ * "$C00000" memory itself (coldstart.asm sizeExtMem, $C00000-$DC0000 in 256 KB blocks:
+ * romconstants.i EXT_MEM_LOWER/UPPER, EXT_MEM_BLOCK) before any module runs, and on the Mac that range
+ * is RAM, so it found all 1792 KB there whatever the setting. The upper bound of the call becomes
+ * $C00000 + the limit in whole 256 KB blocks (at most $DC0000: sizeExtMem steps a block at a time up
+ * to it), and with no whole block (Chip Only) the call is replaced by "suba.l a4,a4" (A4 = 0:
+ * MaxExtMem 0, cs_NoExtMem). The limit counts that memory first (add_fast_ram). Same words, so the
+ * patch is found again at a ColdReboot; checksum refit by ks_checksum. 1 = done. */
+#define EXT_LO    0x00C00000
+#define EXT_HI    0x00DC0000
+#define EXT_BLOCK 0x00040000
+static int patch_extmem(u32 limit)
 {
-	static const u16 pat[6] = { 0x41F9, 0x00C0, 0x0000, 0x43F9, 0x00DC, 0x0000 };  /* lea $C00000,a0; lea $DC0000,a1 */
+	u32 blocks = limit / EXT_BLOCK;
 	volatile u16 *p;
-	int i;
+	if (blocks > (EXT_HI - EXT_LO) / EXT_BLOCK) blocks = (EXT_HI - EXT_LO) / EXT_BLOCK;
 	for (p = (volatile u16 *)0x00F80000; p < (volatile u16 *)0x00F80800; p++) {
-		for (i = 0; i < 6 && p[i] == pat[i]; i++) ;
-		if (i == 6 && (p[6] == 0x615E || p[6] == 0x99CC) && p[7] == 0x2D4C) {   /* bsr.s sizeExtMem; move.l a4,MaxExtMem(a6) */
-			p[6] = chip_only ? 0x99CC : 0x615E;
+		/* lea $C00000,a0; lea $C40000..$DC0000,a1; bsr.s sizeExtMem (or suba.l a4,a4); move.l a4,MaxExtMem(a6) */
+		if (p[0] == 0x41F9 && p[1] == 0x00C0 && p[2] == 0 && p[3] == 0x43F9 && p[4] >= 0x00C4 && p[4] <= 0x00DC
+		    && p[5] == 0 && (p[6] == 0x615E || p[6] == 0x99CC) && p[7] == 0x2D4C) {
+			if (blocks) p[4] = (u16)((EXT_LO + blocks * EXT_BLOCK) >> 16);
+			p[6] = blocks ? 0x615E : 0x99CC;
 			return 1;
 		}
 	}
@@ -807,9 +817,10 @@ void vecs_early(void)
 		if (romdev_patch) romdev_patch();
 		if (patch_goaway()) puts_("[vecs] ColdReboot/CrashReset: IPL 7, data cache pushed and off before RESET\n");
 		if (have_hw && HWINFO[1] >= 3) {
-			int co = HWINFO[18] == 0;
-			if (!patch_extmem(co)) puts_("[vecs] $C00000 memory sizing not found: Chip Only cannot hide it\n");
-			else if (co) puts_("[vecs] Chip Only: exec's $C00000 memory sizing skipped\n");
+			u32 lim = HWINFO[18];
+			if (!patch_extmem(lim)) puts_("[vecs] $C00000 memory sizing not found: the fast RAM limit cannot cover it\n");
+			else if (lim == 0) puts_("[vecs] Chip Only: exec's $C00000 memory sizing skipped\n");
+			else if (lim < EXT_HI - EXT_LO) { puts_("[vecs] exec's $C00000 memory sizing up to $"); hex(EXT_LO + lim / EXT_BLOCK * EXT_BLOCK, 8); puts_("\n"); }
 		}
 		ks_checksum();
 		__asm__ volatile("cpusha %%bc" ::: "memory");
@@ -849,12 +860,14 @@ u32 exc_report(u32 frame)
 		if (eb && ram_addr(eb)) { puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114)); }
 		puts_("\n");
 	}
+	if (vbr_get((int)(v & 255)) == vbr_exec_tab[v & 255]) crash_exc(frame, v);   /* crash.c: the crash report */
 	return vbr_get((int)(v & 255));
 }
 
 void alert_report(u32 num, u32 caller)
 {
 	puts_("[alert] Alert("); hex(num, 8); puts_(") from "); hex(caller, 8); puts_("\n");
+	crash_alert(num, caller);
 }
 
 /* Level 3 (GLUE A/UX mapping) is the on-board Ethernet, a DP83932 SONIC at $50F0A000 (qemu q800.c
@@ -965,26 +978,60 @@ static void add_mem(u32 lo, u32 size)
 	register u32 a6 __asm__("a6") = *(volatile u32 *)4;
 	__asm__ volatile("jsr -618(%%a6)" : "+d"(d0), "+d"(d1), "+a"(a0), "+a"(a1) : "d"(d2), "a"(a6) : "memory", "cc");
 }
+/* Memory figures for the Early Startup Control's Memory Options page (cart/bootmenu/bootmenu.c reads
+ * them in the same layout): the RAM ranges the Mac reported and the part of each the MMU maps, the
+ * framebuffer if it lies in RAM, and every range fast RAM may take (lo, hi) with the bytes added from
+ * lo under the boot settings' limit; entry 0 is exec's $C00000 memory. */
+#define MI_MAX 16
+struct mem_info {
+	u32 ram_n, ram_lo[MAXCK], ram_sz[MAXCK], ram_map[MAXCK];
+	u32 fb_lo, fb_hi;
+	u32 n, lo[MI_MAX], hi[MI_MAX], used[MI_MAX];
+	u32 fast_max, fast_used;
+};
+struct mem_info mem_info;
+static void mi_add(u32 lo, u32 hi, u32 used)
+{
+	struct mem_info *m = &mem_info;
+	if (m->n < MI_MAX) { m->lo[m->n] = lo; m->hi[m->n] = hi; m->used[m->n] = used; m->n++; }
+	m->fast_max += hi - lo;
+	m->fast_used += used;
+}
+static int in_chunk(u32 lo, u32 hi)
+{
+	int i;
+	for (i = 0; i < ck_n; i++) if (lo >= ck[2 * i] && hi - ck[2 * i] <= ck[2 * i + 1]) return 1;
+	return 0;
+}
 static void add_fast_ram(void)
 {
-	u32 eb = *(volatile u32 *)4, n, total = 0, have = 0, ext;
+	u32 eb = *(volatile u32 *)4, n, total = 0, have = 0, ext, a;
 	int i, k, ranges = 0;
 	ext = *(volatile u32 *)(eb + 0x4E);              /* MaxExtMem: end of exec's own $C00000 memory, 0 = none */
-	ext = ext > 0x00C00000 ? ext - 0x00C00000 : 0;
+	ext = ext > EXT_LO ? ext - EXT_LO : 0;
 	total = ext;                                     /* the boot settings' limit counts it (patch_extmem) */
+	mem_info.n = 0; mem_info.fast_max = 0; mem_info.fast_used = 0;
+	/* the blocks of $C00000-$DBFFFF that are RAM: what sizeExtMem takes with no limit */
+	for (a = EXT_LO; a < EXT_HI && in_chunk(a, a + EXT_BLOCK); a += EXT_BLOCK) ;
+	if (a > EXT_LO || ext) mi_add(EXT_LO, a > EXT_LO + ext ? a : EXT_LO + ext, ext);
 	res_n = 0;
 	res_add(0, 0x00200000);
 	res_add(0x00A00000, 0x01000000);
-	if (fb && fb < 0x40000000) res_add(fb, fb + fbrow * fbh);
+	mem_info.fb_lo = mem_info.fb_hi = 0;
+	if (fb && fb < 0x40000000) {
+		res_add(fb, fb + fbrow * fbh);
+		if (ram_addr(fb)) { mem_info.fb_lo = fb; mem_info.fb_hi = fb + fbrow * fbh; }
+	}
 	for (n = *(volatile u32 *)(eb + 322); n && *(volatile u32 *)n; n = *(volatile u32 *)n) {   /* MemList */
 		u32 lo = *(volatile u32 *)(n + 20), hi = *(volatile u32 *)(n + 24);                /* mh_Lower, mh_Upper */
 		res_add(n < lo ? n : lo, hi);
 	}
 	for (i = 0; i < ck_n; i++) {
-		u32 a = ck[2 * i], e = a + ck[2 * i + 1];
+		u32 e = ck[2 * i] + ck[2 * i + 1];
+		a = ck[2 * i];
 		have += ck[2 * i + 1];
-		while (a < e && total < fast_limit) {
-			u32 end = e, lo, hi;
+		while (a < e) {
+			u32 end = e, lo, hi, take;
 			int in = 0;
 			for (k = 0; k < res_n; k++) {
 				if (a >= res_lo[k] && a < res_hi[k]) { a = res_hi[k]; in = 1; break; }
@@ -992,11 +1039,17 @@ static void add_fast_ram(void)
 			}
 			if (in) continue;
 			lo = (a + 15) & ~15u; hi = end & ~15u;
-			if (hi > lo && hi - lo > fast_limit - total) hi = lo + ((fast_limit - total) & ~0xFFFu);   /* boot settings cap */
 			if (hi > lo && hi - lo >= 0x1000) {
-				add_mem(lo, hi - lo);
-				puts_("[vecs] fast RAM $"); hex(lo, 8); puts_("-$"); hex(hi - 1, 8); puts_(" ("); dec_((hi - lo) >> 10); puts_(" KB)\n");
-				total += hi - lo; ranges++;
+				take = hi - lo;
+				if (total >= fast_limit) take = 0;
+				else if (take > fast_limit - total) take = (fast_limit - total) & ~0xFFFu;   /* boot settings cap */
+				if (take < 0x1000) take = 0;
+				mi_add(lo, hi, take);
+				if (take) {
+					add_mem(lo, take);
+					puts_("[vecs] fast RAM $"); hex(lo, 8); puts_("-$"); hex(lo + take - 1, 8); puts_(" ("); dec_(take >> 10); puts_(" KB)\n");
+					total += take; ranges++;
+				}
 			}
 			a = end;
 		}
@@ -1006,7 +1059,7 @@ static void add_fast_ram(void)
 	dec_(total >> 10); puts_(" KB");
 	if (ext) { puts_(" (with exec's $C00000 memory, "); dec_(ext >> 10); puts_(" KB)"); }
 	if (fast_limit != 0xFFFFFFFF) { puts_(" (boot settings: at most "); dec_(fast_limit >> 10); puts_(" KB)"); }
-	puts_("\n");
+	puts_("; available "); dec_(mem_info.fast_max >> 10); puts_(" KB\n");
 }
 
 /* Boot settings (HWINFO format 3, written by the boot selector in stage 2; bootsel.h):
@@ -1094,7 +1147,10 @@ void vecs_init(void)
 	CW(0x07C) = chip_aga ? 0x00F8 : chip_ecs ? 0xFFFC : 0x0009;     /* ECS Denise 8373: $FC (WinUAE DENISEID) */
 	if (chip_aga) { CW(0x106) = 0x0C00; CW(0x10C) = 0x0011; }
 	chip_init();
+	mem_info.ram_n = (u32)ck_n;      /* the ranges as reported, before mmu_enable may shorten the list */
+	for (i = 0; i < (u32)ck_n; i++) { mem_info.ram_lo[i] = ck[2 * i]; mem_info.ram_sz[i] = ck[2 * i + 1]; }
 	ck_n = mmu_enable(ck, ck_n);   /* custom page read-only from here; writes trap into custom_write() */
+	for (i = 0; i < mem_info.ram_n; i++) mem_info.ram_map[i] = i < (u32)ck_n ? ck[2 * i + 1] : 0;
 	puts_("[vecs] MMU on: custom-chip writes trapped (D2), blitter emulated\n");
 	add_fast_ram();                /* RAM chunks are mapped now */
 	joy_hook();                    /* joystick layer: lowlevel.library ReadJoyPort (adb.c) */
