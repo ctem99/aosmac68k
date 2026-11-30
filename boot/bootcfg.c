@@ -16,7 +16,7 @@ int cfg_button(void) { return !(MBSTATE & 0x80); }
 void cfg_defaults(struct cfg *c, u32 def_chipset)
 {
 	int i;
-	c->chipset = def_chipset; c->mem = MEM_MAX; c->flags = 0; c->layout = 2; c->ser = 0; c->disp = 0; c->disp_try = 0;
+	c->chipset = def_chipset; c->mem = MEM_MAX; c->flags = 0; c->layout = 2; c->ser = 0; c->disp = 0; c->disp_try = 0; c->mach = 0;
 	for (i = 0; i < 11; i++) c->keys[i] = keys_keypad[i];
 	c->keys[11] = 0xFF;
 }
@@ -34,6 +34,7 @@ void cfg_hwinfo(const struct cfg *c, int src, u32 *hw)
 	hw[19] = keys_long(c, 0); hw[20] = keys_long(c, 1); hw[21] = keys_long(c, 2) | 0xFF;
 	hw[48] = c->ser & 0xFF03;
 	hw[41] = c->disp;
+	hw[17] |= ((c->mach & 3) << 24) | (((c->mach >> 4) & 7) << 20);
 }
 
 static long blk_io(u32 scsi_id, u32 lba, int write)
@@ -55,9 +56,11 @@ static u32 sum(int n) { u32 s = 0; int i; for (i = 0; i < n; i++) s += blk[i]; r
 
 int cfg_mark(u32 scsi_id, u32 lba, u32 disp_try)
 {
-	if (!lba || blk_io(scsi_id, lba, 0) || blk[0] != CFG_MAGIC || blk[1] != 2 || blk[13] != ~sum(13)) return -1;
+	if (!lba || blk_io(scsi_id, lba, 0) || blk[0] != CFG_MAGIC || (blk[1] != 2 && blk[1] != 3) || blk[13] != ~sum(13)) return -1;
+	if (blk[1] == 3 && blk[15] != ~sum(15)) return -1;
 	blk[12] = disp_try;
 	blk[13] = ~sum(13);
+	if (blk[1] == 3) blk[15] = ~sum(15);
 	return blk_io(scsi_id, lba, 1) ? -1 : 0;
 }
 
@@ -66,12 +69,14 @@ int cfg_load(u32 scsi_id, u32 lba, struct cfg *c)
 	int i;
 	if (!lba) return 0;
 	if (blk_io(scsi_id, lba, 0)) return -1;
-	if (blk[0] != CFG_MAGIC || (blk[1] != 1 && blk[1] != 2) || blk[10] != ~sum(10)) return 0;
-	if (blk[1] == 2 && blk[13] != ~sum(13)) return 0;
+	if (blk[0] != CFG_MAGIC || blk[1] < 1 || blk[1] > 3 || blk[10] != ~sum(10)) return 0;
+	if (blk[1] >= 2 && blk[13] != ~sum(13)) return 0;
+	if (blk[1] == 3 && blk[15] != ~sum(15)) return 0;
 	if (blk[2] < CS_OCS || blk[2] > CS_AGA || blk[3] > MEM_CHIP || blk[5] > 2 || (blk[9] & 3) > 1 || ((blk[9] >> 8) & 0xFF) > 11) return 0;
 	c->chipset = blk[2]; c->mem = blk[3]; c->flags = blk[4] & (CFG_NOP96 | CFG_JOYON); c->layout = blk[5]; c->ser = blk[9] & 0xFF03;
 	for (i = 0; i < 12; i++) c->keys[i] = (u8)(blk[6 + i / 4] >> (24 - 8 * (i % 4)));
 	c->keys[11] = 0xFF;
-	if (blk[1] == 2) { c->disp = blk[11]; c->disp_try = blk[12]; }
+	if (blk[1] >= 2) { c->disp = blk[11]; c->disp_try = blk[12]; }
+	if (blk[1] == 3 && (blk[14] & 3) <= 2 && ((blk[14] >> 4) & 7) <= 4) c->mach = blk[14] & 0x73;
 	return 1;
 }

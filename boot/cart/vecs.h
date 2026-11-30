@@ -15,7 +15,8 @@ void cia_write(int b, u32 reg, u8 v);
 extern u16 intena, intreq, dmacon;
 extern u32 blits_c, wfaults_c, cmfaults_c, trfaults_c, bigblits_c, ciafaults_c;
 void custom_write(u32 off, u16 v);
-extern int chip_set, chip_aga, chip_ecs;   /* chip set presented: 0 OCS, 1 ECS, 2 AGA (chip.c) */
+extern int chip_set, chip_aga, chip_ecs;
+extern int cache_mode;              /* boot setting CPU Caches: 0 Copyback, 1 Write-Through, 2 Data Only (chip.c) */   /* chip set presented: 0 OCS, 1 ECS, 2 AGA (chip.c) */
 void chip_select(int set);
 /* joystick layer on port 2 (adb.c): functions, keys (raw ADB codes), state */
 enum { JOY_UP, JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_RED, JOY_BLUE, JOY_GREEN, JOY_YELLOW, JOY_PLAY, JOY_FWD, JOY_RWD, JOY_N };
@@ -52,6 +53,10 @@ void vbr_set(int n, u32 handler);
 void vbr_wrote(int n, u32 v);
 void vbr_adopt(u32 table);
 int  vbr_ours(int n, u32 v);
+
+/* 68000 compatibility (m68k.c) */
+int  m68k_compat(u32 frame, u32 vec);
+void m68k_patch_handler(u32 h);
 
 #define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2 */
 /* Debug console (vecs.c). RELEASE: each call reduces to the evaluation of its arguments, so no log

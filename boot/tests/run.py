@@ -28,6 +28,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   reboot     rom: bench/reboot calls ColdReboot from S:User-Startup; the second boot reaches Workbench
   release    rom: make RELEASE=1 (binaries and the single image pass the trace scan, tests/scan.py), the
              image boots to Workbench (screen against tests/ref/release) with no serial output
+  cpu        bench: bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a
+             format error, vectors written at VBR, a program's own level-4 autovector
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -375,10 +377,21 @@ def t_hwprobe(args, d):
     return '%d blitter patterns, 4 reports' % passes
 
 
+def t_cpu(args, d):
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'cputest'), 'c/cputest')], ['cputest'])
+    with Q.Qemu('cpu', d, bench_args(hdf), bios=False, console='A') as q:
+        m = q.wait_log(r'\[cputest\] done, errors ([0-9a-f]+)', 120)
+        check(m, 'Not finished: cputest (no "done")')
+        fails = [l for l in q.log().split('\n') if l.startswith('[cputest] FAIL')]
+        check(m.group(1) == '0000', 'Not passed: %s' % (fails[:1] or m.group(0)))
+        no_bad(q)
+    return 'MOVE from SR, 68000 RTE, writes at VBR, program autovector'
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release),
-         ('hwprobe', 'rom', t_hwprobe)]
+         ('hwprobe', 'rom', t_hwprobe), ('cpu', 'bench', t_cpu)]
 
 
 def main():
@@ -399,8 +412,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe cputest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'cputest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
