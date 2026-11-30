@@ -60,8 +60,8 @@ extern u8 vbr_stubs[];                  /* cart.S: 10 bytes per slot */
 static u32 stub(int n) { return (u32)vbr_stubs + 10 * (u32)n; }
 int vbr_ours(int n, u32 v) { return v == stub(n) || v == vbr_w[n]; }
 
-u8 vbr_guard[256];                      /* guarded slots of page 0 (cart.S vbr_common reads it) */
-u32 vbr_low[2][256];                    /* Amiga view of the guarded slots: [0] VBR on vbr_tab, [1] VBR 0 */
+u8 vbr_guard[256];                      /* guarded slot of page 0: its index in vbr_low + 1 (cart.S vbr_common) */
+u32 vbr_low[2][16];                     /* Amiga view of the guarded slots: [0] VBR on vbr_tab, [1] VBR 0 */
 volatile u32 *vbr_low_w;                /* writable alias of page 0 once it is guarded (chip.c) */
 static u8 low_slot[16], low_n;
 static int vbr_at0(void) { u32 v; __asm__ volatile("movec %%vbr, %0" : "=d"(v)); return v == 0; }
@@ -69,12 +69,12 @@ static int vbr_at0(void) { u32 v; __asm__ volatile("movec %%vbr, %0" : "=d"(v));
 /* slot n of the Amiga table */
 u32 vbr_get(int n)
 {
-	if (!vbr_amiga && vbr_guard[n]) return vbr_low[vbr_at0()][n];
+	if (!vbr_amiga && vbr_guard[n]) return vbr_low[vbr_at0()][vbr_guard[n] - 1];
 	return vbr_amiga[n];
 }
 void vbr_put(int n, u32 v)
 {
-	if (!vbr_amiga && vbr_guard[n]) vbr_low[vbr_at0()][n] = v;
+	if (!vbr_amiga && vbr_guard[n]) vbr_low[vbr_at0()][vbr_guard[n] - 1] = v;
 	else if (!vbr_amiga && vbr_low_w) vbr_low_w[n] = v;
 	else vbr_amiga[n] = v;
 }
@@ -89,9 +89,9 @@ void vbr_guard_low(volatile u32 *alias)
 	for (i = 0; i < sizeof own; i++) {
 		int n = own[i];
 		if (vbr_w[n] == stub(n)) continue;
-		vbr_low[0][n] = vbr_low[1][n] = alias[n];
-		vbr_guard[n] = 1;
+		vbr_low[0][low_n] = vbr_low[1][low_n] = alias[n];
 		low_slot[low_n++] = (u8)n;
+		vbr_guard[n] = (u8)low_n;
 		alias[n] = vbr_w[n];
 	}
 	vbr_low_w = alias;
@@ -107,7 +107,7 @@ int vbr_low_fix(void)
 		u32 v = vbr_low_w[n];
 		if (v == vbr_w[n]) continue;
 		vbr_low_w[n] = vbr_w[n];
-		if (!vbr_ours(n, v)) vbr_low[s][n] = v;
+		if (!vbr_ours(n, v)) vbr_low[s][i] = v;
 	}
 	return s;
 }

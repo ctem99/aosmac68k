@@ -158,7 +158,8 @@ u32 spr_sig(int m)
 }
 
 /* The sprite pixels of one line. L: the line's playfield pixels as fetched (plane n = bit n - 1),
- * XORed with bplam (AGA BPLCON4 BPLAM; 0 for dual playfield); w pixels from L[0]; x0 = sprite
+ * XORed with bplam (AGA BPLCON4 BPLAM; 0 for dual playfield), or 0: no plane enabled for
+ * collisions and not drawn (every playfield pixel counts as 0); w pixels from L[0]; x0 = sprite
  * horizontal coordinate of L[0] in 35 ns units (DIW start x 4 + pixels cut at the left); res =
  * playfield resolution (0 lores, 1 hires, 2 super-hires); pw = sprite pixel width in 35 ns units
  * (BPLCON3 SPRES); con2..clx2 = BPLCON2, BPLCON3, BPLCON4, CLXCON, CLXCON2 of the line; dpf = dual
@@ -203,7 +204,7 @@ int spr_pixels(int m, const u8 *L, int w, int x0, int res, int pw, u16 con2, u16
 		int pr, pv, cl;
 		if (!v) continue;
 		sv[k] = 0;
-		ap = (u8)(L[k] ^ bplam);
+		ap = L ? (u8)(L[k] ^ bplam) : 0;
 		if (col) {
 			c = 0;
 			for (n = 0; n < 8; n++) if ((v >> (2 * n)) & 3) c |= (u8)(1 << n);

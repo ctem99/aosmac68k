@@ -1422,7 +1422,7 @@ static void ham_line(const u8 *idx, int n, int ham8, const u32 *p24, u32 *out)
 	}
 }
 
-#define MAXSP 2048                              /* visible sprite pixels in one line (at most one per pixel) */
+#define MAXSP 1024                              /* visible sprite pixels in one line (8 sprites x 64 x 2 hires pixels) */
 #define MAXW 2048                                /* pixels in one fetched line (super-hires overscan is < 1500) */
 
 /* plane byte -> 8 pixels with bit 0 set where the bit is set (vecs_render fills it) */
@@ -1437,7 +1437,6 @@ static void c2p_line(u32 *out, const u32 *base, int p0, int step, int planes, in
 		out[2 * i] = a ^ x32; out[2 * i + 1] = b ^ x32;
 	}
 }
-static u8 zline[MAXW];                          /* playfield pixels for collisions when no plane is enabled */
 
 /* Dual playfield (HRM "Dual-Playfield Mode"; AGA: BPLCON3 PF2OF; WinUAE drawing.cpp gen_pfield_tables,
  * decode_denise_specials): playfield 1 = planes 1, 3, 5, 7 (colours 0-7, AGA 0-15), playfield 2 =
@@ -1615,7 +1614,6 @@ void vecs_render(void)
 	static u32 fpal[256], pal0[256], refpal[256], pal[256];
 	static u16 spx[MAXSP];
 	static u8 spc[MAXSP];
-	static u32 raw2[MAXW / 4 + 8];          /* even planes of a line whose playfields scroll apart */
 	static int c2p_ok;
 	static const u8 bwsh[4] = { 0, 1, 1, 2 };
 	u8 *raw = (u8 *)raw32;
@@ -1914,10 +1912,10 @@ void vecs_render(void)
 					if (skip2 == skip || planes < 2) c2p_line(raw32, base, 0, 1, planes, n8, x32);
 					else {
 						/* PF1H != PF2H: odd and even planes fetched apart, the even ones shifted */
-						const u8 *e2 = (const u8 *)raw2;
+						const u8 *e2 = (const u8 *)rgbl;    /* free until ham_line, after the merge */
 						int lim = words * 16, j;
 						c2p_line(raw32, base, 0, 2, planes, n8, 0);
-						c2p_line(raw2, base, 1, 2, planes, lim >> 3, 0);
+						c2p_line(rgbl, base, 1, 2, planes, lim >> 3, 0);
 						for (k = 0; k < w; k++) {
 							j = skip2 + k;
 							if (j >= 0 && j < lim) raw[skip + k] |= e2[j];
@@ -1926,7 +1924,7 @@ void vecs_render(void)
 					}
 				}
 				if (half == 0) { if (need) spr_bplcol(raw + skip, w, am, clx, clx2); else spr_clx |= 1; }
-				if (sm) nsp = spr_pixels(sm, need ? raw + skip : zline, w, x0, res, pw, c2, c4, clx, clx2, dpf, need ? am : 0, half == 0, spx, spc, MAXSP);
+				if (sm) nsp = spr_pixels(sm, need ? raw + skip : 0, w, x0, res, pw, c2, c4, clx, clx2, dpf, need ? am : 0, half == 0, spx, spc, MAXSP);
 				if (!out) break;
 				if (nh == 2) {
 					if (oy >= 0) { r0 = row + half; r1 = r0 + 1; }
