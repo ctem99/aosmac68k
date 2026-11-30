@@ -8,6 +8,9 @@
  * CIA: CIA-A reg n at $BFE001 + n*$100, CIA-B reg n at $BFD000 + n*$100 (hardware/cia.i naming);
  * regs 4 TALO 5 TAHI 6 TBLO 7 TBHI 8 TODLO 9 TODMID A TODHI D ICR E CRA F CRB. */
 #include "vecs.h"
+#include "diag.h"
+extern struct dx_tab dx_tab;
+static void dx_fill(void);
 #define VIA1 ((volatile u8 *)0x50F00000)
 #define vT1CL 0x0800
 #define vT1CH 0x0A00
@@ -409,6 +412,14 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 {
 	const u16 ir_in = intreq;            /* INTREQ as this tick found it (for the never-cleared check) */
 	ticks_c++;
+	{
+		u32 vbr;                         /* a program moved VBR: its table becomes the Amiga table (vbr.c) */
+		__asm__ volatile("movec %%vbr, %0" : "=d"(vbr));
+		if (vbr != (u32)vbr_tab) {
+			vbr_adopt(vbr);
+			__asm__ volatile("movec %0, %%vbr" :: "d"((u32)vbr_tab));
+		}
+	}
 	l5_tick = 0;
 	if (asc_dead && !l5_said) { l5_said = 1; puts_("[vecs] sound chip interrupt storm (level 5): FIFO mode off, audio.device silent\n"); }
 	if (!fv_seen) {
@@ -565,6 +576,22 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 				if (b == 13 && pend_b && deliv_b < 255) deliv_b++;
 				if (b == 5) vbl_pend = 0;
 				disp_sr = (u16)(0x2000 | (lev[b] << 8));
+				{
+					/* the handler of the Amiga level in the Amiga vector table (vbr.c): exec's
+					 * (IntVects, cart.S), or a program's own (entered as an autovector) */
+					static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
+					u32 slot = 24u + alev[b], h = vbr_amiga[slot];
+					disp_vec = (u16)(slot * 4);
+					disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
+					if (h & 1) return -1;              /* no handler a CPU could enter */
+					{
+						static u32 said[8];
+						if (disp_prog && said[alev[b]] != h) {
+							said[alev[b]] = h;
+							puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
+						}
+					}
+				}
 				return b;
 			}
 		}
@@ -689,6 +716,10 @@ static void cart_state(void)
 
 void vecs_early(void)
 {
+	/* MMU off and VBR 0 before anything else: cart_state rewrites the cartridge's data, whose
+	 * private vector table page (vbr.c) is write protected while the MMU is on */
+	__asm__ volatile("cpusha %%bc\n\tmoveq #0, %%d0\n\tmovec %%d0, %%tc\n\tpflusha\n\tmovec %%d0, %%vbr"
+	                 ::: "d0", "memory");
 	cart_state();
 	if (HWINFO[0] == HW_MAGIC) {     /* real Mac: the loader set up the SCC (9600 8N1, both ports) */
 		have_hw = 1;
@@ -741,10 +772,9 @@ void vecs_early(void)
 }
 
 /* ---- diagnostics: exceptions, Alert(), Mac interrupts, heartbeat ---- */
-extern void exc_hook(void), alert_hook(void), macirq_hook(void), l5_handler(void), super_flush(void), super_dtt1(u32 v);
+extern void exc_hook(void), alert_hook(void), macirq_hook(void), l5_handler(void), super_flush(void), super_dtt1(u32 v), super_vbr(u32 v);
 extern u32 alert_orig, super_orig, super_probe_c;
 extern void super_hook(void);
-static u32 exc_orig[64];
 static u32 exc_count, macirq_count[8];
 
 static void put_name(u32 task)
@@ -763,8 +793,9 @@ u32 exc_report(u32 frame)
 	u16 sr = *(volatile u16 *)frame, fv = *(volatile u16 *)(frame + 6);
 	u32 pc = *(volatile u32 *)(frame + 2), v = (fv & 0xfff) >> 2;
 	/* exec Supervisor() raises a privilege violation on purpose at "ori.w #$2000,sr" (007C 2000) */
-	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return exc_orig[8];
-	if (exc_count++ < 32) {
+	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return vbr_amiga[8];
+	/* reported while the Amiga table holds exec's handler: a program's own handler expects it */
+	if (vbr_amiga[v & 255] == vbr_exec_tab[v & 255] && exc_count++ < 32) {
 		u32 eb = *(volatile u32 *)4;
 		puts_("[exc] vector "); hex(v, 2); puts_(" sr "); hex(sr, 4); puts_(" pc "); hex(pc, 8);
 		puts_(" fmt "); hex(fv >> 12, 1);
@@ -772,7 +803,7 @@ u32 exc_report(u32 frame)
 		if (eb && ram_addr(eb)) { puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114)); }
 		puts_("\n");
 	}
-	return exc_orig[v & 63];
+	return vbr_amiga[v & 255];
 }
 
 void alert_report(u32 num, u32 caller)
@@ -832,18 +863,17 @@ static void heartbeat(u32 pc, u32 ipl)
 	puts_("\n");
 }
 
+/* The CPU's vector table becomes vbr_tab (vbr.c) with the cartridge's slots; the Amiga table at 0
+ * keeps exec's handlers. */
 static void install_diag(void)
 {
 	static const u8 vecs[] = { 2, 3, 4, 5, 6, 7, 8, 10, 11, 14, 24 };
 	u32 i, eb = *(volatile u32 *)4;
-	for (i = 0; i < sizeof vecs; i++) {
-		volatile u32 *slot = (volatile u32 *)(vecs[i] * 4);
-		exc_orig[vecs[i]] = *slot;
-		*slot = (u32)exc_hook;
-	}
+	vbr_init();
+	for (i = 0; i < sizeof vecs; i++) vbr_set(vecs[i], (u32)exc_hook);
 	if (have_hw)                     /* levels 2-4 are Mac devices here; Amiga levels come from l6_handler */
-		for (i = 0x68; i <= 0x70; i += 4) *(volatile u32 *)i = (u32)macirq_hook;
-	*(volatile u32 *)0x74 = (u32)l5_handler;     /* level 5: the sound chip (both boot paths) */
+		for (i = 26; i <= 28; i++) vbr_set((int)i, (u32)macirq_hook);
+	vbr_set(29, (u32)l5_handler);    /* level 5: the sound chip (both boot paths) */
 	if (eb && ram_addr(eb) && *(volatile u16 *)(eb - 108) == 0x4EF9) {   /* Alert LVO -108: JMP abs.l */
 		alert_orig = *(volatile u32 *)(eb - 106);
 		*(volatile u32 *)(eb - 106) = (u32)alert_hook;
@@ -853,6 +883,7 @@ static void install_diag(void)
 		*(volatile u32 *)(eb - 28) = (u32)super_hook;
 	}
 	super_flush();
+	super_vbr((u32)vbr_tab);
 }
 
 
@@ -998,6 +1029,8 @@ void vecs_init(void)
 	RTGINFO[8] = (u32)puts_; RTGINFO[9] = (u32)hex;
 #endif
 	RTGINFO[10] = have_hw && HWINFO[1] >= 4 ? HWINFO[43] : 0;
+	dx_fill();
+	RTGINFO[DX_SLOT] = (u32)&dx_tab;      /* diagnostic table (diag.h) */
 	RTGINFO[0] = rtg_off ? 0 : RTG_MAGIC;   /* boot settings "P96 off": Mac.card's FindCard finds no card */
 	if (rtg_off) puts_("[vecs] P96 Mac.card disabled by the boot settings: Workbench uses the chip set display\n");
 	fill_screen(0x024);
@@ -1017,8 +1050,8 @@ void vecs_init(void)
 	puts_("[vecs] MMU on: custom-chip writes trapped (D2), blitter emulated\n");
 	add_fast_ram();                /* RAM chunks are mapped now */
 	joy_hook();                    /* joystick layer: lowlevel.library ReadJoyPort (adb.c) */
-	*(void (**)(void))0x78 = l6_handler;     /* level-6 autovector (VIA1 in GLUE A/UX mode) */
-	if (have_hw) *(void (**)(void))0x64 = l6_handler;   /* level 1: VIA1 if GLUE stayed in classic mode */
+	vbr_set(30, (u32)l6_handler);            /* level-6 autovector (VIA1 in GLUE A/UX mode) */
+	if (have_hw) vbr_set(25, (u32)l6_handler);   /* level 1: VIA1 if GLUE stayed in classic mode */
 	VIA1[vIER] = 0x7f;
 	VIA1[vIFR] = 0x7f;
 	VIA1[vACR] = (u8)((VIA1[vACR] & 0x1f) | 0x40);   /* T1 free-running; T2 one-shot (keeps counting) */
@@ -1419,13 +1452,17 @@ static void ecs_shres_line(u8 *L, int w)        /* L: playfield 0-3, sprite pixe
  *              ESPRM/OSPRM colour banks.
  *   PF2OF      dual playfield colour offset (dpf_map).
  * Not done: BSCAN2/SSCAN2, border blank, programmable beam. */
+/* renderer decisions of the last frame (file scope for the diagnostic table, diag.h) */
+static u32 lastcop, lastc2, lastcon, lastn;
+static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_ehb;
+static u16 s_sfm;
+
 void vecs_render(void)
 {
 	static u16 r[256];
-	static u32 lastcop, lastc2, lastcon, lastn, lastbg = 0xffffffff;
+	static u32 lastbg = 0xffffffff;
 	static u32 last_esig, last_gen, last_dsig, dsig, s_bg24, pal_key;
-	static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_valid, pal_ehb, clut_chk;
-	static u16 s_sfm;
+	static int pal_valid, clut_chk;
 	static u32 raw32[MAXW / 4 + 8];         /* one line of chunky pixels (colour indexes), 32-bit aligned */
 	static u32 rgbl[MAXW + 16];             /* one line of 24-bit pixels (HAM) */
 	static u32 fpal[256], pal0[256], refpal[256], pal[256];
@@ -1771,4 +1808,46 @@ void vecs_render(void)
 	for (i = 0; i < 320; i++) dline[i] = 0;
 	CW(0x00E) = (u16)(spr_clx | 0x8000);             /* CLXDAT: this frame's collisions (sprite.c) */
 	(void)ys; (void)oy;
+}
+
+/* ---- diagnostic table (diag.h): cells of this file and the parts the other files export ---- */
+_Static_assert(sizeof(struct ciat) == sizeof(struct dx_ciat) && __builtin_offsetof(struct ciat, last) == __builtin_offsetof(struct dx_ciat, last)
+               && __builtin_offsetof(struct ciat, lat) == __builtin_offsetof(struct dx_ciat, lat), "struct ciat layout (diag.h)");
+#ifndef RELEASE
+static const u32 blog_size = BLOG_SIZE;          /* the RAM log exists in development builds only */
+#endif
+extern volatile u8 dev_lock;
+static const struct dx_ent dx_vecs[] = {
+	DX_V(D_FRAMES, frames_c, DG_RENDER), DX_V(D_TICKS, ticks_c, DG_RENDER), DX_V(D_RENDERS, renders, DG_RENDER),
+	DX_V(D_RND_CLK, rnd_clk, DG_RENDER), DX_V(D_RND_ROWS, rnd_rows, DG_RENDER), DX_V(D_RND_FULL, rnd_full, DG_RENDER),
+	DX_V(D_RND_MAX, rnd_max, DG_RENDER), DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
+	DX_V(D_CLUT_OWN, clut_own, DG_RENDER), DX_V(D_CLUT_DIRECT, clut_direct, DG_RENDER), DX_V(D_FB, fb, DG_RENDER),
+	DX_V(D_FBROW, fbrow, DG_RENDER), DX_V(D_FBW, fbw, DG_RENDER), DX_V(D_FBH, fbh, DG_RENDER), DX_V(D_FBDEPTH, fbdepth, DG_RENDER),
+	DX_V(D_COP_C2, cop_c2, DG_RENDER), DX_V(D_LASTCOP, lastcop, DG_RENDER), DX_V(D_LASTC2, lastc2, DG_RENDER),
+	DX_V(D_LASTCON, lastcon, DG_RENDER), DX_V(D_LASTN, lastn, DG_RENDER), DX_V(D_FIRSTP, s_firstp, DG_RENDER),
+	DX_V(D_LASTP, s_lastp, DG_RENDER), DX_V(D_HAM, s_ham, DG_RENDER), DX_V(D_MULTI, s_multi, DG_RENDER), DX_V(D_SFM, s_sfm, DG_RENDER),
+	DX_V(D_DIRECT, last_direct, DG_RENDER), DX_V(D_EHB, pal_ehb, DG_RENDER), DX_V(D_GFXBASE, gfx_base, DG_RENDER),
+	DX_V(D_VPOS, vpos_c, DG_RENDER), DX_V(D_DISP_SR, disp_sr, DG_RENDER), DX_V(D_RTG_OFF, rtg_off, DG_RENDER),
+	DX_V(D_HAVE_HW, have_hw, DG_SYS), DX_V(D_DUAL_SCC, dual_scc, DG_SYS), DX_V(D_CONS_OFF, cons_off, DG_SYS),
+	DX_V(D_SCC_BASE, scc, DG_SYS), DX_V(D_RAM_SIZE, ram_size, DG_SYS), DX_V(D_FAST_LIMIT, fast_limit, DG_SYS),
+	DX_V(D_EXC_COUNT, exc_count, DG_SYS), DX_A(D_MACIRQ, macirq_count, DG_SYS), DX_V(D_L5, l5_c, DG_SYS),
+	DX_V(D_ASC_IRQ_ST, asc_irq_st, DG_SYS), DX_V(D_ASC_DEAD, asc_dead, DG_SYS), DX_V(D_DEV_LOCK, dev_lock, DG_SYS),
+	DX_A(D_CK, ck, DG_MEM), DX_V(D_CK_N, ck_n, DG_MEM), DX_A(D_RES_LO, res_lo, DG_MEM), DX_A(D_RES_HI, res_hi, DG_MEM),
+	DX_V(D_RES_N, res_n, DG_MEM),
+	DX_S(D_CIA_TA_A, ta_a, DG_CIA), DX_S(D_CIA_TB_A, tb_a, DG_CIA), DX_S(D_CIA_TA_B, ta_b, DG_CIA), DX_S(D_CIA_TB_B, tb_b, DG_CIA),
+	DX_V(D_CIA_MASK_A, mask_a, DG_CIA), DX_V(D_CIA_MASK_B, mask_b, DG_CIA), DX_V(D_CIA_PEND_A, pend_a, DG_CIA),
+	DX_V(D_CIA_PEND_B, pend_b, DG_CIA), DX_V(D_CIA_DELIV_A, deliv_a, DG_CIA), DX_V(D_CIA_DELIV_B, deliv_b, DG_CIA),
+	DX_V(D_KEYS_DELIVERED, keys_delivered, DG_CIA), DX_V(D_T2_ACC, t2_acc, DG_CIA), DX_V(D_CIA_ACC, cia_acc, DG_CIA),
+#ifndef RELEASE
+	DX_P(D_BLOG_BUF, blog_buf, DG_LOG), DX_V(D_BLOG_POS, blog_pos, DG_LOG), DX_V(D_BLOG_SIZE, blog_size, DG_LOG),
+#endif
+};
+extern const struct dx_part dx_part_chip, dx_part_paula, dx_part_audio, dx_part_serial, dx_part_adb, dx_part_scsi;
+struct dx_tab dx_tab;
+static void dx_fill(void)
+{
+	dx_tab.part[0].ent = dx_vecs; dx_tab.part[0].n = DX_N(dx_vecs);
+	dx_tab.part[1] = dx_part_chip; dx_tab.part[2] = dx_part_paula; dx_tab.part[3] = dx_part_audio;
+	dx_tab.part[4] = dx_part_serial; dx_tab.part[5] = dx_part_adb; dx_tab.part[6] = dx_part_scsi;
+	dx_tab.nparts = 7; dx_tab.version = DX_VERSION; dx_tab.magic = DX_MAGIC;
 }

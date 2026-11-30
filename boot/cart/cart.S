@@ -51,7 +51,7 @@ scsitag:
 	.long	scsi_rtinit
 scsitag_end:
 scsi_name: .asciz "macscsi.device"
-scsi_id:   .asciz "macscsi.device 40.1 (30.11.2026)\r\n"
+scsi_id:   .asciz "macscsi.device 40.2 (30.11.2026)\r\n"
 	.even
 scsi_rtinit:
 	movem.l	%d2-%d7/%a2-%a6, -(%sp)
@@ -85,9 +85,28 @@ rt_init:
 	moveq	#0, %d0
 	rts
 
+/* Own interrupt stack: the handlers below run their C code on istack (vbr.c), not on the stack of
+ * the interrupted code. A program that took the machine over keeps its supervisor stack where it
+ * wants (Laser Squad: at $690, below its own code at $400); the C code of a VIA1 tick (renderer,
+ * floppy DMA, diagnostics) needs hundreds of bytes and wrote over that program. Only the exception
+ * frame and the 16 bytes of saved registers stay on the interrupted stack. ISTACK reg: reg = the
+ * stack pointer before; sp moves to istack unless it is there already (nested), the old sp is
+ * pushed there; "move.l (%sp), %sp" goes back. */
+.macro ISTACK reg
+	cmp.l	#istack, %sp
+	blo.s	8f
+	cmp.l	#istack + ISTACK_SIZE, %sp
+	bls.s	9f
+8:	lea	istack + ISTACK_SIZE, %sp
+9:	move.l	\reg, -(%sp)
+.endm
+	.equ	ISTACK_SIZE, 16384
+
 	.globl	l6_handler
 l6_handler:
-	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)		/* interrupted stack: 16 | SR 16, PC 18, format/vector 22 */
+	move.l	%sp, %a1
+	ISTACK	%a1
 	lea	VIA1, %a0
 	move.b	vIFR(%a0), %d0
 	btst	#2, %d0			/* VIA1 shift register: ADB byte done */
@@ -99,17 +118,19 @@ l6_handler:
 	move.b	vIFR(%a0), %d0
 	btst	#6, %d0
 	bne.s	1f
+	move.l	(%sp), %sp
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	rte
 1:	btst	#6, %d0
 	beq.w	.Lother
 	move.b	vT1CL(%a0), %d1		/* reading T1C-L clears the T1 flag */
-	movem.l	%d2-%d7/%a2-%a6, -(%sp)	/* sp: 44 | 16 | SR 60, PC 62, format/vector 66 */
+	move.l	(%sp), %a1
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)
 	moveq	#0, %d2
-	move.w	66(%sp), %d2
-	move.l	62(%sp), %d3
+	move.w	22(%a1), %d2
+	move.l	18(%a1), %d3
 	moveq	#0, %d4
-	move.w	60(%sp), %d4
+	move.w	16(%a1), %d4
 	lsr.w	#8, %d4
 	and.l	#7, %d4				/* IPL of the interrupted code */
 	move.l	%d2, -(%sp)
@@ -118,10 +139,13 @@ l6_handler:
 	jsr	vecs_service		/* (ipl, pc, fv): d0 = INTREQ bit to dispatch, or -1 */
 	lea	12(%sp), %sp
 	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	move.l	(%sp), %sp
 	tst.l	%d0
 	bmi.w	.Ldone
 	move.w	%d0, disp_bit
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	tst.l	disp_prog
+	bne.w	.Lprog
 	/* enter exec's dispatch for that bit exactly as exec's DOINT/IFINT would */
 	movem.l	%d0/%d1/%a0/%a1/%a5/%a6, -(%sp)	/* REGSAVE */
 	move.l	4.w, %a6
@@ -144,9 +168,18 @@ l6_handler:
 .Lnoserver:
 	movem.l	(%sp)+, %d0/%d1/%a0/%a1/%a5/%a6
 	rte
+/* a program's own handler in the Amiga vector table for this level (vbr.c): entered as the CPU
+ * enters an autovector, on the VIA1 frame with its vector offset rewritten ($60 + 4n, format 0),
+ * at the level's IPL */
+.Lprog:
+	move.w	disp_vec, 6(%sp)
+	move.l	disp_prog, -(%sp)
+	move.w	disp_sr, %sr
+	rts
 .Lother:
 	and.b	#0x7f, %d0
 	move.b	%d0, vIFR(%a0)		/* clear any other VIA1 flag (1 bits clear) */
+	move.l	(%sp), %sp
 .Ldone:
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	rte
@@ -178,6 +211,26 @@ icr_rd_\cia\()_d\n:
 icr_stubs_a:	.long icr_rd_a_d0, icr_rd_a_d1, icr_rd_a_d2, icr_rd_a_d3, icr_rd_a_d4, icr_rd_a_d5, icr_rd_a_d6, icr_rd_a_d7
 icr_stubs_b:	.long icr_rd_b_d0, icr_rd_b_d1, icr_rd_b_d2, icr_rd_b_d3, icr_rd_b_d4, icr_rd_b_d5, icr_rd_b_d6, icr_rd_b_d7
 
+/* Private vector table (vbr.c): slot n of vbr_tab holds vbr_stubs + 10n until the cartridge puts a
+ * handler of its own there. A stub jumps to slot n of the Amiga table (vbr_amiga) with the
+ * exception frame untouched: a0 is kept, the slot offset is replaced by the handler on the stack. */
+	.globl	vbr_stubs
+	.even
+vbr_stubs:
+	.set	vn, 0
+	.rept	256
+	move.l	#(vn * 4), -(%sp)
+	bra.w	vbr_common
+	.set	vn, vn + 1
+	.endr
+vbr_common:
+	move.l	%a0, -(%sp)
+	move.l	4(%sp), %a0
+	add.l	vbr_amiga, %a0
+	move.l	(%a0), 4(%sp)
+	move.l	(%sp)+, %a0
+	rts
+
 /* Privileged helpers for code exec runs in user mode (resident init runs in the exec task, user mode):
  * exec Supervisor() (LVO -30) runs a5 in supervisor mode, d0-d7/a0-a4 pass through, ends with RTE. */
 	.globl	super_dtt1
@@ -191,6 +244,17 @@ super_dtt1:			/* void super_dtt1(u32 value) */
 	rts
 1:	movec	%d0, %dtt1
 	cpusha	%bc
+	rte
+	.globl	super_vbr
+super_vbr:			/* void super_vbr(u32 table) */
+	move.l	4(%sp), %d0
+	movem.l	%a5-%a6, -(%sp)
+	move.l	4.w, %a6
+	lea	1f(%pc), %a5
+	jsr	-30(%a6)
+	movem.l	(%sp)+, %a5-%a6
+	rts
+1:	movec	%d0, %vbr
 	rte
 	.globl	super_flush
 super_flush:			/* void super_flush(void): push and invalidate both caches */
@@ -268,9 +332,12 @@ goaway:
 acc_fault:
 	ori.w	#0x0700, %sr
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
-	pea	16(%sp)
+	move.l	%sp, %a1
+	ISTACK	%a1
+	pea	16(%a1)
 	jsr	acc_fault_c
 	addq.l	#4, %sp
+	move.l	(%sp), %sp
 	tst.l	%d0
 	beq.s	1f
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
@@ -284,9 +351,12 @@ acc_fault:
 trace_hook:
 	ori.w	#0x0700, %sr
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
-	pea	16(%sp)
+	move.l	%sp, %a1
+	ISTACK	%a1
+	pea	16(%a1)
 	jsr	trace_c
 	addq.l	#4, %sp
+	move.l	(%sp), %sp
 	tst.l	%d0
 	beq.s	1f
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
@@ -342,9 +412,16 @@ dev_beginio:			/* a6 device, a1 ioreq */
 scsi_task_entry:		/* AddTask initial PC: a C loop that never returns */
 	jsr	scsi_task
 	bra.s	scsi_task_entry
+dev_abortio:			/* a6 device, a1 ioreq: pending TD_ADDCHANGEINT requests (scsi.c) */
+	movem.l	%d1-%d7/%a0-%a6, -(%sp)
+	move.l	%a1, -(%sp)
+	move.l	%a6, -(%sp)
+	jsr	dev_abortio_c
+	addq.l	#8, %sp
+	movem.l	(%sp)+, %d1-%d7/%a0-%a6
+	rts
 dev_expunge:
 dev_null:
-dev_abortio:			/* commands complete synchronously: nothing to abort */
 	moveq	#0, %d0
 	rts
 
@@ -379,9 +456,12 @@ dos_name:  .asciz "dos.library"
 exc_hook:
 	subq.l	#4, %sp
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
-	pea	20(%sp)
+	move.l	%sp, %a1
+	ISTACK	%a1
+	pea	20(%a1)
 	jsr	exc_report
 	addq.l	#4, %sp
+	move.l	(%sp), %sp
 	move.l	%d0, 16(%sp)
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	rts
@@ -420,7 +500,10 @@ super_hook:
 l5_handler:
 	move.w	#0x2700, %sr
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	move.l	%sp, %a1
+	ISTACK	%a1
 	jsr	l5_service
+	move.l	(%sp), %sp
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	rte
 
@@ -428,11 +511,14 @@ l5_handler:
 	.globl	macirq_hook
 macirq_hook:
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	move.l	%sp, %a1
+	ISTACK	%a1
 	moveq	#0, %d0
-	move.w	22(%sp), %d0
+	move.w	22(%a1), %d0
 	move.l	%d0, -(%sp)
 	jsr	macirq_report
 	addq.l	#4, %sp
+	move.l	(%sp), %sp
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	rte
 
@@ -481,7 +567,9 @@ super_orig:	.long	0
 	.globl	super_probe_c
 super_probe_c:	.long	0
 trace_orig:	.long	0
-	.globl	disp_bit
+	.globl	disp_bit, disp_vec, disp_prog
 disp_bit:	.word	0
+disp_vec:	.word	0
+disp_prog:	.long	0
 	.even
 

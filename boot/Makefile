@@ -77,7 +77,7 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vecs.h cart/link.ld $(DEVSRC) | $(O)
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/vecs.h cart/diag.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
@@ -85,6 +85,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) -c cart/sprite.c -o $(O)/sprite.o
 	$(CC) $(CFLAGS) -c cart/scsi.c -o $(O)/scsi.o
 	$(CC) $(CFLAGS) -c cart/adb.c -o $(O)/adb.o
+	$(CC) $(CFLAGS) -c cart/vbr.c -o $(O)/vbr.o
 	$(CC) $(CFLAGS) -c cart/devices/romdev.c -o $(O)/romdev.o
 	$(CC) $(CFLAGS) -c cart/devices/battclock.c -o $(O)/battclock.o
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/devices/romtags.S -o $(O)/romtags.o
@@ -95,14 +96,14 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
 	$(CC) $(CFLAGS) -c cart/bootmenu/bm_tag.S -o $(O)/bm_tag.o
 	$(CC) $(CFLAGS) -fomit-frame-pointer -c cart/bootlog.c -o $(O)/bootlog.o
-	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 
 # qemu -kernel bench ELF of the same cartridge (no Mac ROM boot; bootinfo path)
 $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cp cart/ks.rom $(O)/ks.rom
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
-	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
 $(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py
 	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL)
@@ -161,6 +162,24 @@ out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/sprtest.elf out/sprtest.bin
 	$(PY) bench/mkhunk.py out/sprtest.bin $@
 .PHONY: sprtest
+
+# bench/hwprobe: hardware probe and monitor (README.md "Hardware probe"); several C files linked at 0,
+# one HUNK_CODE with RELOC32 (p96/elf2hunk.py). -fno-auto-inc-dec: m68k-elf-gcc 16.2 -O2 miscompiles
+# "move.b (a0)+,0(a0,a5.l)" byte copies (net/chkautoinc.py checks the output where present).
+HWP_SRC = $(wildcard bench/hwprobe/*.c) bench/hwprobe/rt.S
+HWP_OBJ = $(patsubst bench/hwprobe/%,out/hwp/%.o,$(HWP_SRC))
+hwprobe: out/hwp/HWProbe
+out/hwp/%.c.o: bench/hwprobe/%.c bench/hwprobe/hwp.h bench/hwprobe/hwp_str.h cart/diag.h
+	@mkdir -p out/hwp
+	$(CC) $(CFLAGS) -fno-auto-inc-dec -fomit-frame-pointer -c $< -o $@
+out/hwp/%.S.o: bench/hwprobe/%.S
+	@mkdir -p out/hwp
+	$(CC) $(CFLAGS) -c $< -o $@
+out/hwp/HWProbe: $(HWP_OBJ) bench/hwprobe/hwprobe.ld p96/elf2hunk.py
+	$(LD) -q -T bench/hwprobe/hwprobe.ld -o out/hwp/hwprobe.elf $(HWP_OBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(if $(wildcard net/chkautoinc.py),$(PY) net/chkautoinc.py out/hwp/hwprobe.elf)
+	$(PY) p96/elf2hunk.py out/hwp/hwprobe.elf $@
+.PHONY: hwprobe
 
 # bench/sertest: serial.device test program, remote-controlled by bench/sertest_host.py over unit 0
 # (same one-hunk build as agatest)

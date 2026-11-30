@@ -36,7 +36,7 @@ volatile u16 *cw = (volatile u16 *)0x00DFF000;
  * through writable aliases ($DFD000 = CIA-A page $BFE000, $DFC000 = CIA-B page $BFD000). In .data:
  * a ColdReboot (cart_state) starts again from the real addresses, with the MMU off. */
 volatile u8 *ciaa_p = (volatile u8 *)0x00BFE001, *ciab_p = (volatile u8 *)0x00BFD000;
-static volatile u32 *pte_ciaa, *pte_ciab;
+static volatile u32 *pte_ciaa, *pte_ciab, *pte_vbr;
 u32 ciafaults_c;
 u16 intena = 0x4004, intreq, adkcon;              /* INTEN + SOFTINT: what exec enabled before us */
 u16 dmacon = 0x0200;                              /* DMAEN: exec sets it before us (KS 40.063 $F80722 move.w #$8200,$96(a0)) */
@@ -323,12 +323,36 @@ static void cia_wrote(int b, u32 a, u32 n)
 		if ((x & 0xFF) == (b ? 0x00u : 0x01u)) cia_write(b, (x >> 8) & 15, (b ? ciab_p : ciaa_p)[x & 0xF00]);
 }
 static int cia_page(u32 a) { a &= 0xFFFFF000; return a == 0x00BFE000 ? 1 : a == 0x00BFD000 ? 2 : 0; }
+static int vbr_page(u32 a) { return pte_vbr && (a & 0xFFFFF000) == (u32)vbr_tab; }
+/* bytes [a, a + n) of vbr_tab written (in the cells now, through the alias): each long touched goes
+ * to the Amiga table, the slot gets its value from snap back (vbr.c vbr_wrote) */
+static u32 vbr_snap[256];
+static void vbr_took(u32 a, u32 n)
+{
+	u32 s = (a - (u32)vbr_tab) >> 2, e = (a + n - 1 - (u32)vbr_tab) >> 2;
+	for (; s <= e && s < 256; s++) {
+		u32 v = vbr_w[s];
+		if (v == vbr_snap[s]) continue;
+		vbr_w[s] = vbr_snap[s];
+		vbr_wrote((int)s, v);
+	}
+}
 
 static void do_wb(u32 a, u32 d, u32 size, int slot1, int custom_only, int skip_custom)
 {
 	int custom = (a & 0xFFFFF000) == 0x00DFF000, cia = cia_page(a);
 	if (size == 3) return;                       /* line (MOVE16): not expected here */
 	if (slot1) d = wb1_align(a, d, size);
+	if (vbr_page(a)) {
+		u32 al = 0x00DFB000 + (a & 0xFFF), n = size == 0 ? 4 : size == 1 ? 1 : 2, i;
+		if (skip_custom) return;
+		for (i = 0; i < 256; i++) vbr_snap[i] = vbr_w[i];
+		if (size == 0) *(volatile u32 *)al = d;
+		else if (size == 2) *(volatile u16 *)al = (u16)d;
+		else *(volatile u8 *)al = (u8)d;
+		vbr_took(a, n);
+		return;
+	}
 	if (cia) {
 		u32 al = (cia == 1 ? 0x00DFD000 : 0x00DFC000) + (a & 0xFFF), n = size == 0 ? 4 : size == 1 ? 1 : 2;
 		if (skip_custom) return;
@@ -392,6 +416,7 @@ static int strobe(u32 off, u16 *sent)
 }
 
 static int cia_tr;                  /* tracing a write to a CIA page: 1 CIA-A, 2 CIA-B */
+static int vbr_tr;                  /* tracing a write to the private vector table */
 static u32 cia_tr_a, cia_tr_n;
 int acc_fault_c(u32 frame)
 {
@@ -401,6 +426,22 @@ int acc_fault_c(u32 frame)
 	if ((fv >> 12) != 7) return 0;
 	if (!(ssw & 0x0400) || (ssw & 0x0100)) return 0;     /* only ATC faults on writes */
 	cia = cia_page(fa);
+	if (vbr_page(fa)) {
+		/* a write into the private vector table: as for a CIA page, completed write-backs (real
+		 * 68040) or the instruction let through once, traced (qemu, MOVEM); trace_c compares the
+		 * whole table, so a MOVEM is caught too */
+		vbr_fault_c++;
+		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
+		if (ssw & 0x1000) complete_wbs(frame, 1);
+		for (i = 0; i < 256; i++) vbr_snap[i] = vbr_w[i];
+		vbr_tr = 1;
+		*pte_vbr &= ~4u;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		trace_ipl = (u16)(F16(0) & 0x0700);
+		F16(0) |= 0x8700;
+		tracing = 1;
+		return 1;
+	}
 	if (cia && pte_ciaa) {
 		/* a CIA register write: complete the queued write-backs (real 68040), or let the restarted
 		 * instruction write the page once, traced at IPL 7 (qemu), and give the register its
@@ -446,6 +487,13 @@ int trace_c(u32 frame)
 	if (!tracing) return 0;
 	tracing = 0;
 	F16(0) = (u16)((F16(0) & 0x38ff) | trace_ipl);
+	if (vbr_tr) {
+		vbr_tr = 0;
+		*pte_vbr |= 4u;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		vbr_took((u32)vbr_tab, 1024);
+		return 1;
+	}
 	if (cia_tr) {
 		int b = cia_tr - 1;
 		cia_tr = 0;
@@ -598,14 +646,31 @@ int mmu_enable(u32 *ck, int n)
 	puts_("[mmu] tables for low 16 MB + "); dec_((u32)n); puts_(" RAM chunk(s): "); dec_(np); puts_(" pointer + ");
 	dec_(nt); puts_(" page tables, need "); dec_(np * 512 + nt * 256); puts_(" of "); dec_(room);
 	puts_(" bytes, used $"); hex(MMU_AREA, 8); puts_("-$"); hex(mmu_pt_next - 1, 8); puts_("\n");
-	acc_orig = *(volatile u32 *)0x08;
-	trace_orig = *(volatile u32 *)0x24;
-	*(volatile u32 *)0x08 = (u32)acc_fault;
-	*(volatile u32 *)0x24 = (u32)trace_hook;
+	acc_orig = vbr_w[2];                             /* the private vector table (vbr.c) */
+	trace_orig = vbr_w[9];
+	vbr_set(2, (u32)acc_fault);
+	vbr_set(9, (u32)trace_hook);
+	/* vbr_tab's page: write protected, so that a program writing vectors at the VBR it read goes
+	 * into the Amiga table (vbr_wrote); the cartridge writes through the alias at $DFB000 */
+	pte_vbr = mmu_pte((u32)vbr_tab);
+	*pte_vbr |= 4;
+	*mmu_pte(0x00DFB000) = (u32)vbr_tab | PG_CB;
 	/* DTT0/ITT0: $40000000-$7FFFFFFF (Mac I/O, ROM), DTT1/ITT1: $80000000-$FFFFFFFF (video):
 	 * enabled, both modes (S field 10), noncachable serialized (CM 10) */
 	mmu_on(MMU_ROOT, 0x403FC040, 0x807FC040);
 	cw = (volatile u16 *)0x00DFE000;
+	vbr_w = (volatile u32 *)0x00DFB000;
 	ciaa_p = (volatile u8 *)0x00DFD001; ciab_p = (volatile u8 *)0x00DFC000;
 	return m;
 }
+
+/* diagnostic table part (diag.h) */
+#include "diag.h"
+static const struct dx_ent dx_chip[] = {
+	DX_V(D_INTENA, intena, DG_CHIP), DX_V(D_INTREQ, intreq, DG_CHIP), DX_V(D_DMACON, dmacon, DG_CHIP), DX_V(D_ADKCON, adkcon, DG_CHIP),
+	DX_V(D_CHIPSET, chip_set, DG_CHIP), DX_V(D_BLITS, blits_c, DG_CHIP), DX_V(D_BIGBLITS, bigblits_c, DG_CHIP),
+	DX_V(D_WFAULTS, wfaults_c, DG_CHIP), DX_V(D_CMFAULTS, cmfaults_c, DG_CHIP), DX_V(D_TRFAULTS, trfaults_c, DG_CHIP),
+	DX_V(D_DIRTY_N, dr_n, DG_CHIP), DX_V(D_PAL_GEN, pal_gen, DG_CHIP), DX_V(D_PTE_CUSTOM, pte_custom, DG_CHIP),
+	DX_V(D_MMU_PTR_NEXT, mmu_ptr_next, DG_CHIP), DX_V(D_MMU_PT_NEXT, mmu_pt_next, DG_CHIP),
+};
+const struct dx_part dx_part_chip = { dx_chip, DX_N(dx_chip) };

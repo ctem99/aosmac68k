@@ -261,3 +261,13 @@ void audio_tick(u32 d)
 	else if (lag > 1113) paula_render(0, 0, lag - 445);
 	if (lag < -8192) lag = -8192;
 }
+
+/* diagnostic table part (diag.h) */
+#include "diag.h"
+static const struct dx_ent dx_paula[] = {
+	DX_F(D_P_POS, pc, pos, DG_PAULA), DX_F(D_P_END, pc, end, DG_PAULA), DX_F(D_P_PER, pc, per, DG_PAULA),
+	DX_F(D_P_VOL, pc, vol, DG_PAULA), DX_F(D_P_MODE, pc, mode, DG_PAULA), DX_F(D_P_STARVED, pc, starved, DG_PAULA),
+	DX_F(D_P_MQR, pc, mq_r, DG_PAULA), DX_F(D_P_MQW, pc, mq_w, DG_PAULA), DX_V(D_PAULA_MIXER, paula_mixer, DG_PAULA),
+	DX_V(D_PAULA_LAG, lag, DG_PAULA), DX_V(D_AUD_IRQS, aud_irqs_c, DG_PAULA), DX_V(D_PAULA_UNDER, paula_under_c, DG_PAULA),
+};
+const struct dx_part dx_part_paula = { dx_paula, DX_N(dx_paula) };
