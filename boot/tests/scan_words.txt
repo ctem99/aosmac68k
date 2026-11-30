@@ -15,6 +15,7 @@ aosq
 [reboot]
 [joy
 [ser
+[crash
 vecs.c
 vecs.h
 stage2

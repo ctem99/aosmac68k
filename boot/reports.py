@@ -91,7 +91,7 @@ def show_dump(tag, d):
         return 'registers: ' + ' '.join('%s=%08X' % (REG[i], r[i]) for i in range(16))
     if tag == 'HEAD' and len(d) >= 32:
         w = struct.unpack('>8I', d[:32])
-        return 'head: entry %d, event %d, vector/alert %08X, pc %08X, sr %04X, boot %d, ticks %d, task %08X' % w
+        return 'head: entry %d, event %d, vector/alert %08X, pc %08X, sr %04X, boot %d, frames %d, task %08X' % w
     return '%s: %d bytes' % (tag, len(d))
 
 

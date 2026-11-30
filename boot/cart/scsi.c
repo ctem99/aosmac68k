@@ -909,6 +909,33 @@ void scsi_init(void)
 		}
 	}
 }
+/* Block I/O for the machine reports (crash.c, diagrun.c): straight to the 53C96, not through the device
+ * task, so it works while DOS or the system is dead. The bus is free when no request holds the
+ * device's semaphore (exec/semaphores.i: ss_QueueCount at +44 is -1 when nobody holds or waits for it):
+ * every 53C96 command of this file runs under it (scsi_once). Otherwise -1, unless force (the holder is
+ * taken as dead: the chip is reset first). Callers run at IPL 7 or in the VIA1 tick, so no task
+ * starts a command in between. A CHECK CONDITION (unit attention) is cleared with REQUEST SENSE and
+ * the command sent again. Returns 0, -1 bus in use, -2 SCSI error. */
+int scsi_raw(int id, int write, u32 lba, u32 n, u8 *buf, int force)
+{
+	u8 cdb[10], st, sense[18];
+	u32 act, t;
+	if (devb && !force && (s16)W16((u32)devb->sem + 44) >= 0) return -1;
+	if (!esp_ok || force) esp_init();
+	for (t = 0; t < 3; t++) {
+		u32 i;
+		for (i = 0; i < 10; i++) cdb[i] = 0;
+		cdb[0] = write ? 0x2A : 0x28;
+		cdb[2] = (u8)(lba >> 24); cdb[3] = (u8)(lba >> 16); cdb[4] = (u8)(lba >> 8); cdb[5] = (u8)lba;
+		cdb[7] = (u8)(n >> 8); cdb[8] = (u8)n;
+		if (esp_cmd_dir(id, cdb, 10, buf, n * 512, &act, &st, DIR_ANY)) return -2;
+		if (st == 0) return 0;
+		if (st != 2) return -2;
+		{ u8 rs[6] = { 0x03, 0, 0, 0, 18, 0 }, st2; (void)esp_cmd_dir(id, rs, 6, sense, 18, &act, &st2, DIR_IN); }
+	}
+	return -2;
+}
+
 /* diagnostic table part (diag.h) */
 #include "diag.h"
 static const struct dx_ent dx_scsi[] = { DX_V(D_ESP_OK, esp_ok, DG_SCSI), DX_V(D_NBOOTVOL, nbootvol, DG_SCSI) };

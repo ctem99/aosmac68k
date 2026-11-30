@@ -10,6 +10,7 @@
 #include "vecs.h"
 #include "diag.h"
 extern struct dx_tab dx_tab;
+void crash_exc(u32 frame, u32 vec), crash_alert(u32 num, u32 caller), crash_tick(void);   /* crash.c */
 static void dx_fill(void);
 #define VIA1 ((volatile u8 *)0x50F00000)
 #define vT1CL 0x0800
@@ -73,6 +74,7 @@ static int ram_addr(u32 a)
 	for (i = 0; i < ck_n; i++) if (a - ck[2 * i] < ck[2 * i + 1]) return 1;
 	return 0;
 }
+int vecs_ram_addr(u32 a) { return ram_addr(a); }          /* crash.c, diagrun.c */
 static u32 renders;
 volatile u32 frames_c, ticks_c;
 
@@ -425,6 +427,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		static u32 hb_frame;
 		if (frames_c - hb_frame >= 250) { hb_frame = frames_c; heartbeat(pc, (u32)ipl); }   /* every 5 s (50 Hz) */
 	}
+	crash_tick();                        /* crash.c: a crash report waiting for the SCSI bus */
 	icr_track(&CIAA(0xD), &mask_a, lastw_a);
 	icr_track(&CIAB(0xD), &mask_b, lastw_b);
 	/* A delivered flag is dropped once the ICR read stub reports it consumed (icr_taken_*), or after
@@ -797,12 +800,14 @@ u32 exc_report(u32 frame)
 		if (eb && ram_addr(eb)) { puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114)); }
 		puts_("\n");
 	}
+	if (vbr_amiga[v & 255] == vbr_exec_tab[v & 255]) crash_exc(frame, v);   /* crash.c: the crash report */
 	return vbr_amiga[v & 255];
 }
 
 void alert_report(u32 num, u32 caller)
 {
 	puts_("[alert] Alert("); hex(num, 8); puts_(") from "); hex(caller, 8); puts_("\n");
+	crash_alert(num, caller);
 }
 
 /* Level 3 (GLUE A/UX mapping) is the on-board Ethernet, a DP83932 SONIC at $50F0A000 (qemu q800.c
