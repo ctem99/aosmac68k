@@ -311,7 +311,7 @@ static BOOL joyPage;        /* aos31mac68k: the Joystick Options page is up (raw
 #define MSG_HW_TITLE           "Hardware Options"
 #define MSG_HW_CHIPSET         "Chip Set"
 #define MSG_HW_ORIGINAL        "Original"
-#define MSG_HW_ECS             "ECS"
+#define MSG_HW_ECS             "Enhanced"
 #define MSG_HW_AGA             "AGA"
 #define MSG_HW_MEMORY          "Memory"
 #define MSG_HW_MAXIMUM         "Maximum"
