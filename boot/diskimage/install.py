@@ -7,8 +7,8 @@ volume can be used as drives:
   LIBS:z.library, LIBS:bzip2.library                compressed images (.adz, .gz, .bz2)
   C:MountDiskImage, C:MountHDF                      insert/eject an image; mount a single-partition .hdf
   DEVS:DOSDrivers/IDF0 (+ .info)                    unit 0: floppy-sized images (.adf), FFS
-  DEVS:DOSDrivers/ICD0 (+ .info)                    unit 4: CD images (.iso), CD filesystem of
-                                                    cdfs/install.py (L:cdrom-handler or, if that is
+  DEVS:DOSDrivers/ICD0 (+ .info)                    unit 4: CD images (.iso), AmiCDROM of
+                                                    cdfs/install.py (L:cdrom-handler; if that is
                                                     missing, L:CacheCDFS / L:CDFileSystem)
 Not installed: DiskImageGUI (needs ReAction/ClassAct, screennotify.library, titlebar.image), the
 ENVARC:DiskImage unit prefs and the DMG plugin's expat.library.
@@ -16,8 +16,8 @@ The archive's IDF0/ICD0 entries take Device and Unit from their icons' tooltypes
 the entries, and the icons are the disk's own DEVS:DOSDrivers/PIPE.info without tooltypes. Both entries
 are mounted at boot (Activate = 1) and stay empty until an image is inserted:
   MountDiskImage DRIVE IDF0: Work:Games/disk.adf
-  MountDiskImage UNIT 4 Work:CDs/disc.iso      (DRIVE ICD0: answers "device not found" with CDVDFS:
-                                                MountDiskImage asks the handler for ACTION_GET_DISK_FSSM)
+  MountDiskImage UNIT 4 Work:CDs/disc.iso      (DRIVE ICD0: answers "device not found": MountDiskImage
+                                                asks the handler for ACTION_GET_DISK_FSSM / its FSSM)
   MountHDF UNIT 8 HDF Work:Images/partition.hdf
   MountDiskImage DRIVE IDF0: EJECT
 Usage: python3 -I install.py work/test.hdf   (DISKIMAGE_TBZ = the Aminet archive)"""
@@ -33,11 +33,12 @@ IDF0 = [('Device', 'diskimage.device'), ('Unit', '0'), ('Flags', '0'), ('Surface
         ('Priority', '5'), ('GlobVec', '-1'), ('DosType', '0x444F5300'), ('Activate', '1')]
 
 def icd0(fs):
+    if fs == 'cdrom-handler':
+        return [('Handler', 'L:cdrom-handler'), ('StackSize', '10000'), ('Priority', '5'), ('GlobVec', '-1'),
+                ('Activate', '1'), ('Startup', '"DEVICE=diskimage.device UNIT=4 T F ML R MI"')]
     base = [('FileSystem', 'L:' + fs), ('Device', 'diskimage.device'), ('Unit', '4'), ('Flags', '0'),
             ('Surfaces', '1'), ('BlocksPerTrack', '1'), ('Reserved', '0'), ('LowCyl', '0'), ('HighCyl', '0'),
             ('Buffers', '5'), ('BufMemType', '0'), ('GlobVec', '-1'), ('Activate', '1')]
-    if fs == 'cdrom-handler':
-        return base + [('StackSize', '10000'), ('Priority', '5'), ('DosType', '0x43444653'), ('Control', '"R J ML MI"')]
     if fs == 'CacheCDFS':
         return base + [('StackSize', '8192'), ('Priority', '10'), ('DosType', '0x43443031'), ('Control', '"MD=0 LC=1 DC=8"')]
     return base + [('StackSize', '4096'), ('Priority', '10'), ('DosType', '0x43443031')]

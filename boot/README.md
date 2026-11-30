@@ -47,12 +47,14 @@ volumes; a CD filesystem does that.
   (io_Length 1 = eject, 0 = load), TD_ADDCHANGEINT/TD_REMCHANGEINT (medium checked every 2 s while a
   change interrupt is registered), HD_SCSICMD with SCSIF_AUTOSENSE for audio/TOC commands. Blocks past
   the end of a disc read as zeros (CD filesystems read ahead in 32 KB chunks).
-- Filesystem: `python3 -I cdfs/install.py <hdf>` puts CDVDFS 1.10 (Aminet disk/cdrom; ISO 9660, Rock
-  Ridge, Joliet, Mac HFS) on a Workbench volume image: L:cdrom-handler and DEVS:DOSDrivers/CD0
-  (macscsi.device unit 7, Activate = 1), mounted at every boot by the stock Startup-Sequence. The
-  handler gets an entry hunk in front (cdfs/entryhunk.py): the archive's first hunk begins with its
-  version string, which DOS would run as code.
-- `--system` uses the CD filesystem that comes with the system instead: Workbench 3.1 has
+- Filesystem: `python3 -I cdfs/install.py <hdf>` puts AmiCDROM 1.15 (Aminet disk/cdrom; ISO 9660, Rock
+  Ridge, Mac HFS) on a Workbench volume image as L:cdrom-handler with DEVS:DOSDrivers/CD0 (macscsi.device
+  unit 7, Activate = 1), mounted at every boot by the stock Startup-Sequence. Joliet discs show their
+  ISO 9660 names.
+- `--cdvdfs`: CD0 with CDVDFS 1.10 (Joliet names) instead; its HFS code hangs or crashes on HFS discs,
+  and its handler needs an entry hunk in front (cdfs/entryhunk.py: the archive's first hunk begins with
+  its version string, which DOS would run as code).
+- `--system`: CD0 with the CD filesystem that comes with the system: Workbench 3.1 has
   L:CDFileSystem 40.11 (ISO 9660, 8.3 names); OS 3.5/3.9 use CacheCDFS 42.x (L:CacheCDFS on ClassicWB
   3.9). Mapping: the values of SYS:Storage/DOSDrivers/CD0 with Device = macscsi.device, Unit = 7,
   Activate = 1; for CacheCDFS also Control = "MD=0 LC=1 DC=8" (required) and StackSize = 8192.
@@ -61,12 +63,24 @@ volumes; a CD filesystem does that.
 - qemu: `-device scsi-cd,scsi-id=3,drive=cd0 -drive if=none,id=cd0,file=<iso>,media=cdrom,readonly=on`;
   monitor `eject -f cd0`, `change cd0 <iso> raw`.
 
+## Mac HFS volumes
+
+macscsi.device scans the partition maps at boot: every Apple_HFS partition with an HFS master directory
+block, and every disk that is one bare HFS volume, becomes a Mac partition unit 8..15 (SCSI ID order,
+the boot disk first; listed on the serial console). A Mac partition unit is a read-only view of its
+disk whose block 1 is a one-entry partition map for that volume, so a handler that looks for the first
+Apple_HFS entry finds each volume. cdfs/install.py mounts units 8..11 as MAC0:..MAC3: with AmiCDROM
+("T F MI HF": Mac names converted to ISO-Latin-1); units without a volume stay empty. HFS+ is not
+readable. Read only: no free read/write HFS filesystem for AmigaOS 3.x exists on Aminet (xfs 2.17 reads
+Mac disks only; CrossMAC and MaxDOS are commercial). HFS CD-ROMs mount on CD0: (a bare HFS disc gets the
+same one-entry map at block 1).
+
 ## Disk image files
 
 `python3 -I diskimage/install.py <hdf>` (after cdfs/install.py) installs diskimage.device 52.35 (Aminet
 disk/misc/diskimage.m68k-aos.tar.bz2, BSD licence): DEVS:diskimage.device and plugins, LIBS:z.library and
 bzip2.library, C:MountDiskImage and C:MountHDF, and two entries mounted at boot, empty until an image is
-inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images with the CD filesystem).
+inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images with AmiCDROM).
 
     MountDiskImage DRIVE IDF0: Work:disk.adf
     MountHDF UNIT 8 HDF Work:partition.hdf      (mounts IHD8:, geometry from the file size)
