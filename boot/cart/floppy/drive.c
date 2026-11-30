@@ -193,6 +193,11 @@ void fd_dsklen(u16 v)
 	dma.pos = fd_rot_pos();
 	dma.on = 1;
 	if (dma.write) fd_wdma_c++; else fd_dma_c++;
+#ifdef FD_TRACE
+	puts_("[fd] dma "); hex(v, 4); puts_(" ptr "); hex(dma.ptr, 6); puts_(" unit "); hex(dma.unit, 2); puts_(" pos "); hex(dma.pos, 8);
+	puts_(" adk "); hex(adkcon, 4); puts_(" cyl "); dec_(dma.unit < 4 ? fd[dma.unit].cyl : 0); puts_(" side "); dec_(dma.unit < 4 ? fd[dma.unit].side : 0);
+	puts_(" mfm "); hex(dma.unit < 4 ? (u32)fd[dma.unit].mfm : 0, 8); puts_("\n");
+#endif
 }
 
 static void dma_done(void)
@@ -200,6 +205,9 @@ static void dma_done(void)
 	dma.on = 0;
 	intreq |= 0x0002;                       /* DSKBLK */
 	CW(0x01E) = intreq;
+	/* a loader runs the code it read: push the data cache, invalidate the instruction cache, as
+	 * a real DMA write into memory leaves no stale cache line (tick context: supervisor) */
+	__asm__ volatile("cpusha %%bc" ::: "memory");
 }
 
 static void dma_run(u32 budget)
@@ -304,14 +312,19 @@ u8 *fd_eject(int u, int *kept)
  * from [4]: [0] flags (bit 0 disk inserted, bit 1 write protected, bit 2 the buffer at [1] is to be
  * kept, bit 3 modified, bits 8-11 source FD_SRC_*, bits 16-23 SCSI ID), [1] image buffer,
  * [2] ~(flags + buffer + unit + 'FD'), [3] change counter, [4..31] name (112 bytes).
- * A buffer is kept only in Mac RAM above 16 MB: exec rebuilds chip RAM and its $C00000 memory at
- * every cold start, while that RAM comes to exec only from add_fast_ram (vecs.c), which leaves
- * kept buffers out (fd_early). A disk whose buffer is not kept comes back from its SCSI source;
- * one read from a file is lost. */
+ * A buffer is kept only in Mac RAM that exec gets from add_fast_ram alone (2 MB to $A00000, from
+ * 16 MB up): exec rebuilds chip RAM and its $C00000 memory at every cold start, and add_fast_ram
+ * (vecs.c) leaves kept buffers out (fd_reserve). A disk whose buffer is not kept comes back from
+ * its SCSI source; one read from a file is lost. */
 #define FDINFO ((volatile u32 *)0x00F7F400)
 #define FDI_MAGIC 0x4644484F           /* 'FDHO' */
 #define FDI(u) (FDINFO + 4 + (u) * 32)
 
+/* RAM that only add_fast_ram gives to exec: Mac RAM from 2 MB to $A00000 and from 16 MB up */
+int fd_keepable(u32 b)
+{
+	return b >= 0x00200000 && (b + FD_ADF_SIZE <= 0x00A00000 || b >= 0x01000000);
+}
 static u32 fdi_check(int u) { return ~(FDI(u)[0] + FDI(u)[1] + (u32)u + 0x46440000u); }
 
 void fd_handoff_write(int u)
@@ -325,7 +338,7 @@ void fd_handoff_write(int u)
 	}
 	if (f->inserted) {
 		fl = 1 | (f->wprot ? 2 : 0) | (f->modified ? 8 : 0) | ((u32)f->src << 8) | ((u32)f->srcid << 16);
-		if ((u32)f->adf >= 0x01000000) fl |= 4;
+		if (fd_keepable((u32)f->adf)) fl |= 4;
 	}
 	r[0] = fl; r[1] = (u32)f->adf; r[3] = f->counter;
 	for (i = 0; i < FD_NAME_LEN / 4; i++) {
@@ -359,7 +372,8 @@ void fd_reserve(int (*mapped)(u32 lo, u32 hi), void (*res)(u32 lo, u32 hi))
 	for (u = 0; u < FD_UNITS; u++) {
 		u32 fl = fd_handoff_flags(u), b = (u32)fd_handoff_buf(u);
 		if (!(fl & 4)) continue;
-		if (u >= n || (b & 3) || b < 0x01000000 || !mapped(b, b + FD_ADF_SIZE)) {
+		if (u >= n || (b & 3) || !fd_keepable(b) || !mapped(b, b + FD_ADF_SIZE)) {
+			puts_("[fd] DF"); dec_((u32)u); puts_(": image at $"); hex(b, 8); puts_(" not in mapped fast RAM\n");
 			FDI(u)[0] = fl & ~4u; FDI(u)[2] = fdi_check(u);
 			continue;
 		}
