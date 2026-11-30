@@ -10,7 +10,8 @@
  *   BLTSIZE -> run the blit now; BLTSIZV/BLTSIZH (ECS big blits: 15-bit height, 11-bit width, the
  *   BLTSIZH write starts the blit) the same when an ECS or AGA Agnus is presented (chip_ecs), and
  *   BLTCON0L ($05B, the minterm byte graphics' text blits write per plane),
- *   COLORxx -> the 256-entry 24-bit palette (AGA bank/LOCT rule), which the renderer reads.
+ *   COLORxx -> the 256-entry 24-bit palette (AGA bank/LOCT rule), which the renderer reads,
+ *   SPRxCTL/SPRxDATA -> sprite x disarmed/armed (spr_arm, sprite.c).
  * The cartridge writes cells through a writable alias of the same physical page at $DFE000.
  * MOVEM to the page (SSW.CM) is let through once with the page writable and traced (vector 9),
  * then the changed cells are replayed through custom_write().
@@ -294,6 +295,9 @@ void custom_write(u32 off, u16 v)
 		break;
 	default:
 		if (off >= 0x180 && off < 0x1C0 && aga_setcol(aga_pal, (off - 0x180) >> 1, v, CR(0x106), CR(0x104))) pal_gen++;
+		/* SPRxCTL disarms sprite x, SPRxDATA arms it (HRM "Sprite Hardware"; sprite.c) */
+		if (off >= 0x140 && off < 0x180 && (off & 6) == 2) spr_arm &= (u8)~(1 << ((off - 0x140) >> 3));
+		if (off >= 0x140 && off < 0x180 && (off & 6) == 4) spr_arm |= (u8)(1 << ((off - 0x140) >> 3));
 		if (off < 0x200) CW(off) = v;
 	}
 }
@@ -382,6 +386,7 @@ static int strobe(u32 off, u16 *sent)
 	case 0x096: case 0x09A: case 0x09C: case 0x09E: *sent = 0; return 1;
 	case 0x0AA: case 0x0BA: case 0x0CA: case 0x0DA: *sent = 0xF5A5; return 1;     /* AUDxDAT: every write plays */
 	}
+	if (off >= 0x140 && off < 0x180 && ((off & 6) == 2 || (off & 6) == 4)) { *sent = 0xF5A5; return 1; }   /* SPRxCTL/SPRxDATA: (dis)arm */
 	if (off >= 0x180 && off < 0x1C0) { *sent = 0xF5A5; return 1; }
 	return 0;
 }

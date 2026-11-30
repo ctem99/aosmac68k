@@ -77,11 +77,12 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/paula.c cart/scsi.c cart/adb.c cart/vecs.h cart/link.ld $(DEVSRC) | $(O)
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vecs.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
 	$(CC) $(CFLAGS) -c cart/paula.c -o $(O)/paula.o
+	$(CC) $(CFLAGS) -c cart/sprite.c -o $(O)/sprite.o
 	$(CC) $(CFLAGS) -c cart/scsi.c -o $(O)/scsi.o
 	$(CC) $(CFLAGS) -c cart/adb.c -o $(O)/adb.o
 	$(CC) $(CFLAGS) -c cart/devices/romdev.c -o $(O)/romdev.o
@@ -94,14 +95,14 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/paula.c cart/scsi.c cart
 	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
 	$(CC) $(CFLAGS) -c cart/bootmenu/bm_tag.S -o $(O)/bm_tag.o
 	$(CC) $(CFLAGS) -fomit-frame-pointer -c cart/bootlog.c -o $(O)/bootlog.o
-	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o paula.o scsi.o adb.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 
 # qemu -kernel bench ELF of the same cartridge (no Mac ROM boot; bootinfo path)
 $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cp cart/ks.rom $(O)/ks.rom
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
-	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o paula.o scsi.o adb.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
 $(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py
 	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL)
@@ -150,6 +151,16 @@ out/agatest: bench/agatest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/agatest.elf out/agatest.bin
 	$(PY) bench/mkhunk.py out/agatest.bin $@
 .PHONY: agatest
+
+# bench/sprtest: sprite test (all 8 sprites, DMA and manual mode, attached pairs, priorities, dual
+# playfield, collisions, AGA colour banks); expected pixels in bench/check_sprtest.py
+sprtest: out/sprtest
+out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/sprtest.c -o out/sprtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/sprtest.elf out/sprtest.o
+	$(OBJCOPY) -O binary out/sprtest.elf out/sprtest.bin
+	$(PY) bench/mkhunk.py out/sprtest.bin $@
+.PHONY: sprtest
 
 # bench/sertest: serial.device test program, remote-controlled by bench/sertest_host.py over unit 0
 # (same one-hunk build as agatest)

@@ -26,6 +26,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   multiview  rom: MultiView with an IFF ILBM picture from S:User-Startup: window with its colours on
              the screen, no Alert or exception
   reboot     rom: bench/reboot calls ColdReboot from S:User-Startup; the second boot reaches Workbench
+  sprites    bench: bench/sprtest draws all 8 sprites (DMA and manual mode, attached pairs,
+             priorities, dual playfield, AGA colour banks); every display pixel of each phase and the
+             CLXDAT values checked against bench/check_sprtest.py
   release    rom: make RELEASE=1 (binaries and the single image pass the trace scan, tests/scan.py), the
              image boots to Workbench (screen against tests/ref/release) with no serial output
 """
@@ -336,6 +339,38 @@ def t_reboot(args, d):
     return 'second boot reached Workbench'
 
 
+def t_sprites(args, d):
+    import re
+    sys.path.insert(0, os.path.join(BOOT, 'bench'))
+    import check_sprtest as C
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'sprtest'), 'c/sprtest')], ['Run >NIL: sprtest'])
+    shots, clx = [], {}
+    with Q.Qemu('sprites', d, bench_args(hdf), bios=False, console='A') as q:
+        check(q.wait_log(r'\[sprtest\] start', 150), 'Not started: sprtest')
+        for ph in (1, 2, 3, 4):
+            m = q.wait_log(r'\[sprtest\] phase %d (ready clxdat ([0-9a-f]{4})|skipped)' % ph, 60)
+            check(m, 'Not reached: sprtest phase %d' % ph)
+            if 'skipped' in m.group(1): continue
+            time.sleep(0.5)
+            p = os.path.join(d, 'phase%d.ppm' % ph)
+            q.screendump(p)
+            shots.append((ph, p))
+            clx[ph] = [int(m.group(2), 16)]
+            if ph == 1:
+                m = q.wait_log(r'\[sprtest\] phase 1 clxcon 1082 clxdat ([0-9a-f]{4})', 30)
+                check(m, 'Not printed: CLXDAT with CLXCON $1082')
+                clx[1].append(int(m.group(1), 16))
+        check(q.wait_log(r'\[sprtest\] done', 60), 'Not completed: sprtest')
+        no_bad(q)
+    for ph, p in shots:
+        bad, n = C.check(p, ph)
+        if bad:
+            raise Fail('Not matched: phase %d, %d of %d pixels (first x %d y %d colour %d want %s got %s)' % ((ph, len(bad), n) + bad[0][:2] + bad[0][4:]))
+        want = C.expected_clx(ph)
+        check(clx[ph] == want, 'Not matched: phase %d CLXDAT %s (expected %s)' % (ph, ' '.join('%04x' % v for v in clx[ph]), ' '.join('%04x' % v for v in want)))
+    return 'phases %s: every pixel and CLXDAT as expected' % ','.join(str(ph) for ph, _ in shots)
+
+
 def t_release(args, d):
     rel = os.path.join(OUT, 'release')
     sh(['make', '-s', '-C', BOOT, '-j8', 'RELEASE=1', 'all', 'p96'])
@@ -354,7 +389,8 @@ def t_release(args, d):
 
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
-         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release)]
+         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
+         ('release', 'rom', t_release)]
 
 
 def main():
@@ -375,8 +411,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot'],
+        print('build: make all p96 audtest sertest joytest reboot sprtest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'sprtest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
