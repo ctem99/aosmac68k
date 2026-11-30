@@ -83,6 +83,8 @@
 	__asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[b],%%a6\n\tjsr -270(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(_res) : [b] "a"(_b) : "d1", "a0", "a1", "memory", "cc"); (void)0; })
 #define SetDefaultMonitor(_p0) ({ ULONG _v0 = (ULONG)(_p0); void *_b = (void *)(GfxBase);  register ULONG _res __asm__("d0") = _v0; \
 	__asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[b],%%a6\n\tjsr -912(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(_res) : [b] "a"(_b) : "d1", "a0", "a1", "memory", "cc"); (BOOL)_res; })
+#define SetDrMd(_p0, _p1) ({ ULONG _v0 = (ULONG)(_p0); ULONG _v1 = (ULONG)(_p1); void *_b = (void *)(GfxBase); register ULONG _r0 __asm__("a1") = _v0; register ULONG _res __asm__("d0") = _v1; \
+	__asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[b],%%a6\n\tjsr -354(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(_res), "+r"(_r0) : [b] "a"(_b) : "d1", "a0", "memory", "cc"); (void)0; })
 #define CreateContext(_p0) ({ ULONG _v0 = (ULONG)(_p0); void *_b = (void *)(GadToolsBase); register ULONG _r0 __asm__("a0") = _v0; register ULONG _res __asm__("d0"); \
 	__asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[b],%%a6\n\tjsr -114(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(_res), "+r"(_r0) : [b] "a"(_b) : "d1", "a1", "memory", "cc"); (struct Gadget *)_res; })
 #define CreateGadgetA(_p0, _p1, _p2, _p3) ({ ULONG _v0 = (ULONG)(_p0); ULONG _v1 = (ULONG)(_p1); ULONG _v2 = (ULONG)(_p2); ULONG _v3 = (ULONG)(_p3); void *_b = (void *)(GadToolsBase); register ULONG _r1 __asm__("a0") = _v1; register ULONG _r2 __asm__("a1") = _v2; register ULONG _r3 __asm__("a2") = _v3; register ULONG _res __asm__("d0") = _v0; \

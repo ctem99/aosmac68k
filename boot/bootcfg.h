@@ -65,6 +65,7 @@ struct cfg {
 	u32 ser;                          /* HWINFO[48] */
 	u32 disp, disp_try;               /* HWINFO[41]; block [12] */
 	u32 mach;                         /* block [14]: bits 4-6 floppy drives */
+	u32 autom, paula;                 /* block [48], [49] (autocfg.h) */
 };
 
 

@@ -17,6 +17,7 @@
  * after the first long, which holds it). Position independent like the rest of stage 2. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16; typedef int s32;
 #include "report.h"
+#include "caps.h"
 
 /* report strings (LANGUAGE.md LR-10): the profile's string table */
 #define T_TITLE    "Mac profile (level 1: Mac ROM, before AmigaOS starts)"
@@ -250,22 +251,34 @@ static void slots(void)
 	nl();
 }
 
+/* mode m ($80..) of video sResource rs in slot s: its VPBlock (46 bytes) and mDevType; -1 = no such
+ * mode (the list ends), 1 = the mode without readable parameters, 0 = read */
+static int vparams(u8 s, u32 rs, u32 m, u8 *vpb, u32 *dev)
+{
+	u32 k, ml;
+	spb_clear(); spb[0x31] = s; SPL(4) = rs; spb[0x32] = (u8)m;
+	if (slot(0x06)) return -1;                         /* sFindStruct: the mode list */
+	ml = SPL(4);
+	spb[0x32] = 3;
+	*dev = 0;
+	if (!slot(0x01)) *dev = SPL(0) & 0xFFFF;           /* sReadWord: mDevType */
+	SPL(4) = ml; spb[0x32] = 1;
+	if (slot(0x06)) return 1;                          /* sFindStruct: mVidParams */
+	for (k = 0; k < 64; k++) vpb[k] = 0;
+	SPL(0) = (u32)vpb; SPL(8) = 46;
+	if (slot(0x07)) return 1;                          /* sReadStruct */
+	return 0;
+}
+
 static void video_modes(u8 s, u8 id, u32 rs, u32 vram)
 {
 	u32 m;
 	for (m = 0x80; m < 0x88; m++) {
 		u8 vpb[64], rec[52];
-		u32 k, ml, w, h, d, row, off, dev = 0;
-		spb_clear(); spb[0x31] = s; SPL(4) = rs; spb[0x32] = (u8)m;
-		if (slot(0x06)) break;                             /* sFindStruct: the mode list */
-		ml = SPL(4);
-		spb[0x32] = 3;
-		if (!slot(0x01)) dev = SPL(0) & 0xFFFF;            /* sReadWord: mDevType */
-		SPL(4) = ml; spb[0x32] = 1;
-		if (slot(0x06)) continue;                          /* sFindStruct: mVidParams */
-		for (k = 0; k < sizeof vpb; k++) vpb[k] = 0;
-		SPL(0) = (u32)vpb; SPL(8) = 46;
-		if (slot(0x07)) continue;                          /* sReadStruct */
+		u32 k, w, h, d, row, off, dev = 0;
+		int r = vparams(s, rs, m, vpb, &dev);
+		if (r < 0) break;
+		if (r) continue;
 		off = *(u32 *)(vpb + 4); row = *(u16 *)(vpb + 8) & 0x3FFF;
 		h = (u32)(*(s16 *)(vpb + 14) - *(s16 *)(vpb + 10)); w = (u32)(*(s16 *)(vpb + 16) - *(s16 *)(vpb + 12));
 		d = *(u16 *)(vpb + 36);
@@ -284,10 +297,8 @@ static void video_modes(u8 s, u8 id, u32 rs, u32 vram)
 static struct { u8 slot, id, dis; u16 cat, ct, sw, hw; u32 sp; s16 ref; } sr[MAXSR];
 static u32 nsr;
 
-static void srsrc(void)
+static void sr_scan(void)                              /* every sResource, disabled ones too, into sr[] */
 {
-	u32 i;
-	head(T_H_SRSRC);
 	nsr = 0;
 	spb_clear();
 	while (nsr < MAXSR) {
@@ -298,6 +309,13 @@ static void srsrc(void)
 		sr[nsr].sp = SPL(4); sr[nsr].ref = (s16)SPW(0x26);
 		nsr++;
 	}
+}
+
+static void srsrc(void)
+{
+	u32 i;
+	head(T_H_SRSRC);
+	sr_scan();
 	for (i = 0; i < nsr; i++) {
 		u32 v, name = 0, k;
 		u8 rec[20];
@@ -594,4 +612,51 @@ long mac_profile(int always, u32 scsi_id, u32 *bytes, u8 *buf, u32 room)
 	if (!e) e = fwrite_all(pn_bin, D, dsz);
 	unmount(mounted);
 	return e;
+}
+
+/* ---- capability table (caps.h): at every Mac startup, before the takeover ---- */
+void caps_fill(u32 *c)
+{
+	u32 i, hdwr = gval(0x68647772), q;                         /* 'hdwr' */
+	for (i = 0; i < CAPS_LONGS; i++) c[i] = 0;
+	c[CAPS_ID] = CAPS_MAGIC; c[CAPS_VER] = CAPS_VERSION;
+	c[CAPS_MACH] = gval(0x6D616368); c[CAPS_CPU] = gval(0x70726F63);       /* 'mach', 'proc' */
+	c[CAPS_FPU] = gval(0x66707520); c[CAPS_MMU] = gval(0x6D6D7520);        /* 'fpu ', 'mmu ' */
+	c[CAPS_RAM] = gval(0x72616D20); c[CAPS_HDWR] = hdwr;                   /* 'ram ' */
+	c[CAPS_SNDATTR] = gval(0x736E6420);                                    /* 'snd ' */
+	if (hdwr & (1u << 3)) {                                    /* gestaltHasASC: version register */
+		c[CAPS_SND] = CAPS_SND_PRESENT | LM8(0x50F14800);
+		c[CAPS_SNDBITS] = (c[CAPS_SNDATTR] & (1u << 7)) ? 16 : 8;     /* gestalt16BitSoundIO */
+	}
+	c[CAPS_SERIAL] = (hdwr & (1u << 4)) ? 2 : 0;               /* gestaltHasSCC: modem and printer port */
+	for (q = LM32(0x30A), i = 0; q && i < 16; q = LM32(q), i++)  /* drive queue (DrvQHdr $308: qHead) */
+		if ((s16)LM16(q + 8) == -5) c[CAPS_FLOPPY]++;          /* dQRefNum of .Sony */
+	sr_scan();
+	for (i = 0; i < nsr; i++) {
+		if (sr[i].cat == 4) {                                  /* catNetwork */
+			if (!(c[CAPS_NET] & 0xFF0000)) c[CAPS_NET] = sr[i].hw;
+			c[CAPS_NET] += 0x10000;
+		}
+		if (sr[i].cat == 3 && sr[i].ct == 1) {                 /* catDisplay / typVideo: depths of every mode */
+			u32 m, dev, w, h, d, n;
+			for (m = 0x80; m < 0x88; m++) {
+				u8 vpb[64];
+				int r = vparams(sr[i].slot, sr[i].sp, m, vpb, &dev);
+				if (r < 0) break;
+				if (r) continue;
+				h = (u32)(*(s16 *)(vpb + 14) - *(s16 *)(vpb + 10)); w = (u32)(*(s16 *)(vpb + 16) - *(s16 *)(vpb + 12));
+				d = *(u16 *)(vpb + 36);
+				for (n = 0; n < 6 && (1u << n) != d; n++) ;
+				if (n < 6) c[CAPS_DEPTHS] |= 1u << n;
+				if (w * h > (c[CAPS_MAXMODE] >> 16) * (c[CAPS_MAXMODE] & 0xFFFF)) c[CAPS_MAXMODE] = w << 16 | h;
+			}
+			if (!sr[i].dis && !c[CAPS_VIDEO]) {
+				u32 v = 0;
+				c[CAPS_VIDEO] = (u32)sr[i].slot << 16 | sr[i].hw;
+				c[CAPS_MONITOR] = sr[i].id;
+				spb_clear(); spb[0x31] = sr[i].slot;
+				if (sread(sr[i].sp, 11, 0x02, &v)) c[CAPS_VRAM] = v;   /* MinorLength */
+			}
+		}
+	}
 }
