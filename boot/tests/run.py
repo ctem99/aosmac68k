@@ -22,7 +22,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              the module (module table cleared) with the button held: the log line, DH0 boots
   sound      bench: bench/audtest plays a 998.6 Hz tone for 1.00 s; qemu's WAV output checked for
              pitch (2 %) and duration (15 %)
-  serial     rom: bench/sertest with bench/sertest_host.py over the modem port (TCP), scenario main
+  serial     rom: bench/sertest with bench/sertest_host.py over the modem port (TCP), scenario main;
+             most characters taken by serial.device's receive interrupt, about one interrupt each
   joystick   bench: bench/joytest; Command-Control-J, then keypad 8/5/4/6 and Space: ReadJoyPort(1)
              shows up, down, left, right and red in turn
   multiview  rom: MultiView with an IFF ILBM picture from S:User-Startup: window with its colours on
@@ -431,8 +432,15 @@ def t_serial(args, d):
         fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
         passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
         check(r.returncode == 0 and passes, 'Not passed: %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
+        # serial.device's receive interrupt (Mac level 4): most characters taken by it, about one
+        # interrupt a character (no interrupt storm)
+        import re
+        m = q.wait_log(r'unit closed: (\d+) characters received, (\d+) by the receive interrupt, (\d+) interrupts', 10)
+        check(m, 'Not logged: serial.device counters at the close')
+        rx, rxi, irqs = (int(v) for v in m.groups())
+        check(rxi * 2 > rx and irqs < 2 * rx, 'Not interrupt driven: %d of %d characters by the interrupt, %d interrupts' % (rxi, rx, irqs))
         no_bad(q)
-    return '%d checks passed' % len(passes)
+    return '%d checks passed, %d of %d characters by the receive interrupt' % (len(passes), rxi, rx)
 
 
 def t_joystick(args, d):

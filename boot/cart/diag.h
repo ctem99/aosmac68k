@@ -64,7 +64,8 @@ enum dx_id {
 	D_ESP_OK, D_NBOOTVOL,
 	/* functions */
 	D_FN_SNDVARIANT,
-	D_COUNT
+	/* devices/serial.c: receive interrupt */
+	D_SER_IRQ, D_SER_RXI, D_SER_STORM,	D_COUNT
 };
 
 /* entry initialisers: a variable, an array, a field of a struct array, a function or buffer address */

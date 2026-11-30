@@ -148,6 +148,10 @@ static void build_filltab(void)
 		}
 }
 
+/* serial.device (cart/devices/serial.c): the SCC receive FIFOs into the ring buffers; a blit runs at
+ * IPL 7 here, and a long one drains them every 32 lines (3 characters last 0.5 ms at 57600 baud) */
+extern void macser_rx(void) __attribute__((weak));
+
 static void blit_copy(u16 con0, u16 con1, int h, int w)
 {
 	u32 apt = CRL(0x050), bpt = CRL(0x04C), cpt = CRL(0x048), dpt = CRL(0x054), dstp = 0;
@@ -190,6 +194,7 @@ static void blit_copy(u16 con0, u16 con1, int h, int w)
 		if (useb) bpt += desc ? -bmod : bmod;
 		if (usec) cpt += desc ? -cmod : cmod;
 		if (used) dpt += desc ? -dmod : dmod;
+		if ((y & 31) == 31 && macser_rx) macser_rx();
 	}
 	if (dodst) WR16(dstp, ddat);
 	if (used) dirty_add(CHIP(CRL(0x054)), CHIP(dstp) + 2);
@@ -254,6 +259,7 @@ static void blit_start(int h, int w)
 /* Paula's audio channels: paula.c (custom_write hands over DMACON, AUDxPER/VOL/DAT, INTREQ acks).
  * Paula's disk DMA: cart/floppy/drive.c (DSKLEN; weak: optional). */
 extern void fd_dsklen(u16 v) __attribute__((weak));
+
 
 /* ---------------- register semantics ---------------- */
 void custom_write(u32 off, u16 v)

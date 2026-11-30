@@ -340,7 +340,8 @@ table", at address 0 as on a 68000.
 - Slots of the cartridge: access fault (2) and trace (9) for the custom-chip and CIA write trap, the
   error vectors 3-8, 10, 11, 14 and 24 (an exception is reported on the console while the Amiga table
   still holds exec's handler for it, then goes on to the Amiga table's handler), and the Mac interrupt
-  levels: 5 (sound chip), 6 (VIA1 tick) and, on the real Mac, 1-4. Every other slot jumps to the same
+  levels: 4 (SCC: serial.device's receive interrupt), 5 (sound chip), 6 (VIA1 tick) and, on the real
+  Mac, 1-3. Every other slot jumps to the same
   slot of the Amiga table, with the exception frame unchanged.
 - Amiga interrupt level n: while the Amiga table holds exec's handler at $60 + 4n, the interrupt goes
   through exec's IntVects; when a program put its own handler there, that handler is entered as the
@@ -469,7 +470,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
 | menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Memory Options..., 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
 | sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
-| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS |
+| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS; more than half the characters taken by the receive interrupt, fewer interrupts than twice the characters |
 | joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
 | multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
@@ -670,7 +671,9 @@ The same image on qemu with the real ROM:
 
 Runs are in runs/ (drive.py layout).
 
-Serial: cart/devices/serial.c is serial.device (unit 0 = modem port; unit 1 = printer port when the
+Serial: cart/devices/serial.c is serial.device (receive through the SCC interrupt, Mac level 4: the
+FIFOs are drained at once, and by every VIA tick as a fallback; the renderer draws at IPL 3 so the
+interrupt gets through, and a long blit drains the FIFOs every 32 lines; unit 0 = modem port; unit 1 = printer port when the
 debug console is off; the HWINFO[48] boot-selector word is described there). Test: `make sertest`,
 copy out/sertest to the Workbench disk and run it, then on the host
 `python3 bench/sertest_host.py tcp:127.0.0.1:PORT` (qemu: `-chardev socket,id=sa,host=127.0.0.1,port=PORT,server=on,wait=off

@@ -731,7 +731,9 @@ const char *const str_tab[S__COUNT] = {
 	[S_DX_ESP_OK] = "53C96 found",
 	[S_DX_NBOOTVOL] = "Boot volumes",
 	[S_DX_FN_SNDVARIANT] = "Sound set-up function",
-	[S_CR_BLTDDAT] = "BLTDDAT",
+	[S_DX_SER_IRQ] = "SCC interrupts",
+	[S_DX_SER_RXI] = "Characters taken by the receive interrupt",
+	[S_DX_SER_STORM] = "SCC interrupt storm (master enable off)",	[S_CR_BLTDDAT] = "BLTDDAT",
 	[S_CR_DMACONR] = "DMACONR",
 	[S_CR_VPOSR] = "VPOSR",
 	[S_CR_VHPOSR] = "VHPOSR",
@@ -1502,7 +1504,9 @@ const unsigned short dx_label[D_COUNT] = {
 	[D_ESP_OK] = S_DX_ESP_OK,
 	[D_NBOOTVOL] = S_DX_NBOOTVOL,
 	[D_FN_SNDVARIANT] = S_DX_FN_SNDVARIANT,
-};
+	[D_SER_IRQ] = S_DX_SER_IRQ,
+	[D_SER_RXI] = S_DX_SER_RXI,
+	[D_SER_STORM] = S_DX_SER_STORM,};
 
 /* custom register names by offset / 2 (hardware/custom.h) */
 const unsigned short cust_name[256] = {

@@ -142,6 +142,10 @@ l6_handler:
 	move.l	(%sp), %sp
 	tst.l	%d0
 	bmi.w	.Ldone
+/* dispatch of INTREQ bit d0 into the Amiga level (disp_sr, disp_vec, disp_prog set): the saved
+ * d0-d1/a0-a1 on top of the interrupt frame; also entered from scc_irq */
+	.globl	l6_disp
+l6_disp:
 	move.w	%d0, disp_bit
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	tst.l	disp_prog
@@ -533,6 +537,28 @@ l5_handler:
 	ISTACK	%a1
 	jsr	l5_service
 	move.l	(%sp), %sp
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rte
+
+/* Mac level 4 (GLUE A/UX mapping: the SCC): vecs.c scc_service (serial.device's receive interrupt) at
+ * IPL 7. Its result is an INTREQ bit to dispatch into the Amiga level, as l6_handler does (l6_disp,
+ * still at IPL 7, so no tick changes disp_* before the handler is entered), or -1. */
+	.globl	scc_irq
+scc_irq:
+	move.w	#0x2700, %sr
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	move.l	%sp, %a1
+	ISTACK	%a1
+	moveq	#0, %d0
+	move.w	16(%a1), %d0
+	lsr.w	#8, %d0
+	and.l	#7, %d0				/* IPL of the interrupted code */
+	move.l	%d0, -(%sp)
+	jsr	scc_service
+	addq.l	#4, %sp
+	move.l	(%sp), %sp
+	tst.l	%d0
+	bpl.w	l6_disp
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	rte
 

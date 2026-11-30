@@ -25,16 +25,20 @@
  * received xON/xOFF are not stored and start/stop our output; xOFF is sent at 3/4 full and by
  * CMD_STOP, xON at 1/2 and by CMD_START.
  *
- * Polled, not interrupt driven: the SCC interrupt (Mac level 4 in the GLUE A/UX mapping) would be
- * held off by every Amiga level 4-6 handler and by the renderer at IPL 5 (vecs.c) for longer than
- * the 3-character receive FIFO lasts at 57600 baud (0.7 ms); the VIA tick (3917 Hz, IPL 6) nests
- * above both. Every tick drains the FIFO into the ring buffer (macser_rx: lock-free, so also while
- * dev_lock is held; also while a tick waits on the debug console) with each character's RR1 status; at 57600 baud that is 1.5 characters a tick,
- * so a tick may be held off for ~2.5 tick periods before the FIFO overflows. A receive error
+ * Receive is interrupt driven: the SCC interrupt (Mac level 4 in the GLUE A/UX mapping; cart.S
+ * scc_irq, IPL 7 while it runs) drains the 3-character receive FIFO (Z85C30 Product Specification,
+ * "Receive Data FIFO") of both channels into the ring buffers (macser_rx) with each character's RR1
+ * status; WR1 = $10, receive interrupt on every character or special condition; WR9 MIE with NV
+ * (no vector: the Mac takes the interrupt through an autovector, Linux pmac_zilog). Level 4 is held
+ * off only by Amiga level 4-5 handlers and IPL 7 code: the renderer draws at IPL 3 (vecs.c) and a
+ * long blit drains the FIFOs every 32 lines (chip.c). The VIA tick (3917 Hz, IPL 6) drains as well, as
+ * the fallback for IPL 4-6 stretches: at 57600 baud the FIFO and the shift register hold 0.7 ms.
+ * macser_rx is lock-free (also while dev_lock is held, also while a tick waits on the debug console),
+ * and a nested call returns at once (the outer one drains). A receive error
  * completes the read that reaches it (Paula): overrun and framing SerErr_LineErr (overrun also
  * io_Status bit 8), parity SerErr_ParityErr, full buffer SerErr_BufOverflow, break
- * SerErr_DetectedBreak (io_Status bit 10). The tick (macser_tick, dev_lock clear) also sends, up to
- * 2 characters (Tx buffer + shift register), and completes requests. Every register access through
+ * SerErr_DetectedBreak (io_Status bit 10). The tick (macser_tick, dev_lock clear) completes requests
+ * and sends, up to 2 characters a tick (Tx buffer + shift register). Every register access through
  * the WR0 pointer runs at IPL 7: the debug console (vecs.c putc_) reads RR0 from any context.
  *
  * HWINFO[48] ($F7F0C0): serial configuration from the boot selector; 0 when absent. Read on the
@@ -101,7 +105,9 @@ struct unit {
 static struct unit un[2];
 static u8 unit1_ok;
 static u32 def_baud = 9600;
-u32 mser_rx_c, mser_tx_c;
+u32 mser_rx_c, mser_tx_c, mser_irq_c, mser_rxi_c;   /* characters received, sent; SCC interrupts, characters
+                                                      * the interrupt drained */
+static u8 in_irq;
 
 static inline u16 ipl7(void) { u16 s; __asm__ volatile("move.w %%sr,%0\n\tori.w #0x0700,%%sr" : "=d"(s) :: "memory"); return s; }
 static inline void ipl_set(u16 s) { __asm__ volatile("move.w %0,%%sr" :: "d"(s) : "memory"); }
@@ -111,6 +117,7 @@ static u32 wr5_sv(u32 a) { struct unit *u = (struct unit *)a; wreg(u, 5, u->wr5)
 static u32 brk_on_sv(u32 a) { struct unit *u = (struct unit *)a; u->wr5 |= 0x10; return wr5_sv(a); }
 static u32 brk_off_sv(u32 a) { struct unit *u = (struct unit *)a; u->wr5 &= (u8)~0x10; return wr5_sv(a); }
 static u32 dtr_on_sv(u32 a) { struct unit *u = (struct unit *)a; u->wr5 |= 0x80; return wr5_sv(a); }
+static u32 quiet_sv(u32 a) { struct unit *u = (struct unit *)a; wreg(u, 1, 0x00); return 0; }   /* no interrupts */
 static u32 clear_sv(u32 a) { struct unit *u = (struct unit *)a; u->rb_t = u->rb_h; u->err = 0; u->ovr = 0; return 0; }
 static void wr5_tick(struct unit *u) { u16 s = ipl7(); wreg(u, 5, u->wr5); ipl_set(s); }
 
@@ -133,7 +140,8 @@ static u32 chan_sv(u32 a)
 	wreg(u, 3, u->wr3);
 	wreg(u, 5, u->wr5);
 	wreg(u, 15, 0x00);                       /* no ext/status latching: RR0 follows the lines */
-	wreg(u, 1, 0x00);                        /* no interrupts from this channel (polled) */
+	wreg(u, 1, 0x10);                        /* receive interrupt on every character or special condition */
+	wreg(u, 9, 0x0A);                        /* MIE, NV (WR9 is shared by both channels) */
 	*u->ctl = 0x10; *u->ctl = 0x10; *u->ctl = 0x30;      /* reset ext/status (twice), error reset */
 	if (u->nrb) {
 		u->rb = u->nrb; u->rbsize = u->nrbsize; u->nrb = 0;
@@ -149,6 +157,7 @@ static void rx_char(struct unit *u, u8 c, u8 r1, u8 r0)
 {
 	u32 h, nx;
 	mser_rx_c++;
+	if (in_irq) mser_rxi_c++;
 	if (r1 & 0x20) { u->ovr = 1; rx_err(u, SerErr_LineErr); }   /* overrun: characters lost before this one */
 	if (r1 & 0x40) {                                             /* framing error */
 		if (!c && ((r0 | u->rr0) & 0x80)) return;               /* the NUL a break leaves in the FIFO */
@@ -168,7 +177,8 @@ static void rx_char(struct unit *u, u8 c, u8 r1, u8 r0)
 }
 
 void macser_rx(void)                         /* romdev.c dev_tick: every VIA tick, IPL 6, also under dev_lock;
-                                              * vecs.c putc1 while the tick waits on the console */
+                                              * vecs.c putc1 while the tick waits on the console; macser_irq;
+                                              * chip.c during a long blit (IPL 7) */
 {
 	static volatile u8 busy;
 	int k, n;
@@ -206,6 +216,36 @@ void macser_rx(void)                         /* romdev.c dev_tick: every VIA tic
 	busy = 0;
 }
 
+/* SCC interrupt (cart.S scc_irq through vecs.c scc_service, IPL 7): both receive FIFOs into the ring
+ * buffers. RR3 (read through channel A: Z85C30 Product Specification, "Read Register 3") names the
+ * channels with an interrupt pending, B in bits 0-2, A in bits 3-5; a channel without an open unit
+ * gets its interrupts switched off. More than SCC_STORM interrupts between two ticks: master
+ * interrupt enable off, the tick drains alone. Returns the INTREQ bit to dispatch into the Amiga side,
+ * or -1. */
+#define SCC_STORM 2000
+static u32 irq_tick;
+static u8 storm;
+int macser_irq(int ipl)
+{
+	u8 ip;
+	int k;
+	(void)ipl;
+	mser_irq_c++;
+	in_irq = 1;
+	macser_rx();
+	in_irq = 0;
+	*un[0].ctl = 3; ip = *un[0].ctl;
+	for (k = 0; k < 2; k++)
+		if (((ip >> (k ? 0 : 3)) & 7) && !un[k].on) { wreg(&un[k], 1, 0x00); *un[k].ctl = 0x10; *un[k].ctl = 0x30; (void)*un[k].dat; }
+	if (++irq_tick > SCC_STORM && !storm) { storm = 1; wreg(&un[0], 9, 0x00); }
+	/* reset highest IUS, through both channels: qemu (hw/char/escc.c escc_update_irq) drives one line
+	 * per channel with the state of both and updates only the line of the channel a register access
+	 * names, so the other line stays raised after the condition cleared (q800 ORs the lines); on the
+	 * Z85C30 the command acts on the chip and no IUS is set without an interrupt acknowledge cycle */
+	*un[0].ctl = 0x38; *un[1].ctl = 0x38;
+	return -1;
+}
+
 /* move buffered input into a read request (dev_lock held, or the tick with dev_lock clear); 1 = done */
 static int serve(struct unit *u, struct ioser *io)
 {
@@ -233,6 +273,7 @@ static int serve(struct unit *u, struct ioser *io)
 void macser_tick(u32 d)                      /* romdev.c dev_tick: IPL 6, dev_lock clear */
 {
 	int k, n;
+	irq_tick = 0;
 	for (k = 0; k < 2; k++) {
 		struct unit *u = &un[k];
 		struct ioser *io;
@@ -445,6 +486,7 @@ u32 macser_close(u32 base, struct ioser *io)
 	if (u->opens && !--u->opens) {
 		abort_all(u);                                                /* requests left behind (user error) */
 		u->on = 0;
+		rtc_super(quiet_sv, (u32)u);
 		if (!(u->wr5 & 0x80)) rtc_super(dtr_on_sv, (u32)u);         /* HSKo back up */
 		ob = u->rb; osz = u->rbsize; u->rb = 0; u->rbsize = 0;
 	}
@@ -452,6 +494,8 @@ u32 macser_close(u32 base, struct ioser *io)
 	io->s.r.device = 0xFFFFFFFF;
 	dev_leave();
 	if (ob) ex(-210, osz, 0, 0, (u32)ob);
+	if (ob) { puts_("[dev] serial.device unit closed: "); dec_(mser_rx_c); puts_(" characters received, "); dec_(mser_rxi_c);
+	          puts_(" by the receive interrupt, "); dec_(mser_irq_c); puts_(" interrupts\n"); }
 	return 0;
 }
 
@@ -536,7 +580,7 @@ u32 macser_init(void)
 	def_baud = bi < sizeof baudtab / sizeof baudtab[0] ? baudtab[bi] : 9600;
 	puts_("[dev] serial.device 40.1: unit 0 modem port (SCC A), unit 1 printer port (SCC B) ");
 	puts_(unit1_ok ? "available" : "off (debug console on)");
-	puts_(", polled; default baud "); dec_(def_baud); puts_("\n");
+	puts_(", receive interrupt; default baud "); dec_(def_baud); puts_("\n");
 	return dev_add(macser_vectors, ser_name, ser_id, 36);
 }
 
@@ -551,5 +595,6 @@ static const struct dx_ent dx_serial[] = {
 	DX_F(D_S_RXOFF, un, rxoff, DG_SERIAL), DX_F(D_S_TXOFF, un, txoff, DG_SERIAL), DX_F(D_S_STOPPED, un, stopped, DG_SERIAL),
 	DX_F(D_S_RR0, un, rr0, DG_SERIAL), DX_V(D_UNIT1_OK, unit1_ok, DG_SERIAL), DX_V(D_DEF_BAUD, def_baud, DG_SERIAL),
 	DX_V(D_SER_RX, mser_rx_c, DG_SERIAL), DX_V(D_SER_TX, mser_tx_c, DG_SERIAL),
+	DX_V(D_SER_IRQ, mser_irq_c, DG_SERIAL), DX_V(D_SER_RXI, mser_rxi_c, DG_SERIAL), DX_V(D_SER_STORM, storm, DG_SERIAL),
 };
 const struct dx_part dx_part_serial = { dx_serial, DX_N(dx_serial) };
