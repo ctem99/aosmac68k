@@ -104,8 +104,8 @@ int dx_ok(void);
 
 /* options of the command line */
 struct opt {
-	int write, force, motor, floppy, extloop, scan, files, all;
-	u32 cyl, head, secs, unit, addr, val, len, size, debug_set, nextcd;
+	int write, force, motor, floppy, extloop, scan, files, all, tracks;
+	u32 cyl, head, secs, unit, addr, val, len, size, debug_set, nextcd, fmode;   /* fmode: floppy capture (MODE=) */
 	int has_unit, has_debug, has_nextcd;
 	const char *to, *wtest;
 };

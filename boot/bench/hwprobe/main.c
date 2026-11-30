@@ -84,6 +84,7 @@ static int run_line(char *line, int depth)
 		if (sieq(t, T(K_WRITE))) O.write = 1;
 		else if (sieq(t, T(K_FORCE))) O.force = 1;
 		else if (sieq(t, T(K_MOTOR))) O.motor = 1;
+		else if (sieq(t, T(K_TRACKS))) O.tracks = 1;
 		else if (sieq(t, T(K_FLOPPY)) && cmd == K_ALL) O.floppy = O.motor = 1;
 		else if (sieq(t, T(K_EXTLOOP))) O.extloop = 1;
 		else if (sieq(t, T(K_SCAN))) O.scan = 1;
@@ -93,6 +94,7 @@ static int run_line(char *line, int depth)
 		else if (sipre(t, T(K_WRITETEST))) O.wtest = t + slen(T(K_WRITETEST));
 		else if (sipre(t, T(K_CYL))) { if (numopt(t + slen(T(K_CYL)), &O.cyl, t)) return 5; }
 		else if (sipre(t, T(K_HEADK))) { if (numopt(t + slen(T(K_HEADK)), &O.head, t)) return 5; }
+		else if (sipre(t, T(K_FMODE))) { if (numopt(t + slen(T(K_FMODE)), &O.fmode, t)) return 5; }
 		else if (sipre(t, T(K_SECS))) { if (numopt(t + slen(T(K_SECS)), &O.secs, t)) return 5; }
 		else if (sipre(t, T(K_SIZE))) { if (numopt(t + slen(T(K_SIZE)), &O.size, t)) return 5; }
 		else if (sipre(t, T(K_UNIT))) { if (numopt(t + slen(T(K_UNIT)), &O.unit, t)) return 5; O.has_unit = 1; }
