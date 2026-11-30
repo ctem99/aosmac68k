@@ -285,6 +285,10 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MSG_HW_DISPLAY         "Display Mode"
 #define MSG_HW_MACMODE         "Mac Default"
 #define MSG_HW_DISPLAY_INFO    "(Display Mode: used at the next Mac startup after Save)"
+#define MSG_HW_CACHES          "CPU Caches"
+#define MSG_HW_COPYBACK        "Copyback"
+#define MSG_HW_WRITETHROUGH    "Write-Through"
+#define MSG_HW_DATAONLY        "Data Only"
 #define MSG_JOY_TITLE          "Joystick Options"
 #define MSG_JOY_LAYER          "Layer"
 #define MSG_JOY_LAYOUT         "Layout"
@@ -344,6 +348,7 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define SER_CONSOLE_ID        37
 #define SER_BAUD_ID           38
 #define HW_DISPLAY_ID         39
+#define HW_CACHES_ID          40
 
 
 /*****************************************************************************/
@@ -951,6 +956,7 @@ extern void dec_(ULONG v);
 static STRPTR chipLabels[]    = { MSG_HW_ORIGINAL, MSG_HW_ECS, MSG_HW_AGA, NULL };
 static STRPTR memLabels[]     = { MSG_HW_MAXIMUM, MSG_HW_8MB, MSG_HW_CHIPONLY, NULL };
 static STRPTR enableLabels[]  = { MSG_ENABLED, MSG_DISABLED, NULL };
+static STRPTR cacheLabels[]   = { MSG_HW_COPYBACK, MSG_HW_WRITETHROUGH, MSG_HW_DATAONLY, NULL };   /* HWINFO[17] bits 24-25 (cart/chip.c) */
 static STRPTR layerLabels[]   = { MSG_DISABLED, MSG_ENABLED, NULL };
 static STRPTR layoutLabels[]  = { MSG_JOY_1BUTTON, MSG_JOY_2BUTTONS, MSG_JOY_CD32, NULL };
 static STRPTR baudLabels[]    = { "110", "300", "600", "1200", "2400", "4800", "9600", "14400", "19200", "28800", "38400", "57600", NULL };
@@ -959,7 +965,7 @@ static STRPTR joyFunctions[11] = { "Up", "Down", "Left", "Right", "Red", "Blue",
 static const UBYTE keysKeypad[11] = { 0x5B, 0x57, 0x56, 0x58, 0x31, 0x52, 0x4C, 0x41, 0x23, 0x45, 0x4E };   /* raw ADB codes */
 static const UBYTE keysCursor[11] = { 0x3E, 0x3D, 0x3B, 0x3C, 0x31, 0x7C, 0x4C, 0x41, 0x23, 0x45, 0x4E };
 
-static struct Gadget *ourGad[4];
+static struct Gadget *ourGad[5];
 static STRPTR         dmLabels[DM_MAX + 2];
 static ULONG          dmModes[DM_MAX + 1];
 static char           dmText[DM_MAX][24];
@@ -1108,7 +1114,7 @@ struct NewGadget ng;
                                       TAG_DONE);
 
     ng.ng_LeftEdge   = 260;
-    ng.ng_TopEdge    = 137;
+    ng.ng_TopEdge    = 133;
     ng.ng_Width      = 200;
     ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
     ng.ng_GadgetText = MSG_HW_DISPLAY;
@@ -1117,7 +1123,15 @@ struct NewGadget ng;
                                       GTCY_Labels,     dmLabels,
                                       GTCY_Active,     hwDisplay(),
                                       TAG_DONE);
-    PutText(gd,MSG_HW_DISPLAY_INFO,0,163,WIDTH,1);
+
+    ng.ng_TopEdge    = 149;
+    ng.ng_GadgetText = MSG_HW_CACHES;
+    ng.ng_GadgetID   = HW_CACHES_ID;
+    ourGad[4] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     cacheLabels,
+                                      GTCY_Active,     hwValid() ? ((HWINFO[17] >> 24) & 3) % 3 : 0,
+                                      TAG_DONE);
+    PutText(gd,MSG_HW_DISPLAY_INFO,0,173,WIDTH,1);
 
     DrawBevelBox(&screen->RastPort,100,52,440,75,
                                     GT_VisualInfo,  visualInfo,
@@ -1129,8 +1143,10 @@ struct NewGadget ng;
 
 static VOID HwUse(struct GlobalData *gd)
 {
-ULONG c = 0, m = 0, p = 0, d = 0;
+ULONG c = 0, m = 0, p = 0, d = 0, k = 0;
 
+    GT_GetGadgetAttrs(ourGad[4],window,NULL,GTCY_Active,&k,TAG_DONE);
+    HWINFO[17] = (HWINFO[17] & ~0x03000000) | ((k % 3) << 24);
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[1],window,NULL,GTMX_Active,&m,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[2],window,NULL,GTMX_Active,&p,TAG_DONE);
@@ -1315,8 +1331,8 @@ LONG              err = -1;
 
     if (!hwValid() || !lba || !(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
         return;
-    b[0] = 0x414F5343;                     /* 'AOSC', version 2 */
-    b[1] = 2;
+    b[0] = 0x414F5343;                     /* 'AOSC', version 3 */
+    b[1] = 3;
     b[2] = hwChip() + 1;
     b[3] = hwMem();
     b[4] = (HWINFO[17] >> 8) & 3;          /* bit 0 P96 off, bit 1 joystick layer on */
@@ -1330,6 +1346,10 @@ LONG              err = -1;
     for (i = 0; i < 13; i++)
         s2 += b[i];
     b[13] = ~s2;
+    b[14] = ((HWINFO[17] >> 24) & 3) | (((HWINFO[17] >> 20) & 7) << 4);   /* CPU Caches, floppy drives */
+    for (s2 = 0, i = 0; i < 15; i++)
+        s2 += b[i];
+    b[15] = ~s2;
     CopyMem((APTR)tag,(UBYTE *)b + 64,sizeof(tag));
     if (mp = CreateMsgPort())
     {

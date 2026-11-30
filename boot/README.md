@@ -101,7 +101,8 @@ button state over in HWINFO[22]): the cartridge's fork of Kickstart 3.1's Early 
 (cart/bootmenu/, built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module)
 opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory
 Maximum/8 MB/Chip Only, Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
-video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Joystick Options (keyboard joystick on port 2:
+video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM, CPU Caches
+Copyback/Write-Through/Data Only: see "68000 compatibility"), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
 lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
 baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
@@ -150,6 +151,28 @@ table", at address 0 as on a 68000.
 - Limits: a handler entered through a frame a program builds by hand for a 68000 (6 bytes, then RTE)
   fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
   installed through vbr_tab, loops.
+
+## 68000 compatibility
+
+Programs written for a 68000 (games from floppies) meet a 68040 here. Each rule below applies only
+while the Amiga vector table holds exec's handler for that exception; a program's own handler gets
+its exceptions as on any 68040 (cart/m68k.c).
+
+- MOVE from SR in user mode (allowed on a 68000, a privilege violation from the 68010 on): carried out,
+  the program goes on after the instruction.
+- RTE of a frame a program built for a 68000 (SR and PC, 6 bytes): when the word a 68040 reads as the
+  format is invalid (format error, vector 14), the RTE is finished as a 68000 does it.
+- The same frame with a word that reads as format 0 is taken without an exception and leaves the stack
+  2 bytes off. The usual way to build it in an interrupt handler (pea d16(pc) / move.w sr,-(sp) and a
+  jump: Laser Squad's keyboard interrupt calls its music routine so) is rewritten when the cartridge
+  first enters a program's interrupt handler: a JSR to a stub that pushes a format 0 word first. The
+  console says "68000 interrupt frame built by hand at $...".
+- CPU Caches (Early Startup Control ▸ Hardware Options): Copyback (default, fastest), Write-Through
+  (RAM pages write-through: code a program writes is fetched as written once the instruction cache
+  misses) or Data Only (write-through and the instruction cache off: self-modifying code as on a
+  68000). The caches are pushed at the end of every disk DMA, where a loader brings in code. Exec's
+  CacheControl can switch the caches on again later; Kickstart's own Boot Options ▸ Disable CPU
+  Caches switches both caches off.
 
 ## Shut Down
 
@@ -230,6 +253,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
 | release | Mac ROM, single image | make RELEASE=1 with the trace scan clean (binaries and image), Workbench screen = tests/ref/release.ppm.gz, no serial output |
 | hwprobe | Mac ROM | bench/hwprobe SYSTEM, CART, TEST and SCSI from S:User-Startup: the four reports in S:Probe, all 10 blitter patterns pass, serial.device answers afterwards, no [alert]/[exc] |
+| cpu | -kernel | bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a format error (entered through vector 14: qemu's RTE takes any format), vectors written at VBR (TRAP #15, level 4), every check ok, no [alert]/[exc] |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in

@@ -634,6 +634,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 						static u32 said[8];
 						if (disp_prog && said[alev[b]] != h) {
 							said[alev[b]] = h;
+							m68k_patch_handler(h);
 							puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
 						}
 					}
@@ -838,6 +839,10 @@ u32 exc_report(u32 frame)
 {
 	u16 sr = *(volatile u16 *)frame, fv = *(volatile u16 *)(frame + 6);
 	u32 pc = *(volatile u32 *)(frame + 2), v = (fv & 0xfff) >> 2;
+	{
+		int c = m68k_compat(frame, v);                 /* 68000 compatibility (m68k.c) */
+		if (c >= 0) return (u32)c;
+	}
 	/* exec Supervisor() raises a privilege violation on purpose at "ori.w #$2000,sr" (007C 2000) */
 	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return vbr_amiga[8];
 	/* reported while the Amiga table holds exec's handler: a program's own handler expects it */
@@ -1026,6 +1031,7 @@ static void boot_settings(void)
 	joy_layout = (u8)((f >> 12) & 3);
 	if (joy_layout > 2) joy_layout = 2;
 	joy_on = (f >> 9) & 1;
+	cache_mode = (int)((f >> 24) & 3) % 3;           /* CPU Caches (chip.c) */
 	/* the loader's reading of the Mac mouse button holds for the takeover only; after a ColdReboot the
 	 * live ADB state carried over by cart_state counts */
 	if (!cart_restart && (HWINFO[22] & 2)) { mouse_left = 1; puts_("[vecs] Mac mouse button held at takeover\n"); }   /* its release is an ADB change */
@@ -1033,7 +1039,8 @@ static void boot_settings(void)
 	puts_("[vecs] boot settings ("); puts_(src_name[(f >> 16) & 3]); puts_("): chip set "); puts_(cs_name[f & 3]);
 	puts_(", fast RAM "); if (fast_limit == 0xFFFFFFFF) puts_("all"); else { dec_(fast_limit >> 10); puts_(" KB max"); }
 	puts_(rtg_off ? ", P96 Mac.card off" : ", P96 Mac.card on"); puts_(", joystick layer ");
-	puts_(joy_on ? "on" : "off"); puts_(", layout "); puts_(joy_layout == 2 ? "CD32\n" : joy_layout == 1 ? "2 Buttons\n" : "1 Button\n");
+	puts_(joy_on ? "on" : "off"); puts_(", layout "); puts_(joy_layout == 2 ? "CD32" : joy_layout == 1 ? "2 Buttons" : "1 Button");
+	puts_(cache_mode == 2 ? ", caches Data Only\n" : cache_mode ? ", caches Write-Through\n" : ", caches Copyback\n");
 }
 
 void vecs_init(void)
