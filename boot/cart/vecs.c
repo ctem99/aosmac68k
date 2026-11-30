@@ -1014,7 +1014,7 @@ static void add_mem(u32 lo, u32 size)
 	register u32 a6 __asm__("a6") = *(volatile u32 *)4;
 	__asm__ volatile("jsr -618(%%a6)" : "+d"(d0), "+d"(d1), "+a"(a0), "+a"(a1) : "d"(d2), "a"(a6) : "memory", "cc");
 }
-/* Memory figures for the Early Startup Control's Memory Options page (cart/bootmenu/bootmenu.c reads
+/* Memory figures for the Early Startup Control's Memory page (cart/bootmenu/bootmenu.c reads
  * them in the same layout): the RAM ranges the Mac reported and the part of each the MMU maps, the
  * framebuffer if it lies in RAM, and every range fast RAM may take (lo, hi) with the bytes added from
  * lo under the boot settings' limit; entry 0 is exec's $C00000 memory. */

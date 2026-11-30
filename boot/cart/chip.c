@@ -43,7 +43,7 @@ u16 dmacon = 0x0200;                              /* DMAEN: exec sets it before 
 u32 blits_c, wfaults_c, cmfaults_c, bigblits_c;    /* bigblits_c: blits started by BLTSIZH (ECS/AGA) */
 
 /* Chip set presented to the OS: chip_set CS_OCS 0, CS_ECS 1, CS_AGA 2. The build gives the default
- * (make: AGA, -DCHIPSET_AGA; make ocs: OCS); the Early Startup Control's Hardware Options (HWINFO[17], bootcfg.h)
+ * (make: AGA, -DCHIPSET_AGA; make ocs: OCS); the Early Startup Control's Hardware page (HWINFO[17], bootcfg.h)
  * replaces it at run time through chip_select() in vecs_init, before graphics.library starts.
  * chip_aga: the AGA register semantics below and in the renderer (Lisa palette banks/LOCT, FMODE,
  * BPU3, BPLCON4, sprite SH0/SH1), so OCS and ECS treat writes to $10C/$1FC and BPU3 as those chip

@@ -32,7 +32,7 @@
  * before a toggle goes where the press went. Turning the layer off releases every direction and
  * button. The CD32 pad's serial protocol (programs clocking the pad's shift register through CIA-A
  * PRA bit 7 and POTGO themselves) is not emulated.
- * Default keys (the "Keypad Keys" preset of Joystick Options): keypad 8/5/4/6 up/down/left/right,
+ * Default keys (the "Keypad Keys" preset of the Joystick page): keypad 8/5/4/6 up/down/left/right,
  * Space red, keypad 0 blue, keypad Enter green, keypad . yellow, P play, keypad + forward,
  * keypad - reverse. */
 #include "vecs.h"
