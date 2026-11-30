@@ -11,7 +11,11 @@
  *  - mouse: JOY0DAT counters (Y high byte, X low byte), button 1 = CIA-A PRA bit 6 (low = down),
  *    buttons 2/3 = POTINP bits 10/8 (low = down) (rawinput/gameint.asm g1Button, g23Buttons).
  * Key map: ADB codes as Linux adbhid.c adb_to_linux_keycodes[], placed on the Amiga raw codes of
- * the same key positions. Command -> Amiga, Option -> Alt, Control+click -> right button.
+ * the same key positions. Command -> Right Amiga, Option -> Alt, Control+click -> right button.
+ * Left Amiga: F11 ($67). ADB keyboards send $37 for both Command keys (qemu too: meta_l and meta_r),
+ * so Command cannot be split into the two Amiga keys, and the right-Command code $7E that the table
+ * also maps is never sent; without F11, Left Amiga combinations (Left Amiga + M/N screen depth,
+ * + V/B requesters) could not be typed at all. F11 is not on any Amiga keyboard.
  *
  * Joystick layer (port 2): Command + Control + J toggles it (that J press and its release are
  * consumed; boot settings HWINFO[17] bit 9 turn it on at startup). While it is on, the keys in
@@ -55,7 +59,7 @@ static const u8 adb2ami[128] = {
 	/* 30 */ 0x42, 0x40, 0x00, 0x41, 0x43, 0x45, 0x63, 0x67, 0x60, 0x62, 0x64, 0x4F, 0x4E, 0x4D, 0x4C, 0xFF,
 	/* 40 */ 0xFF, 0x3C, 0xFF, 0x5D, 0xFF, 0x5E, 0xFF, 0x5A, 0xFF, 0xFF, 0xFF, 0x5C, 0x43, 0xFF, 0x4A, 0xFF,
 	/* 50 */ 0xFF, 0x5B, 0x0F, 0x1D, 0x1E, 0x1F, 0x2D, 0x2E, 0x2F, 0x3D, 0xFF, 0x3E, 0x3F, 0xFF, 0xFF, 0xFF,
-	/* 60 */ 0x54, 0x55, 0x56, 0x52, 0x57, 0x58, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x59, 0xFF, 0xFF,
+	/* 60 */ 0x54, 0x55, 0x56, 0x52, 0x57, 0x58, 0xFF, 0x66, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x59, 0xFF, 0xFF,
 	/* 70 */ 0xFF, 0xFF, 0x5F, 0xFF, 0xFF, 0x46, 0x53, 0xFF, 0x51, 0xFF, 0x50, 0x61, 0x65, 0x63, 0x66, 0xFF,
 };
 
@@ -108,6 +112,9 @@ static void key_event(u8 code)
 		owner[k] = 1;
 	}
 	a = adb2ami[k];
+#ifdef KEYLOG                       /* test builds (make KEYLOG=1): every key event on the console */
+	puts_("[key] adb "); hex(code, 2); puts_(" amiga "); hex((u32)(a | up), 2); puts_("\n");
+#endif
 	if (a == 0xff) return;
 	if ((u8)(kq_head + 1) % 32 != kq_tail) { kq[kq_head] = (u8)(a | up); kq_head = (u8)((kq_head + 1) % 32); }
 	adb_keys_c++;
@@ -198,13 +205,24 @@ static void adb_input(const u8 *b, int len)
 	if ((b[0] & 0x0f) != 0x0c || len < 3) return;        /* Talk R0 replies only */
 	if (addr == 2) { key_event(b[1]); key_event(b[2]); }
 	if (addr == 3) {
-		int down = !(b[1] & 0x80), down2 = !(b[2] & 0x80);    /* button 2: two-button ADB mice */
-		if (down != (mouse_left | mouse_right)) adb_btn_c++;
+		/* button 1 drives the Amiga button chosen at its press (Control held: right) until its
+		 * release; button 2 (two-button ADB mice, qemu's right button) is the right button on its
+		 * own. Both are tracked separately: before, right released while left was held stayed down
+		 * until left was released too, and left pressed while right was held (Intuition's menu
+		 * multi-select) was never seen. */
+		static u8 b1;                                       /* 0 up, 1 = Amiga left, 2 = Amiga right */
+		int down = !(b[1] & 0x80), down2 = !(b[2] & 0x80);
+		if (down != (b1 != 0)) adb_btn_c++;
 		mouse_y = (u8)(mouse_y + s7(b[1]));
 		mouse_x = (u8)(mouse_x + s7(b[2]));
-		if (down) { if (!mouse_left && !mouse_right) { if (ctrl_down) mouse_right = 1; else mouse_left = 1; } }
-		else { mouse_left = 0; mouse_right = down2; }
-		if (down2) mouse_right = 1;
+		if (!down) b1 = 0;
+		else if (!b1) b1 = ctrl_down ? 2 : 1;
+		mouse_left = b1 == 1;
+		mouse_right = b1 == 2 || down2;
+#ifdef KEYLOG
+		{ static u8 lb = 0xff; u8 nb = (u8)(mouse_left | mouse_right << 1);
+		  if (nb != lb) { lb = nb; puts_("[btn] left "); hex(mouse_left, 1); puts_(" right "); hex(mouse_right, 1); puts_("\n"); } }
+#endif
 		adb_mouse_c++;
 	}
 }

@@ -12,6 +12,8 @@ RELFLAGS = $(if $(filter 1,$(RELEASE)),-DRELEASE)
 # release builds scan what they produce (tests/scan.py, "Trace scan" below); a hit fails the build
 SCAN     = $(if $(filter 1,$(RELEASE)),$(PY) tests/scan.py,@true)
 CFLAGS += $(RELFLAGS)
+# make KEYLOG=1 O=out/keylog: test build that logs every ADB key and mouse-button change (cart/adb.c)
+CFLAGS += $(if $(filter 1,$(KEYLOG)),-DKEYLOG)
 # Output directory and chip set. "make" = $(O)/ with the AGA chip set presented (Alice/Lisa ids,
 # -DCHIPSET_AGA); "make ocs" = the same sources with the OCS chip set: a separate BlueSCSI image,
 # out/ocs/HD00_512.hda (and out/ocs/vecs.elf).
