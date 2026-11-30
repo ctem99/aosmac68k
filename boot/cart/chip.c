@@ -88,7 +88,7 @@ static struct mm_tab mt;              /* the full tables (memmap.h) */
 static u32 cells_phys, zero_phys, scratch_phys;   /* custom chip cells, zero page, scratch page */
 u32 mmu_mapped[MM_MAXX];              /* bytes the full tables map of each extent of the layout */
 static volatile u32 *pte_custom;     /* page descriptor of $DFF000 */
-extern void mmu_on(u32 root, u32 tt0, u32 tt1);
+extern void mmu_on(u32 srp, u32 urp, u32 tt0, u32 tt1);
 extern void acc_fault(void), trace_hook(void);
 extern u32 acc_orig, trace_orig;
 
@@ -639,6 +639,50 @@ void chip_init(void)
 	build_filltab();
 }
 
+/* 24-bit addressing (HWINFO[17] bit 28, MM_A24; turned on with a 68000/68010/68EC020 CPU choice):
+ * programs of that time keep flags in the top byte of addresses, which a 68000 ignores. The user
+ * tables (URP) map every 16 MB of the address space onto the low 16 MB: one pointer table whose 128
+ * entries are the full tables' entries for 0-16 MB, twice, under every root entry. Supervisor mode
+ * keeps the full tables (SRP) and the TT registers turn supervisor only (S field 01, M68040 UM
+ * 3.3.1), so user-mode accesses above 16 MB go through the user tables too. The Mac I/O and video
+ * pages that task-level drivers use (macscsi.device, serial.device, audio.device: $50F00000-$50F3FFFF;
+ * Mac.card: the video RAM $F9000000-$F91FFFFF and the DAFB registers $F9800000-$F983FFFF) are mapped
+ * at their own addresses in the user tables, noncachable serialized: a top byte of $50 or $F9 does
+ * not mirror. RAM above 16 MB is not given to exec then (vecs.c add_fast_ram). Returns the user root
+ * table, 0 when the room ran out. */
+int mmu_a24;
+static u32 mmu_user_tables(void)
+{
+	volatile u32 *root = (volatile u32 *)mt.w, *ur, *p24, *pio, *pvid, *src;
+	u32 urp, x24, xio, xvid, i, k;
+	static const u32 io[3][2] = { { 0x50F00000u, 0x50F40000u }, { 0xF9000000u, 0xF9200000u }, { 0xF9800000u, 0xF9840000u } };
+	if (!(root[0] & 2) || !(urp = mm_alloc(&mt, 512)) || !(x24 = mm_alloc(&mt, 512)) || !(xio = mm_alloc(&mt, 512)) || !(xvid = mm_alloc(&mt, 512)))
+		return 0;
+	src = MM_TW(&mt, root[0] & ~0x1FFu);
+	ur = MM_TW(&mt, urp); p24 = MM_TW(&mt, x24); pio = MM_TW(&mt, xio); pvid = MM_TW(&mt, xvid);
+	for (i = 0; i < 128; i++) {                    /* through a register: net/chkautoinc.py */
+		u32 v = src[i & 63];
+		__asm__ volatile("" : "+d"(v));
+		p24[i] = v; pio[i] = v; pvid[i] = v;
+		ur[i] = x24 | 2;
+	}
+	ur[0x50000000u >> 25] = xio | 2;
+	ur[0xF9000000u >> 25] = xvid | 2;
+	for (k = 0; k < 3; k++) {
+		volatile u32 *ptr = k ? pvid : pio;
+		u32 a;
+		for (a = io[k][0]; a < io[k][1]; a += 0x40000) {
+			u32 pt = mm_alloc(&mt, 256);
+			volatile u32 *d;
+			if (!pt) return 0;
+			d = MM_TW(&mt, pt);
+			for (i = 0; i < 64; i++) d[i] = (a + i * 0x1000) | MM_NCS;
+			ptr[(a >> 18) & 127] = pt | 2;
+		}
+	}
+	return urp;
+}
+
 /* page descriptor slot of logical a in the full tables (tables taken as needed); 0: no room */
 static volatile u32 *mmu_pte(u32 a) { return mm_slot(&mt, a, 1); }
 
@@ -696,7 +740,13 @@ int mmu_enable(void)
 	pte_vbr = mmu_pte((u32)vbr_tab);
 	*pte_vbr |= MM_WP;
 	*mmu_pte(0x00DFB000) = mm_phys(r, (u32)vbr_tab & ~0xFFFu) | MM_CB;
-	mmu_on(mt.p, MM_TT0, MM_TT1);
+	{
+		u32 urp = 0;
+		if (mmu_a24 && !(urp = mmu_user_tables())) puts_("[mmu] no room for the 24-bit user tables\n");
+		if (urp) puts_("[mmu] 24-bit addressing in user mode: every 16 MB maps the low 16 MB\n");
+		mmu_on(mt.p, urp ? urp : mt.p, urp ? MM_TT0_SUPER : MM_TT0, urp ? MM_TT1_SUPER : MM_TT1);
+		if (!urp) mmu_a24 = 0;
+	}
 	cw = (volatile u16 *)0x00DFE000;
 	vbr_w = (volatile u32 *)0x00DFB000;
 	ciaa_p = (volatile u8 *)0x00DFD001; ciab_p = (volatile u8 *)0x00DFC000;

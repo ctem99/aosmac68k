@@ -71,6 +71,9 @@
  * modes (S field 1x), noncachable serialized (CM 10) */
 #define MM_TT0          0x403FC040u
 #define MM_TT1          0x807FC040u
+#define MM_TT0_SUPER    0x403FA040u    /* the same, supervisor only (S field 01): 24-bit addressing */
+#define MM_TT1_SUPER    0x807FA040u
+#define MM_A24          0x10000000u    /* HWINFO[17] bit 28 (settings block [14] bit 12): 24-bit addressing */
 
 /* page descriptor attributes (M68040 UM 3.2.3): PDT 01 resident, CM bits 6-5, W bit 2 */
 #define MM_CB   0x21u            /* copyback: RAM only the CPU reads and writes */

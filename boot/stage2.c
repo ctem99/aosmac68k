@@ -683,6 +683,9 @@ void stage2_main(u32 base, u32 scsi_id)
 		/* the chip RAM size the layout has (memmap.h): a ColdReboot lays out again when it differs */
 		if (mm_chip_bytes((hwinfo[17] >> MM_CHIP_SHIFT) & 15) != mrec->chip)
 			hwinfo[17] = (hwinfo[17] & ~0x0F000000u) | (mm_chip_code(mrec->chip) << MM_CHIP_SHIFT);
+#ifdef MMA24
+		hwinfo[17] |= MM_A24;             /* test builds (make S2FLAGS=-DMMA24): 24-bit addressing on */
+#endif
 		kv("[s2] automatic settings ", m); puts_(", Paula level "); dec(x[3]); puts_("\n");
 	}
 	kv("[s2] HWINFO boot settings [17] ", hwinfo[17]); kv(" [18] ", hwinfo[18]); kv(" keys ", hwinfo[19]); kv(" ", hwinfo[20]);

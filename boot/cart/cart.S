@@ -290,22 +290,24 @@ super_flush:			/* void super_flush(void): push and invalidate both caches */
 	rte
 
 /* 68040 MMU on (through Supervisor, since resident init runs in user mode):
- * void mmu_on(u32 root, u32 tt0, u32 tt1): URP=SRP=root, DTT0=ITT0=tt0, DTT1=ITT1=tt1, TC=$8000 (E, 4K) */
+ * void mmu_on(u32 srp, u32 urp, u32 tt0, u32 tt1): SRP=srp, URP=urp, DTT0=ITT0=tt0, DTT1=ITT1=tt1,
+ * TC=$8000 (E, 4K) */
 	.globl	mmu_on
 mmu_on:
-	movem.l	%d2-%d3/%a5-%a6, -(%sp)
-	move.l	20(%sp), %d0
-	move.l	24(%sp), %d2
-	move.l	28(%sp), %d3
+	movem.l	%d2-%d4/%a5-%a6, -(%sp)
+	move.l	24(%sp), %d0
+	move.l	28(%sp), %d4
+	move.l	32(%sp), %d2
+	move.l	36(%sp), %d3
 	move.l	4.w, %a6
 	lea	1f(%pc), %a5
 	jsr	-30(%a6)
-	movem.l	(%sp)+, %d2-%d3/%a5-%a6
+	movem.l	(%sp)+, %d2-%d4/%a5-%a6
 	rts
 1:	ori.w	#0x0700, %sr
 	cpusha	%bc
 	pflusha
-	movec	%d0, %urp
+	movec	%d4, %urp
 	movec	%d0, %srp
 	movec	%d2, %dtt0
 	movec	%d2, %itt0

@@ -12,6 +12,7 @@
 #include "../memmap.h"
 #define MREC ((struct mm_rec *)MM_REC_ADDR)
 extern u32 mmu_mapped[];              /* chip.c */
+extern int mmu_a24;                   /* chip.c: 24-bit addressing in user mode */
 extern void mmu_boot(u32 root);       /* cart.S */
 extern struct dx_tab dx_tab;
 void crash_exc(u32 frame, u32 vec), crash_alert(u32 num, u32 caller), crash_tick(void);   /* crash.c */
@@ -1235,7 +1236,7 @@ static void add_fast_ram(void)
 			lo = (a + 15) & ~15u; hi = end & ~15u;
 			if (hi > lo && hi - lo >= 0x1000) {
 				take = hi - lo;
-				if (total >= fast_limit) take = 0;
+				if (total >= fast_limit || (mmu_a24 && lo >= MM_LOW16)) take = 0;   /* 24-bit: user mode cannot reach it */
 				else if (take > fast_limit - total) take = (fast_limit - total) & ~0xFFFu;   /* boot settings cap */
 				if (take < 0x1000) take = 0;
 				mi_add(lo, hi, take);
@@ -1294,6 +1295,7 @@ static void boot_settings(void)
 	if (!have_hw || HWINFO[1] < 3) return;
 	if (f & 3) chip_select((int)(f & 3) - 1);
 	fast_limit = HWINFO[18];
+	mmu_a24 = (HWINFO[17] & MM_A24) != 0;
 	rtg_off = (f >> 8) & 1;
 	for (i = 0; i < JOY_N; i++) joy_keys[i] = (u8)(HWINFO[19 + i / 4] >> (24 - 8 * (i % 4)));
 	joy_layout = (u8)((f >> 12) & 3);

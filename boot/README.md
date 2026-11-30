@@ -238,6 +238,14 @@ a saved size places the block above it at the next Mac startup. Below 2 MB chip 
 raises exec's sizing bound (coldstart.asm LOC_MEM_UPPER) and the custom chips' DMA pointers address
 the whole chip RAM (vecs.h chip_mask). Test build: `make S2FLAGS=-DMMCHIP=<bytes>`.
 
+24-bit addressing (HWINFO[17] bit 28, settings block [14] bit 12; set by the CPU Options page with a
+68000, 68010 or 68EC020 choice): the user-mode tables map every 16 MB of the address space onto the
+low 16 MB, so programs that keep flags in the top byte of addresses run as on those CPUs (cart/chip.c
+mmu_user_tables). Supervisor mode keeps the full tables; the TT registers become supervisor only. The
+Mac I/O and video pages the task-level drivers use ($50F00000-$50F3FFFF, $F9000000-$F91FFFFF,
+$F9800000-$F983FFFF) keep their own addresses in user mode; fast RAM above 16 MB is not used. Test
+build: `make S2FLAGS=-DMMA24`.
+
 The limit counts exec's $C00000 memory first: below the size of that memory the extension sets the
 upper bound of exec's sizing of it to the limit in whole 256 KB blocks, and Chip Only skips the
 sizing (cart/vecs.c patch_extmem).

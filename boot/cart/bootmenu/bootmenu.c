@@ -2604,7 +2604,8 @@ struct PickRec   *pr;
         s2 += b[i];
     b[13] = ~s2;
     b[14] = ((HWINFO[17] >> 20) & 7) << 4    /* machine settings: floppy drives, chip RAM size */
-          | ((HWINFO[17] >> 24) & 15) << 8;
+          | ((HWINFO[17] >> 24) & 15) << 8          /* 24-bit addressing (CPU Options) */
+          | ((HWINFO[17] >> 28) & 1) << 12;
     for (s2 = 0, i = 0; i < 15; i++)
         s2 += b[i];
     b[15] = ~s2;
