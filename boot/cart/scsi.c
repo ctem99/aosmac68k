@@ -870,6 +870,7 @@ void scsi_init(void)
 		u32 act = 0;
 		if ((boot_pri_for((int)i) == 0) != (pass == 0)) continue;
 		if (!u->present || u->type != 0 || u->bsize != 512) continue;
+		if (u->blocks == 1760) continue;              /* an ADF image: a floppy disk (cart/floppy/trackdisk.c) */
 		if (rw_blocks((int)i, 0, 0, 1, blk, &act)) continue;
 		if (blk[0] == 'D' && blk[1] == 'O' && blk[2] == 'S') {
 			ndh += mount_part((int)i, 0, u->blocks, ((u32)blk[0] << 24) | ((u32)blk[1] << 16) | ((u32)blk[2] << 8) | blk[3], ndh);
