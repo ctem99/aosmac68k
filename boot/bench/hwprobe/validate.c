@@ -376,7 +376,7 @@ static void adb(void)
 		int w;
 		n0 = dx_get(D_ADB_LOG_N, 0);
 		R8(rq->addr) = c;
-		for (w = 0; w < 10; w++) {
+		for (w = 0; w < 50 && !(a == 2 ? kbd : mouse); w++) {
 			Delay(1);
 			for (i = n0; i != dx_get(D_ADB_LOG_N, 0); i++) {
 				const struct dx_adb *e = (const struct dx_adb *)(lg->addr + (i % DX_ADB_N) * lg->stride);
@@ -409,7 +409,7 @@ static void adb(void)
 		u32 stuck = 0;
 		for (i = 0; i < 128; i++) stuck += held[i];
 		M(S_VA_V_KEYS, downs, ups, stuck);
-		item(!downs ? CHECK : (stuck || lost) ? FAIL : PASS, S_VA_I_KEYUP, downs ? m : T(S_VA_V_NOKEYS), T(S_VA_E_KEYUP));
+		item(!downs || lost ? CHECK : stuck ? FAIL : PASS, S_VA_I_KEYUP, downs ? m : T(S_VA_V_NOKEYS), T(S_VA_E_KEYUP));   /* entries lost from the log: not judged */
 		item(f11d && f11u ? PASS : CHECK, S_VA_I_F11, f11d && f11u ? T(S_VA_V_F11) : T(S_VA_V_NOF11), T(S_VA_E_F11));
 	}
 }

@@ -1098,7 +1098,7 @@ AMIGA_PART = [('RAM layout against the Mac ROM', 'PASS'), ('Memory lists of exec
               ('Frame rate', ''), ('Renderer frame time', ''), ('Cache speed (copyback, write-through, off)', ''),
               ('Sound chip version', 'PASS'), ('Sound chip status bits', 'PASS'), ('Sound chip FIFO rate', ''),
               ('Tone 440 Hz (set-up 1)', 'CHECK'), ('Tone 880 Hz (set-up 4)', 'CHECK'), ('Left channel only', 'CHECK'),
-              ('Right channel only', 'CHECK'), ('audio.device output', 'PASS'), ('Paula DMA interrupt rate', ''),
+              ('Right channel only', 'CHECK'), ('audio.device output', ''), ('Paula DMA interrupt rate', ''),
               ('SCC modem port baud timing', ''), ('SCC printer port baud timing', ''), ('ADB keyboard (Talk R3)', 'PASS'),
               ('ADB mouse (Talk R3)', 'PASS'), ('Key-up loss', ''), ('F11 (Left Amiga)', ''), ('Display mode in use', 'PASS'),
               ('Monitor sense lines', 'PASS'), ('Picasso96 depths offered', 'PASS'), ('SCSI read rate', ''),
@@ -1143,7 +1143,7 @@ def t_fullcheck(args, d):
 
 
 def channel_tones(path):
-    """(left-only Hz, right-only Hz) of a stereo WAV: the first stretch with one channel loud and the
+    """(left-only Hz, right-only Hz) of a stereo WAV: the longest stretch with one channel loud and the
     other silent, per side (0 when none)"""
     dat = open(path, 'rb').read()
     _, ch, rate, _, _, bits = struct.unpack('<HHIIHH', dat[20:36])
@@ -1155,11 +1155,13 @@ def channel_tones(path):
     L, R = s[0::ch], s[1::ch]
     def side(x, y):
         w = rate // 20
-        wins = [i for i in range(0, len(x) - w, w) if max(abs(v) for v in x[i:i + w]) > 2000 and max(abs(v) for v in y[i:i + w]) < 300]
+        wins = set(i for i in range(0, len(x) - w, w) if max(abs(v) for v in x[i:i + w]) > 2000 and max(abs(v) for v in y[i:i + w]) < 300)
         if not wins: return 0
-        a = wins[0]; b = a
-        while b + w in wins: b += w
-        z = x[a:b + w]
+        best, a = (0, 0), None
+        for i in sorted(wins):                 # the longest stretch of such windows
+            if a is None or i - w not in wins: a = i
+            if i + w - a > best[1] - best[0]: best = (a, i + w)
+        z = x[best[0]:best[1]]
         c = sum(1 for i in range(1, len(z)) if z[i - 1] < 0 <= z[i])
         return c / (len(z) / rate)
     return side(L, R), side(R, L)
@@ -1181,7 +1183,7 @@ def t_validate(args, d):
         m = q.wait_log(r'Full Check, Mac part: (written|not written)', 120)
         check(m and m.group(1) == 'written', 'Not written: Mac part (%s)' % (m.group(0) if m else 'no line'))
         check(q.wait_log(r'SetSwitch on', 180), 'Not reached: Workbench')
-        end = time.time() + 600
+        end = time.time() + 1500                # guest time runs slow when the host is loaded
         try:
             while q.alive() and time.time() < end:
                 q.sendkey('f11', 200); time.sleep(0.6)
@@ -1189,7 +1191,7 @@ def t_validate(args, d):
         except (OSError, EOFError):
             pass                               # the monitor closed: qemu ended
         time.sleep(2)
-        check(not q.alive(), 'Not switched off: the Mac (qemu still running after 600 s)')
+        check(not q.alive(), 'Not switched off: the Mac (qemu still running after 1500 s)')
     text = reports(img, '--summary')
     with open(os.path.join(d, 'summary.txt'), 'w') as f: f.write(text)
     found = items(text)

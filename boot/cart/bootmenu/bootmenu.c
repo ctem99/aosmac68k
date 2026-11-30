@@ -1334,7 +1334,7 @@ __asm__(
 "	move.l	#0x40800000,%a0\n"
 "	jmp	0x0A(%a0)\n");
 
-static VOID FullCheckPage(struct GlobalData *gd, STRPTR note)
+static __attribute__((noinline)) VOID FullCheckPage(struct GlobalData *gd, STRPTR note)
 {
 struct NewGadget ng;
 
@@ -1359,7 +1359,7 @@ struct NewGadget ng;
     CompletePage(gd);
 }
 
-static VOID FullCheckRestart(struct GlobalData *gd)
+static __attribute__((noinline)) VOID FullCheckRestart(struct GlobalData *gd)
 {
 ULONG tab[128], s = 0, i;
 
