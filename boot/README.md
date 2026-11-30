@@ -34,6 +34,8 @@ exec (DESIGN.md D3, D4).
 - Screen: stage 2 paints black bands near the top as it progresses (1: screen found, 2: checks
   passed, 3: takeover; a fourth band below them: Mac profile written, "Machine reports"). Three bands
   lower down mean it stopped before the takeover; serial says why.
+- Keys held at the Mac startup or during stage 2's 3 s countdown: P the Mac profile ("Machine
+  reports"), F the Full Check's Mac part ("Full check"), D the hardware test ("Hardware test").
 - SysError IDs from stage 1: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read,
   105 SCSI status, 106 payload magic.
 
@@ -107,7 +109,8 @@ video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the vi
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
 lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
 baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
-them. Save also writes them to the reserved last block of the AOS31_Payload partition (bootcfg.h),
+them. Full Check... (left column) opens the Full Check page, whose Restart restarts the Mac into the
+Full Check ("Full check"). Save also writes them to the reserved last block of the AOS31_Payload partition (bootcfg.h),
 which stage 2 reads at every Mac startup. Display Mode takes effect there: stage 2 sets the depth
 through the video driver (cscSetMode); another resolution of the display's mode family (e.g. VGA /
 SuperVGA) is set as the driver's default (cscSetDefaultMode) and the Mac restarts once into it. A mode
@@ -484,6 +487,9 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
 | auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
+| fullcheck | Mac ROM | Early Startup Control ▸ Full Check..., Restart: the Mac restarts, stage 2 runs the Mac part, AmigaOS starts and S:User-Startup's `HWProbe VALIDATE PENDING` the AmigaOS part; both parts' items in Full check.txt (reports.py --summary, 14 Mac and 38 AmigaOS items with their expected status), the one-shot flag cleared |
+| validate | Mac ROM | F held: the Mac part; `HWProbe VALIDATE PENDING KEYS=20 WRITE POWEROFF` with F11 and Shift sent: F11, key-up loss and the scratch write test pass, left-only 440 Hz and right-only 880 Hz on qemu's WAV output (±10 %), qemu ends (soft power off) |
+| hwtest | Mac ROM | D held: the hardware test; Hardware test.txt with 32 items passing, the tones per channel on the WAV output, a key restarts the Mac (a second stage 2 start) |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
@@ -561,10 +567,14 @@ Probe sets:
 | `REPORTS` | the report table and the Mac profile, diagnostics and crash report files of the boot disk, copied into S:Probe (text with LF line ends) | none |
 | `SNAPSHOT` | levels 1 and 2 as recorded on the boot disk, then SYSTEM, SOFTWARE, CART, CPU, REGS ALL, TIMERS, ADB, SCSI, DAYNA and FLOPPY (no motor); also written to Snapshot.txt on the HFS partition ("Machine reports") | Snapshot.txt on the boot disk |
 | `PROFILE [ALWAYS\|KEY] [WRITE]` | when stage 2 collects the Mac profile: at every Mac startup or with P held | `WRITE`: the report table's flag |
+| `VALIDATE [WRITE] [KEYS=n] [POWEROFF] [PENDING]` | the Full Check's AmigaOS part ("Full check"): one PASS / FAIL / CHECK line per item with the measured value and the expected range, into S:Probe/Validate.txt and slot 1 of Full check.txt; the Mac part appended as recorded | `WRITE`: the scratch area; `POWEROFF`: switches the Mac off |
 | `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, SERIAL, ADB, SCSI, DAYNA, FLOPPY, CACHE, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
 
 Switches: `WRITE` (monitor writes, Toolbox settings, file write test, PROFILE), `FORCE` (Toolbox commands
-without page `$31`), `TO=<file>`, `QUIET`, `UNIT=<id>`, `SIZE=<KB>`, `SECS=<n>`, `CYL=<n>`, `HEAD=<n>`, `MODE=<n>`, `TRACKS`.
+without page `$31`), `TO=<file>`, `QUIET`, `UNIT=<id>`, `SIZE=<KB>`, `SECS=<n>`, `CYL=<n>`, `HEAD=<n>`, `MODE=<n>`, `TRACKS`;
+VALIDATE: `KEYS=<n>` (key window, 10 s), `POWEROFF`, `PENDING` (only when stage 2 ran the Mac part at this Mac
+startup: HWINFO[22] bit 2, cleared; bench/hwprobe/install.py puts `C:HWProbe VALIDATE PENDING` into
+S:User-Startup).
 
 The extension state comes from its diagnostic table (cart/diag.h; address in RTGINFO[15]): numbered
 cells only, the labels are in the probe's string table. ADB requests go through the extension's
@@ -584,10 +594,15 @@ traced on a machine that does not reach AmigaOS as well as under it.
 | 2: crash capture | Kickstart extension (cart/crash.c), block writes straight to the 53C96 | every exception that ends a program or the system, every dead-end Alert() | Crash report.txt, Crash report.bin |
 | 2: diagnostic run | Kickstart extension (cart/diagrun.c), before DOS | Early Startup Control ▸ Hardware Diagnostic... | Diagnostics.txt, Diagnostics.bin |
 | 3: snapshot | HWProbe under AmigaOS | `HWProbe SNAPSHOT` | Snapshot.txt (and S:Probe/Snapshot.txt) |
+| Full check, Mac part | the hardware test program (hwtest/check.c) under the Mac ROM | F held at the Mac startup; Early Startup Control ▸ Full Check... | Full check.txt, slot 0 |
+| Full check, AmigaOS part | HWProbe under AmigaOS | `HWProbe VALIDATE` | Full check.txt, slot 1 (and S:Probe/Validate.txt) |
+| hardware test | the hardware test program (hwtest/), without AmigaOS | D held at the Mac startup | Hardware test.txt |
 
-Files. mkimage.py reserves the seven files (contiguous, fixed length) and writes their table into the
-block before the boot settings block (report.h: magic `RPTT`, flags, then per file its first block,
-block count, slots, kind and name). No writer changes a file's length, so its blocks stay where the
+Files. mkimage.py reserves the nine files (contiguous, fixed length) and writes their table into the
+block before the boot settings block (report.h: magic `RPTT`, flags (bit 0 Mac profile at every
+startup, bit 1 Full Check at the next startup), the scratch area (1024 blocks of the AOS31_Payload
+partition, written only by the write tests of VALIDATE WRITE and the hardware test), then per file its
+first block, block count, slots, kind and name). No writer changes a file's length, so its blocks stay where the
 table says, and the Kickstart extension and HWProbe write them by block. Text files are Mac text (CR
 line ends, type TEXT, creator ttxt), padded with spaces; their first line names the level, sections
 start with `== Name ==`. A .bin file holds a 16-byte header (`MPRF`, `CRSD` or `DIAG`, version 1,
@@ -638,6 +653,7 @@ Reading the files:
     python3 -I reports.py <image> --crash                  # crash entries, oldest first, records decoded
     python3 -I reports.py <image> --dump "Diagnostics.bin" # the records of a .bin file
     python3 -I reports.py <image> --extract <dir>          # every file
+    python3 -I reports.py <image> --summary                # the Full Check and hardware test items as a table
 
 `<image>`: out/HD00_512.hda after a qemu run, or the BlueSCSI image file (HD00_512.hda) from the SD
 card. hfsutils: `dd if=<image> of=hfs.img bs=512 skip=96 count=8192`, `hmount hfs.img`,
@@ -656,9 +672,92 @@ captures 7-10 hold the VIA1 T2 time of each byte. `python3 -I bench/hwprobe/mfms
 streams; `bench/hwprobe/test_mfmscan.py` is its self test on synthetic tracks. Under qemu the SWIM
 has register sets only, and every capture is empty.
 
-Under qemu: the Mac profile, the crash capture, the diagnostic run and the snapshot run as on the
-Mac (tests profile, crash, diag, snapshot); the VIA1 tick runs slower than 3917 Hz there, and the
+Under qemu: the Mac profile, the crash capture, the diagnostic run, the snapshot, both Full Check
+parts and the hardware test run as on the Mac (tests profile, crash, diag, snapshot, fullcheck, validate,
+hwtest); the VIA1 tick runs slower than 3917 Hz there, and the
 floppy captures, the SCC and the sound chip timing show no Quadra 800 behaviour.
+
+## Full check
+
+Every check that needs the real machine, in one run; read-only unless a switch says otherwise. Each
+item is one line: PASS, FAIL or CHECK (to be judged by the user, or not measurable here), the measured
+value and the expected range. The report is Full check.txt on the HFS partition ("Machine reports"):
+slot 0 the Mac part, slot 1 the AmigaOS part; `reports.py <image> --summary` prints both as a table.
+
+| Started by | Mac part (before AmigaOS) | AmigaOS part |
+|---|---|---|
+| F held at the Mac startup | stage 2 loads the hardware test program (hwtest/check.c) and goes on to AmigaOS afterwards | `C:HWProbe VALIDATE PENDING` in S:User-Startup runs it at that startup |
+| Early Startup Control ▸ Full Check... ▸ Restart | the report table's one-shot flag; the Mac restarts through its ROM and stage 2 runs the Mac part | as above |
+| `HWProbe VALIDATE` from a Shell | as last recorded (appended to S:Probe/Validate.txt) | at once |
+
+Mac part (hwtest/check.c, under the Mac ROM): machine, processor, FPU and MMU (Gestalt), ROM checksum,
+RAM layout (stage 2's PTESTR chunks against Gestalt 'ram '), MemTop, VIA1 clock against the clock
+chip's one-second edges, clock chip running and its year (battery), parameter RAM validity (NuMc, SPValid
+$A8, its sum), soft power off (Gestalt 'hdwr' bit 19), sound chip version, video mode, monitor sense
+lines (DAFB $F980001C), the driver's modes and depths, video RAM, ADB keyboard and mouse (ADB
+Manager), SCSI bus, floppy controller, drive and disk (DD, HD), Ethernet address PROM and SONIC
+revision, slot declaration ROM CRCs.
+
+AmigaOS part (bench/hwprobe/validate.c): RAM layout and exec's memory lists; against the clock chip
+over SECS seconds (5): VIA1 clock, the extension's VIA1 tick (3917 Hz), E-clock, CIA-A TOD, system time
+drift, and CIA-B TOD within a frame; the cost of one trapped custom-chip write (INTENA written with 0),
+frame rate and renderer frame time; data cache speed with copyback, write-through and off; sound chip
+status bits and FIFO rate, the tones of the four sound set-ups (440, 554, 659, 880 Hz), left only, right
+only, audio.device and Paula's interrupt rate; per SCC port the baud timing at 9600, the loopback plug,
+an external clock on HSKi/GPi (line changes, as MIDI interfaces drive them); ADB keyboard and mouse,
+a key window (KEYS=, 10 s: F11, Shift, Control, Option pressed and released) for key-up loss and F11
+(Left Amiga); display mode, sense lines, Picasso96 depths; SCSI read rate per disk, BlueSCSI Toolbox
+(page $31) and its error counter log pages, the scratch area write rate (WRITE), the DaynaPORT Wi-Fi
+link (network, RSSI); floppy controller, drive, disk, motor speed from the index (SETMFM), recalibration
+and seek, a track 0 capture; trackloader timing on DF0: (index period and first raw read through
+trackdisk.device); Ethernet PROM; soft power off (POWEROFF switches the Mac off after the report).
+
+The Mac restart (Full Check..., and the hardware test's end) jumps to ROMBase + $0A as ShutDownMgr.a's
+ShutRestart does, with caches, MMU and transparent translation off and VBR 0. The ROM's restart code takes
+exceptions through low memory, so the Mac ROM's vectors go back to $0 first: stage 2's takeover keeps
+them at $F7FC00 (hwctx.h ROMVEC_ADDR), the hardware test keeps its own copy. VIA1 PB6 is set back to the
+Mac interrupt mapping, and one PTEST clears qemu's fault status word (qemu keeps the ATC bit of an
+earlier MMU fault for later bus errors, which the ROM's slot probing then misreads).
+
+## Hardware test
+
+A Mac hardware tester that needs neither AmigaOS nor the Kickstart extension: hwtest/, held D at the
+Mac startup. mkimage.py puts its image (hwtest/mkimg.py: header, code, relocations) after the payload
+in the AOS31_Payload partition; stage 2 reads it from there only when it is asked for, relocates it in
+its payload buffer and calls it (hwctx.h), so stage 1, the cartridge and normal starts do not grow.
+
+    make                          # out/hwtest/hwtest.img, in out/HD00_512.hda
+    make HTFLAGS=-DHT_ONLY=0x3FFF O=out/htq   # test build: part-2 tests by bit (hwtest/main.c), RAM left out
+
+Start screen: Return starts at once (after 10 s by itself); W adds the floppy write test, and S then
+confirms the disk in the drive as a scratch disk. Part 1, under the Mac ROM: video test patterns (colour
+bars, grid, grey ramp, read back) in each depth of the current mode family through the video driver, the
+video items, FPU results against host-computed tables (FADD, FMUL, FDIV, FSQRT, FSIN, FCOS, FTAN, FATAN,
+FETOX, FLOGN, FTWOTOX, FASIN; the transcendental ones through the ROM's FPSP, 4 ulp), the parameter RAM
+through ReadXPRam, slot declaration ROM CRCs. Part 2, the ROM left (IPL 7, the test's vector table,
+MMU off, I/O non-cachable through DTT0/DTT1, data cache off): video RAM March C-; integer instructions
+(MULU.L/MULS.L/DIVU.L/DIVS.L 64-bit, bit fields, ABCD/SBCD, CAS, MOVE16, ADDX, CMP2); MMU table walk
+(own tables, PTESTR, an invalid and a write-protected page, U and M bits); instruction and data cache
+coherency (CPUSHL, CINVL through a copyback and a non-cachable alias) and cache speed; VIA1/VIA2
+registers, VIA2 timer 1, VIA1 timer 2; per SCC port register read-back, internal loopback at 9600,
+38400, 57600 baud with the measured rate, a loopback plug, an external clock; sound chip registers and
+FIFO rate, 440 Hz on the left only, 880 Hz on the right only, sound input (Gestalt: present or not; the
+level is not measured: no record interface of the sound chip is known); the clock chip and parameter RAM
+read directly (VIA1 serial lines) against the ROM's view; ADB Talk R3 of addresses 1-15 (polled VIA1
+shift register); 53C96 registers, bus scan, selection timeout of a free ID, INQUIRY with parity
+checking, read rate, the scratch area write test; floppy controller parameter RAM, drive, disk, motor
+speed, recalibration, seek, track 0 capture, the write test on cylinder 79 (only with W and S); SONIC
+PROM and MAC loopback; slot ROMs read again; per RAM bank (stage 2's chunks, the payload buffer left
+out) data lines, address lines and March C- with two backgrounds, the RAM left zero. Results on the
+screen, on both serial ports (9600 8N1) and in Hardware test.txt (written through the 53C96); a key or
+the mouse button then restarts the Mac.
+
+qemu (q800, 11.1): every part runs. Not modelled there, so these items fail or stay unmeasured: cache
+timing (no cache), the SCC baud rates (characters move at once) and RR15, the 53C96 selection timeout,
+the floppy drive (register sets only: no motor, index or data), slot cards (slot 0 only, without a CRC
+in its format block), sound input, MMU used and modified bits, the VIA1 tick rate (about 2700 Hz), the
+custom-chip write trap's speed, Quadra 800 SCSI rates. The sound chip, the SONIC loopback, ADB, the clock
+chip, parameter RAM, video modes and patterns, CPU, FPU, MMU walk and RAM tests behave as on the Mac.
 
 ## Bench
 
