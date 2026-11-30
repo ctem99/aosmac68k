@@ -15,9 +15,11 @@
 #include "bm_calls.h"
 #include "../floppy/fdf.h"
 #include "../../caps.h"
+#include "../../autocfg.h"
 
 #define HWINFO   ((volatile ULONG *)0x00F7F000)
 #define HW_MAGIC 0x414F5348
+#define HWX      ((volatile ULONG *)(0x00F7F000 + HWX_OFF))
 #define SysBase  (*(struct ExecBase **)4)
 
 #ifdef RELEASE
@@ -147,13 +149,50 @@ ULONG *t, *f = 0, *m = 0, lba, blocks, bytes, n, *p, *end, i;
 	return m;
 }
 
+/* a number key 1-8 down now (keyboard.device KBD_READMATRIX, devices/keyboard.h: raw key k is bit
+ * k & 7 of byte k >> 3; raw keys $01-$08 = 1-8): its number, else 0 */
+static int matrix_key(void)
+{
+struct MsgPort  *mp;
+struct IOStdReq *io;
+UBYTE            mx[16];
+int              k = 0, i;
+
+	for (i = 0; i < 16; i++)
+		mx[i] = 0;
+	if ((mp = CreateMsgPort())) {
+		if ((io = (struct IOStdReq *)CreateIORequest(mp, sizeof(struct IOStdReq)))) {
+			if (!OpenDevice("keyboard.device", 0, (struct IORequest *)io, 0)) {
+				io->io_Command = 10;              /* KBD_READMATRIX */
+				io->io_Data    = mx;
+				io->io_Length  = 16;
+				if (!DoIO((struct IORequest *)io))
+					for (i = 1; i <= 8 && !k; i++)
+						if (mx[i >> 3] & (1 << (i & 7)))
+							k = i;
+				CloseDevice((struct IORequest *)io);
+			}
+			DeleteIORequest((struct IORequest *)io);
+		}
+		DeleteMsgPort(mp);
+	}
+	return k;
+}
+
 ULONG bm_stub_init(void)
 {
 ULONG       *m, size = 0;
 const char  *why;
-int          held = !(*(volatile UBYTE *)0xBFE001 & (1 << 6));
+int          held = !(*(volatile UBYTE *)0xBFE001 & (1 << 6)), key = 0;
 
-	if (!held && !FindResident((STRPTR)title))
+	/* a number key: held at the Mac startup (stage 2 hands it over in HWX[5]) or down at this cold
+	 * start; not the profile already in use (the start after the one that chose it) */
+	if (HWX[0] == HWX_MAGIC) {
+		if (!(key = (int)HWX[5]) && (key = matrix_key()) && HWX[4] == (ULONG)key)
+			key = 0;
+		HWX[5] = (ULONG)key;
+	}
+	if (!held && !key && !FindResident((STRPTR)title))
 		return 0;
 	if (!(m = load(&size, &why))) {
 		puts_("[bootmenu] Not loaded: menu module ("); puts_(why); puts_(")\n");

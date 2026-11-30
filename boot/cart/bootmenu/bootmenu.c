@@ -390,6 +390,21 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_SER_CONSOLE        "Debug Console"
 #define MSG_SER_BAUD           "Baud Rate"
 #define MSG_AUTO               "Automatic (%s)"
+#define MSG_PROF               "Profiles..."
+#define MSG_PROF_TITLE         "Profiles"
+#define MSG_PROF_AUTO          "Automatic"
+#define MSG_PROF_LIST          "Profile"
+#define MSG_PROF_NAME          "Name"
+#define MSG_PROF_SAVEAS        "Save As"
+#define MSG_PROF_RENAME        "Rename"
+#define MSG_PROF_DELETE        "Delete"
+#define MSG_PROF_DEFAULT       "Set As Default"
+#define MSG_PROF_MARKDEF       " (Default)"
+#define MSG_PROF_MARKUSE       " (In Use)"
+#define MSG_PROF_INFO          "(Number keys 1-8 held at startup choose a profile)"
+#define MSG_PROF_FULL          "Not saved: profile (8 profiles on this disk)"
+#define MSG_PROF_NONAME        "Not saved: profile (no name)"
+#define MSG_PROF_IOERR         "Not written: profile (disk error)"
 #define MSG_OPTIMAL            "Optimal Settings"
 
 
@@ -458,6 +473,15 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define PICK_SUBDIRS_ID       85
 #define MAIN_HWDIAG_ID        90      /* Hardware Diagnostic... (machine reports) */
 #define MAIN_OPTIMAL_ID       100     /* Optimal Settings (Automatic) */
+#define PROF_LIST_ID          101     /* Profiles page */
+#define PROF_NAME_ID          102
+#define PROF_USE_ID           103
+#define PROF_SAVEAS_ID        104
+#define PROF_RENAME_ID        105
+#define PROF_DELETE_ID        106
+#define PROF_DEFAULT_ID       107
+#define PROF_CANCEL_ID        108
+#define MAIN_PROF_ID          109     /* Profiles... */
 
 
 /*****************************************************************************/
@@ -983,6 +1007,11 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_SER_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
     serGad = gd->gd_LastAdded;
+
+    ng.ng_TopEdge    = 107;
+    ng.ng_GadgetText = MSG_PROF;
+    ng.ng_GadgetID   = MAIN_PROF_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
     ng.ng_LeftEdge   = 185;
     ng.ng_TopEdge    = 146;
@@ -2540,23 +2569,21 @@ ULONG c = 0;
     AutoResolve();
 }
 
-/* "Save": the settings block of the boot disk (bootcfg.h), CMD_WRITE through macscsi.device */
-static VOID SaveSettings(struct GlobalData *gd)
+/* the settings in effect as a settings block (bootcfg.h, version 4): the settings block and profiles */
+static BOOL BuildSettings(struct GlobalData *gd, ULONG *b)
 {
 #ifdef RELEASE
 static const char tag[] = "Boot settings (Early Startup Control)";
 #else
 static const char tag[] = "aos31mac68k boot settings (Early Startup Control)";
 #endif
-ULONG            *b, i, l, s = 0, s2 = 0, lba = HWINFO[23];
-LONG              err = -1;
+ULONG            i, l, s = 0, s2 = 0;
 struct PickRec   *pr;
 
-    if (!hwValid() || !lba)
-        return;
+    if (!hwValid() || !HWINFO[23])
+        return FALSE;
     pr = PickRecord(gd);                     /* the file pickers' search choices (read first) */
-    if (!(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
-        return;
+    memset(b,0,512);
     b[0] = 0x414F5343;                     /* 'AOSC', version 4 */
     b[1] = 4;
     b[2] = hwChip() + 1;
@@ -2582,11 +2609,343 @@ struct PickRec   *pr;
     b[50] = ~(b[48] + b[49]);
     CopyMem((APTR)tag,(UBYTE *)b + 64,sizeof(tag));
     CopyMem(pr,b + 64,sizeof(*pr));
-    err = SettingsIO(gd,CMD_WRITE,b);
+    b[51] = 0xFF;                            /* set from no profile (Set As Default: its number) */
+    b[52] = ~b[51];
+    return TRUE;
+}
+
+/* "Save": the settings block of the boot disk (bootcfg.h), CMD_WRITE through macscsi.device */
+static VOID SaveSettings(struct GlobalData *gd)
+{
+ULONG *b, lba = HWINFO[23];
+LONG   err = -1;
+
+    if (!(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
+        return;
+    if (BuildSettings(gd,b))
+        err = SettingsIO(gd,CMD_WRITE,b);
     FreeMem(b,512);
     puts_(err ? "[bootmenu] settings not saved, error " : "[bootmenu] settings saved to block ");
     dec_(err ? (ULONG)-err : lba);
     puts_("\n");
+}
+
+/* aos31mac68k: profiles (README.md "Profiles"). Up to 8 named full configurations per disk, each a
+ * settings block (bootcfg.h, version 4) with its name at byte 128, profile n at the settings
+ * block's LBA - 2 - n; "Automatic" is built in (every setting automatic) and cannot be renamed or
+ * deleted. Set As Default writes the profile into the settings block ([51] = n). A number key 1-8
+ * held at startup chooses a profile without the menu (ProfileKey). */
+#define PROF_N    8
+#define PROF_NAME 128                       /* byte offset of the name */
+static char         profName[PROF_N + 1][32];
+static BOOL         profUsed[PROF_N + 1];
+static ULONG        profDefault, profSel;
+static struct List  profList;
+static struct Node  profNodes[PROF_N + 1];
+static char         profText[PROF_N + 1][56];
+static struct Gadget *profGad[6];           /* list, name, Save As, Rename, Delete, Set As Default */
+
+static ULONG ProfLba(ULONG n) { return HWINFO[23] - BMOD_TABLE - n; }
+static BOOL  ProfValid(const ULONG *b) { return b[0] == 0x414F5343 && b[1] == 4 && b[50] == ~(b[48] + b[49]); }
+
+/* a profile's settings into HWINFO and HWX; what does not fit this machine: Automatic */
+static VOID ProfileApply(const ULONG *b, ULONG n)
+{
+    HwxInit();
+    if (n)
+    {
+        HWINFO[17] = (HWINFO[17] & ~0x00733303) | (b[2] & 3) | ((b[4] & 1) ? 0x100 : 0) | ((b[4] & 2) ? 0x200 : 0)
+                   | ((b[5] & 3) << 12) | (((b[14] >> 4) & 7) << 20);
+        HWINFO[18] = b[3] == 0 ? 0xFFFFFFFF : b[3] == 1 ? 0x00800000 : b[3] == 2 ? 0 : b[3];
+        HWINFO[19] = b[6]; HWINFO[20] = b[7]; HWINFO[21] = b[8] | 0xFF;
+        HWINFO[48] = b[9] & 0xFF03;
+        if (HWINFO[1] >= 4)
+            HWINFO[41] = b[11];
+        HWX[2] = b[48];
+        HWX[3] = b[49] < PAULA_LEVELS ? b[49] : PAULA_MINIMUM;
+        HWX[2] = auto_fit((const volatile unsigned int *)Caps(),HWX[2],(volatile unsigned int *)HWINFO,(volatile unsigned int *)HWX);
+    }
+    else
+        HWX[2] = AUTO_ALL;
+    HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
+    AutoResolve();
+    HWX[4] = n;
+}
+
+/* the profiles of the disk and the default's number */
+static VOID ProfLoad(struct GlobalData *gd)
+{
+ULONG *b, n, i;
+
+    for (n = 0; n <= PROF_N; n++)
+        profUsed[n] = FALSE;
+    strcpy(profName[0],MSG_PROF_AUTO);
+    profUsed[0]   = TRUE;
+    profDefault   = 0;
+    if (!hwValid() || !HWINFO[23] || !(b = AllocMem(512 * (PROF_N + 1),MEMF_PUBLIC | MEMF_CLEAR)))
+        return;
+    if (!bmc->disk_io(0,ProfLba(PROF_N),PROF_N,b))      /* profile 8 first, profile 1 last */
+        for (n = 1; n <= PROF_N; n++)
+        {
+            ULONG *p = b + 128 * (PROF_N - n);
+            if (ProfValid(p))
+            {
+                UBYTE *nm = (UBYTE *)p + PROF_NAME;
+                for (i = 0; i < 31 && nm[i]; i++)
+                    profName[n][i] = nm[i];
+                profName[n][i] = 0;
+                profUsed[n] = TRUE;
+            }
+        }
+    if (!SettingsIO(gd,CMD_READ,b) && b[0] == 0x414F5343)     /* saved settings: no default profile, */
+    {                                                         /* unless Set As Default wrote them */
+        profDefault = ~0;
+        if (b[1] == 4 && b[52] == ~b[51] && b[51] <= PROF_N && profUsed[b[51]])
+            profDefault = b[51];
+    }
+    FreeMem(b,512 * (PROF_N + 1));
+}
+
+static VOID ProfRefresh(struct GlobalData *gd)
+{
+ULONG n;
+
+    if (profGad[0])
+        GT_SetGadgetAttrs(profGad[0],window,NULL,GTLV_Labels,~0,TAG_DONE);
+    NewList(&profList);
+    for (n = 0; n <= PROF_N; n++)
+    {
+        if (!profUsed[n])
+            continue;
+        if (n)
+            sprintf(profText[n],"%ld  %s",n,profName[n]);
+        else
+            sprintf(profText[n],"   %s",profName[n]);
+        if (n == profDefault)
+            strcpy(profText[n] + strlen(profText[n]),MSG_PROF_MARKDEF);
+        if (hwxValid() && HWX[4] == n && (n || HWX[2] == AUTO_ALL))
+            strcpy(profText[n] + strlen(profText[n]),MSG_PROF_MARKUSE);
+        profNodes[n].ln_Name = profText[n];
+        AddTail(&profList,&profNodes[n]);
+    }
+    if (profGad[0])
+    {
+        GT_SetGadgetAttrs(profGad[0],window,NULL,GTLV_Labels,&profList,TAG_DONE);
+        GhostGadget(gd,profGad[3],!profSel,MSG_PROF_RENAME);    /* Automatic is built in */
+        GhostGadget(gd,profGad[4],!profSel,MSG_PROF_DELETE);
+    }
+}
+
+/* list index of a profile (the list leaves empty slots out) and back */
+static ULONG ProfIndex(ULONG n) { ULONG i, k = 0; for (i = 0; i < n; i++) if (profUsed[i]) k++; return k; }
+static ULONG ProfOfIndex(ULONG k) { ULONG n; for (n = 0; n <= PROF_N; n++) if (profUsed[n] && !k--) return n; return 0; }
+
+static VOID ProfPage(struct GlobalData *gd)
+{
+struct NewGadget ng;
+ULONG i;
+
+    for (i = 0; i < 6; i++)
+        profGad[i] = NULL;
+    ProfLoad(gd);
+    profSel = hwxValid() && HWX[4] <= PROF_N && profUsed[HWX[4]] ? HWX[4] : 0;
+    ProfRefresh(gd);
+    PreparePage(gd,&ng,MSG_PROF_TITLE);
+
+    ng.ng_LeftEdge   = 40;
+    ng.ng_TopEdge    = 44;
+    ng.ng_Width      = 360;
+    ng.ng_Height     = 84;
+    ng.ng_Flags      = PLACETEXT_ABOVE | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_PROF_LIST;
+    ng.ng_GadgetID   = PROF_LIST_ID;
+    profGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,LISTVIEW_KIND,
+                                      GTLV_Labels,       &profList,
+                                      GTLV_ShowSelected, NULL,
+                                      GTLV_Selected,     ProfIndex(profSel),
+                                      TAG_DONE);
+
+    ng.ng_TopEdge    = 140;
+    ng.ng_Height     = 14;
+    ng.ng_Width      = 300;
+    ng.ng_LeftEdge   = 100;
+    ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_PROF_NAME;
+    ng.ng_GadgetID   = PROF_NAME_ID;
+    profGad[1] = gd->gd_LastAdded = BMCreateGadget(gd,STRING_KIND,
+                                      GTST_MaxChars,     31,
+                                      GTST_String,       profSel ? profName[profSel] : "",
+                                      TAG_DONE);
+
+    ng.ng_Flags      = 0;
+    ng.ng_LeftEdge   = 420;
+    ng.ng_Width      = 180;
+    for (i = 0; i < 4; i++)
+    {
+        static STRPTR lab[] = { MSG_PROF_SAVEAS, MSG_PROF_RENAME, MSG_PROF_DELETE, MSG_PROF_DEFAULT };
+        ng.ng_TopEdge    = 44 + 21 * i;
+        ng.ng_GadgetText = lab[i];
+        ng.ng_GadgetID   = PROF_SAVEAS_ID + i;
+        profGad[2 + i] = gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+    }
+
+    PutText(gd,MSG_PROF_INFO,0,162,WIDTH,1);
+    ng.ng_TopEdge    = 183;
+    ng.ng_Width      = 87;
+    ng.ng_LeftEdge   = 68;
+    ng.ng_GadgetText = MSG_GFX_USE;
+    ng.ng_GadgetID   = PROF_USE_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+    ng.ng_LeftEdge   = 640 - 68 - 87;
+    ng.ng_GadgetText = MSG_GFX_CANCEL;
+    ng.ng_GadgetID   = PROF_CANCEL_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+    CompletePage(gd);
+    ProfRefresh(gd);
+}
+
+static VOID ProfMessage(struct GlobalData *gd, STRPTR msg)
+{
+    PutText(gd,"                                                    ",0,172,WIDTH,1);
+    if (msg)
+    {
+        PutText(gd,msg,0,172,WIDTH,1);
+        puts_("[bootmenu] ");
+        puts_(msg);
+        puts_("\n");
+    }
+}
+
+/* Save As, Rename, Delete, Set As Default */
+static VOID ProfAction(struct GlobalData *gd, ULONG id)
+{
+ULONG *b, n = profSel, i;
+LONG   err = 0;
+STRPTR name = ((struct StringInfo *)profGad[1]->SpecialInfo)->Buffer;
+char   line[48];
+
+    ProfMessage(gd,NULL);
+    if (!(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
+        return;
+    switch (id)
+    {
+        case PROF_SAVEAS_ID : if (!name[0])
+                              {
+                                  ProfMessage(gd,MSG_PROF_NONAME);
+                                  break;
+                              }
+                              for (n = 1; n <= PROF_N && profUsed[n]; n++)
+                                  ;
+                              if (n > PROF_N)
+                              {
+                                  ProfMessage(gd,MSG_PROF_FULL);
+                                  break;
+                              }
+                              BuildSettings(gd,b);
+                              for (i = 0; i < 31 && name[i]; i++)
+                                  ((UBYTE *)b)[PROF_NAME + i] = name[i];
+                              if (!(err = bmc->disk_io(1,ProfLba(n),1,b)))
+                              {
+                                  sprintf(line,"[bootmenu] profile %ld saved: %s\n",n,name);
+                                  puts_(line);
+                                  profSel = n;
+                              }
+                              break;
+
+        case PROF_RENAME_ID : if (!n || !name[0] || (err = bmc->disk_io(0,ProfLba(n),1,b)))
+                                  break;
+                              memset((UBYTE *)b + PROF_NAME,0,32);
+                              for (i = 0; i < 31 && name[i]; i++)
+                                  ((UBYTE *)b)[PROF_NAME + i] = name[i];
+                              if (!(err = bmc->disk_io(1,ProfLba(n),1,b)))
+                              {
+                                  sprintf(line,"[bootmenu] profile %ld renamed: %s\n",n,name);
+                                  puts_(line);
+                              }
+                              break;
+
+        case PROF_DELETE_ID : if (!n)
+                                  break;
+                              if (!(err = bmc->disk_io(1,ProfLba(n),1,b)))     /* zeros: an empty slot */
+                              {
+                                  sprintf(line,"[bootmenu] profile %ld deleted\n",n);
+                                  puts_(line);
+                                  if (hwxValid() && HWX[4] == n)
+                                      HWX[4] = 0;
+                                  profSel = 0;
+                              }
+                              break;
+
+        case PROF_DEFAULT_ID: if (n)
+                                  err = bmc->disk_io(0,ProfLba(n),1,b);
+                              else
+                              {
+                                  BuildSettings(gd,b);           /* Automatic: every setting automatic */
+                                  b[48] = AUTO_ALL;
+                                  b[50] = ~(b[48] + b[49]);
+                                  memset((UBYTE *)b + PROF_NAME,0,32);
+                              }
+                              if (err)
+                                  break;
+                              b[51] = n; b[52] = ~n;
+                              if (!(err = SettingsIO(gd,CMD_WRITE,b)))
+                              {
+                                  sprintf(line,"[bootmenu] default: profile %ld\n",n);
+                                  puts_(line);
+                              }
+                              break;
+    }
+    FreeMem(b,512);
+    if (err)
+        ProfMessage(gd,MSG_PROF_IOERR);
+    ProfLoad(gd);
+    if (!profUsed[profSel])
+        profSel = 0;
+    ProfRefresh(gd);
+    GT_SetGadgetAttrs(profGad[0],window,NULL,GTLV_Selected,ProfIndex(profSel),TAG_DONE);
+}
+
+/* Use: the selected profile's settings in effect (like Use on a settings page) */
+static VOID ProfUse(struct GlobalData *gd)
+{
+ULONG *b, n = profSel;
+char   line[48];
+
+    if (n && (b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
+    {
+        if (!bmc->disk_io(0,ProfLba(n),1,b) && ProfValid(b))
+            ProfileApply(b,n);
+        FreeMem(b,512);
+    }
+    else if (!n)
+        ProfileApply(NULL,0);
+    sprintf(line,"[bootmenu] profile %ld in use\n",n);
+    puts_(line);
+}
+
+/* a number key n held at startup (stage 2 or the stub: HWX[5]): profile n in effect, then
+ * ColdReboot, which applies it as Boot after Use does; an empty slot starts as usual */
+static VOID ProfileKey(ULONG n)
+{
+struct GlobalData  global;
+struct GlobalData *gd = &global;
+ULONG             *b;
+char               line[64];
+
+    memset(gd,0,sizeof(global));
+    SysBase = (*((struct ExecBase **) 4));
+    if (!hwValid() || !HWINFO[23] || n < 1 || n > PROF_N || !(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
+        return;
+    if (!bmc->disk_io(0,ProfLba(n),1,b) && ProfValid(b))
+    {
+        ProfileApply(b,n);
+        sprintf(line,"[bootmenu] profile %ld: %s (number key), ColdReboot\n",n,(UBYTE *)b + PROF_NAME);
+        puts_(line);
+        ColdReboot();
+    }
+    sprintf(line,"[bootmenu] Not found: profile %ld (empty slot)\n",n);
+    puts_(line);
+    FreeMem(b,512);
 }
 
 /*****************************************************************************/
@@ -2660,6 +3019,24 @@ STRPTR               state;
                                            break;
 
                     case MAIN_HWDIAG_ID  : HwDiagPage(gd);
+                                           break;
+
+                    case MAIN_PROF_ID    : ProfPage(gd);
+                                           break;
+
+                    case PROF_LIST_ID    : profSel = ProfOfIndex(icode);
+                                           GT_SetGadgetAttrs(profGad[1],window,NULL,GTST_String,profSel ? profName[profSel] : "",TAG_DONE);
+                                           ProfRefresh(gd);
+                                           break;
+
+                    case PROF_SAVEAS_ID  :
+                    case PROF_RENAME_ID  :
+                    case PROF_DELETE_ID  :
+                    case PROF_DEFAULT_ID : ProfAction(gd,gad->GadgetID);
+                                           break;
+
+                    case PROF_USE_ID     : ProfUse(gd);
+                    case PROF_CANCEL_ID  : MainPage(gd);
                                            break;
 
                     case MAIN_OPTIMAL_ID : HwxInit();             /* every setting Automatic (autocfg.h) */
@@ -3135,5 +3512,12 @@ __attribute__((section(".text.entry"))) ULONG bm_main(const struct bm_calls *t)
     if (t->magic != BMC_MAGIC || t->version < BMC_VERSION)
         return 0;
     bmc = t;
+    if (hwxValid() && HWX[5])               /* a number key held at startup: that profile, no menu */
+    {
+        ULONG n = HWX[5];
+        HWX[5] = 0;
+        if ((1 << 6) & *((volatile UBYTE *)0xBFE001))  /* unless the mouse button asks for the menu */
+            ProfileKey(n);
+    }
     return BootMenuInit();
 }

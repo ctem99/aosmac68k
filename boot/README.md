@@ -213,8 +213,32 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
 | `AutoResolve()` | the resolved values of every automatic setting into HWINFO and HWX; at the end of each Use |
 | autocfg.h `auto_apply`, `auto_fit`, `paula_ghost`, `auto_paula` | the resolution itself, shared with stage 2 |
 
-Main page: Kickstart's entries and Hardware Diagnostic... on the left, the port's settings pages on
-the right, Optimal Settings below them; row 124 is free in both columns.
+Main page: Kickstart's entries and Hardware Diagnostic... on the left, the port's settings pages and
+Profiles... on the right, Optimal Settings below them; row 124 is free in both columns.
+
+### Profiles
+
+Early Startup Control ▸ Profiles...: up to 8 named full configurations per disk (every setting of
+every page, the automatic mask and the Paula level included), stored next to the settings block.
+
+- Disk: profile n (1-8) is the block at the settings block's LBA - 2 - n (mkimage.py reserves 8 blocks
+  before the module table). Each is a settings block of version 4 with its name at byte 128; a block
+  without 'AOSC' is an empty slot.
+- The list shows "Automatic" (built in: every setting automatic; it cannot be renamed or deleted, so
+  Rename and Delete are ghosted while it is selected), then the profiles by number. "(Default)" marks
+  the profile the settings block was set from, "(In Use)" the one in effect.
+- Use: the selected profile's settings in effect, as Use on a settings page (Boot applies them).
+  Save As: the settings in effect under the name typed into Name, in the first empty slot. Rename,
+  Delete. Set As Default: the profile written into the settings block ([51] its number), which stage 2
+  reads at the next Mac startup.
+- A profile saved on another machine falls back to Automatic for what does not fit this one
+  (autocfg.h auto_fit, as stage 2 does for the settings block).
+- Number keys: a key 1-8 held at startup chooses that profile without opening the menu. Stage 2 reads
+  the Mac's KeyMap at the takeover and hands the number over in HWX[5]. On a later cold start
+  (ColdReboot), the stub reads keyboard.device's matrix. The stub loads the module, which puts the
+  profile in effect and restarts with ColdReboot. An empty slot starts as usual, with a log line. The
+  mouse button held as well opens the menu instead. A key still held after that ColdReboot is not
+  taken again (HWX[4]: the profile in use).
 
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
@@ -484,6 +508,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
 | auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
+| profiles | Mac ROM | Joystick Options Layer Enabled, Use; Profiles...: Save As "game" and "gamex", Delete profile 2, Rename profile 1 to "games"; Optimal Settings, Boot: layer off; a new qemu run on the same disk with key 1 held through the countdown: profile 1 in effect without the menu, layer on |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in

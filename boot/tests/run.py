@@ -46,6 +46,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              Serial Options... ghosted, Picasso96 Enabled ghosted and its click refused, Disabled applied
   auto       rom: a settings block from another machine (memory and display mode do not fit: Automatic),
              the resolved Automatic entries, a manual choice undone by Optimal Settings
+  profiles   rom: Profiles page (Save As, Delete, Rename), Optimal Settings; a Mac restart with key 1
+             held: profile 1 without the menu
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
@@ -374,6 +376,84 @@ def t_auto(args, d):
         no_bad(q)
     os.remove(img)
     return 'memory and display mode fell back to Automatic; entries resolved; Optimal Settings applied'
+
+
+def t_profiles(args, d):
+    """Profiles page (bootmenu.c, README.md "Profiles"): Joystick Options Layer Enabled, Use; Profiles...,
+    Save As "game" (profile 1), Save As "gamex" (profile 2), Delete profile 2, Rename profile 1 to
+    "games"; Cancel, Optimal Settings, Boot: the layer is off after the ColdReboot. Then a Mac restart
+    with key 1 held through the stage 2 countdown: profile 1 in effect without the menu (ColdReboot),
+    the layer is on"""
+    hdf = prep_hdf(args, d)
+    img = boot_copy(d)
+    shot = os.path.join(d, 'p.ppm')
+    def typ(q, text):
+        for ch in text: q.sendkey(ch); time.sleep(0.2)
+    with Q.Qemu('profiles', d, scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        check(q.click(465, 150, shot), 'Not clicked: Joystick Options...')
+        time.sleep(1)
+        check(q.click(24, 173, shot), 'Not clicked: Layer Enabled')
+        check(q.click(111, 355, shot), 'Not clicked: Use (Joystick Options)')
+        time.sleep(1)
+        check(q.click(465, 214, shot), 'Not clicked: Profiles...')
+        time.sleep(1)
+        n = len(q.log())
+        check(q.click(250, 276, shot), 'Not clicked: Name')
+        typ(q, 'game')
+        check(q.click(510, 96, shot), 'Not clicked: Save As')
+        check(q.wait_log(r'\[bootmenu\] profile 1 saved: game\n', 10, start=n), 'Not saved: profile 1 game')
+        n = len(q.log())
+        check(q.click(300, 276, shot), 'Not clicked: Name (end)')
+        typ(q, 'x')
+        time.sleep(0.5)
+        q.screendump(os.path.join(d, 'typed.ppm'))
+        check(q.click(510, 96, shot), 'Not clicked: Save As')
+        check(q.wait_log(r'\[bootmenu\] profile 2 saved: gamex\n', 10, start=n), 'Not saved: profile 2 gamex')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'profiles.ppm'))
+        n = len(q.log())
+        check(q.click(200, 124, shot), 'Not clicked: profile 2 in the list')
+        check(q.click(510, 174, shot), 'Not clicked: Delete')
+        check(q.wait_log(r'\[bootmenu\] profile 2 deleted', 10, start=n), 'Not deleted: profile 2')
+        n = len(q.log())
+        check(q.click(200, 109, shot), 'Not clicked: profile 1 in the list')
+        check(q.click(300, 276, shot), 'Not clicked: Name (end)')
+        typ(q, 's')
+        check(q.click(510, 135, shot), 'Not clicked: Rename')
+        check(q.wait_log(r'\[bootmenu\] profile 1 renamed: games\n', 10, start=n), 'Not renamed: profile 1')
+        time.sleep(1)
+        check(q.click(527, 355, shot), 'Not clicked: Cancel (Profiles)')
+        time.sleep(1)
+        check(q.click(320, 287, shot), 'Not clicked: Optimal Settings')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        m2 = q.wait_log(r'boot settings[^\n]*', 30, start=m.start())
+        check(m2 and 'joystick layer off' in m2.group(0), 'Not applied: Optimal Settings (%s)' % (m2.group(0) if m2 else 'none'))
+        check(q.wait_log(r'SetSwitch on', 120, start=m.start()), 'Not reached: Workbench')
+        no_bad(q)
+    # a Mac restart (a new qemu on the same boot disk; qemu's system_reset aborts in translate.c with
+    # this ROM), key 1 held through the countdown
+    with Q.Qemu('profiles-key', os.path.join(d, 'key'), scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
+        start = 0
+        check(q.wait_log(r'taking over', 90), 'Not reached: stage 2 countdown after the restart')
+        q.sendkey('1', 5000)
+        check(q.wait_log(r'number key held: profile 1', 20, start=start), 'Not seen: key 1 at the takeover')
+        m = q.wait_log(r'\[bootmenu\] profile 1: games \(number key\), ColdReboot', 60, start=start)
+        check(m, 'Not chosen: profile 1 by its number key')
+        m2 = q.wait_log(r'boot settings[^\n]*', 60, start=m.end())
+        check(m2 and 'joystick layer on' in m2.group(0), 'Not applied: profile 1 (%s)' % (m2.group(0) if m2 else 'none'))
+        check('Early Startup Control (mouse button held)' not in q.log()[start:], 'Opened: the menu on a number-key start')
+        check(q.wait_log(r'SetSwitch on', 120, start=m2.end()), 'Not reached: Workbench with profile 1')
+        no_bad(q)
+    os.remove(img)
+    return 'Save As, Delete, Rename; Optimal Settings; key 1 started profile 1 without the menu'
 
 
 def tone(path):
@@ -868,7 +948,8 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
-         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto)]
+         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
+         ('profiles', 'rom', t_profiles)]
 
 
 def main():
