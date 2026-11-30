@@ -16,8 +16,9 @@
  * 'mach', [12] Gestalt 'ram ', [13] boot count (cartridge), [14] render divisor, [15] CLUT mode,
  * [16] SCSI ID; [17..21] boot settings (format 3, bootcfg.h: chip set, P96, joystick, fast RAM limit,
  * joystick keys); [22] bit 1 Mac mouse button down at takeover; [23] settings block LBA; [24] number of physical RAM chunks n (1..8), [25 + 2k] chunk k start,
- * [26 + 2k] chunk k size in bytes (page aligned, ascending, merged); [41..47] zero; [48..55] serial
- * (bootcfg.h; [48] only so far); [56..62] zero; [63] cartridge.
+ * [26 + 2k] chunk k size in bytes (page aligned, ascending, merged); [41..47] video (format 4,
+ * bootcfg.h: Display Mode setting, mode set, video RAM end, mode list); [48..55] serial
+ * (bootcfg.h; [48] only so far); [56..62] mode list continued; [63] cartridge.
  * Boot settings (bootcfg.c): the settings block saved on this disk by Kickstart's Early Startup
  * Control (the cartridge's fork; hold the mouse button while Kickstart starts), else the built-in
  * defaults.
@@ -47,6 +48,10 @@ extern u32 get_tc(void), get_vbr(void), get_cacr(void), get_sr(void);
 extern void get_tt(u32 *o);
 extern long mac_gestalt(u32 sel, u32 *resp);
 extern long mac_control(void *pb);
+extern long mac_status(void *pb);
+extern long mac_slot(u32 selector, void *spb);
+extern void mac_hidecursor(void);
+extern void mac_restart(void) __attribute__((noreturn));
 extern void takeover(void *h) __attribute__((noreturn));
 
 struct hdr { u32 bra, magic, alloc, cart_off, cart_len, ks_off, ks_len, file_len, cfg_lba; };
@@ -166,6 +171,141 @@ static void band(int i)
 		for (x = 0; x + 4 <= fbrow && x < (fbw * fbdepth) / 8; x += 4) LM32(fb + y * fbrow + x) = v;
 }
 
+/* ---- Mac video modes (Slots.a, Video.a, ROMDefs.a; DAFBDriver.a / PrimaryInit.a of System 7.1) ----
+ * The video sResources of the main screen's slot (catDisplay/typVideo, enabled or disabled:
+ * PrimaryInit keeps the members of the attached display's mode family, e.g. VGA and SuperVGA,
+ * as disabled sResources) each hold depth lists $80.. with a VPBlock (mVidParams). The depth of the
+ * current sResource switches live (Control cscSetMode); another family member is selected with
+ * Control cscSetDefaultMode (slot PRAM) and takes effect at the next Mac startup (DAFB drivers of this
+ * ROM generation have no cscSwitchMode), so the loader then restarts the Mac (ShutDwnStart). */
+#define MAXVM 32
+struct vmode { u8 sid, mode, fits; u32 w, h, d, row, off, vram; };
+static struct vmode vm[MAXVM];
+static int vm_n;
+static u8 spb[64], vpb[64];
+#define SPL(o) (*(u32 *)(spb + (o)))
+#define SPW(o) (*(u16 *)(spb + (o)))
+
+static long slot_call(u32 sel) { return (s16)mac_slot(sel, spb); }
+
+static void vm_scan(u8 slot)
+{
+	u8 id = 0;
+	int n, i;
+	vm_n = 0;
+	for (n = 0; n < 64; n++) {
+		u32 rs, minor = 0;
+		int m;
+		for (i = 0; i < 56; i++) spb[i] = 0;
+		spb[0x31] = slot; spb[0x32] = id;
+		SPW(0x28) = 3; SPW(0x2A) = 1; spb[0x30] = 3;      /* catDisplay, typVideo; any drvrSW/drvrHW */
+		SPL(0x18) = 7;                                     /* fall | foneslot | fnext */
+		if (slot_call(0x0C) || spb[0x31] != slot) break;   /* sGetTypeSRsrc */
+		id = spb[0x32]; rs = SPL(4);
+		spb[0x32] = 11;                                    /* MinorLength: the video RAM */
+		if (!slot_call(0x02)) minor = SPL(0);              /* sReadLong */
+		for (m = 0x80; m < 0x88 && vm_n < MAXVM; m++) {
+			struct vmode *v = &vm[vm_n];
+			const u8 *p = vpb + 4;                     /* sBlock: size long, then the VPBlock */
+			SPL(4) = rs; spb[0x32] = (u8)m;
+			if (slot_call(0x06)) break;                /* sFindStruct: the mode list */
+			spb[0x32] = 1;                             /* mVidParams */
+			if (slot_call(0x06)) continue;
+			SPL(0) = (u32)vpb; SPL(8) = 46;            /* sReadStruct */
+			if (slot_call(0x07)) continue;
+			v->sid = id; v->mode = (u8)m; v->vram = minor;
+			v->off = *(const u32 *)p; v->row = *(const u16 *)(p + 4) & 0x3FFF;
+			v->h = (u32)(*(const s16 *)(p + 10) - *(const s16 *)(p + 6));
+			v->w = (u32)(*(const s16 *)(p + 12) - *(const s16 *)(p + 8));
+			v->d = *(const u16 *)(p + 32);
+			v->fits = !minor || v->off + v->row * v->h <= minor;
+			vm_n++;
+		}
+	}
+}
+
+/* CntrlParam (Devices.a): ioCRefNum 24, csCode 26, csParam 28; video drivers take a pointer to
+ * their parameter record in csParam (Video.a VDPageInfo, VDDefModeRec, VDSetEntryRecord) */
+static u8 vrec[16];
+static long vid_call(s16 refnum, int ctl, s16 code)
+{
+	u32 i;
+	for (i = 0; i < 64; i++) cpb[i] = 0;
+	*(s16 *)(cpb + 24) = refnum;
+	*(s16 *)(cpb + 26) = code;
+	*(u32 *)(cpb + 28) = (u32)vrec;
+	return ctl ? mac_control(cpb) : mac_status(cpb);
+}
+static void vrec_clear(void) { u32 i; for (i = 0; i < sizeof vrec; i++) vrec[i] = 0; }
+
+/* Display Mode setting -> Mac video mode. Returns the mode now set (DM()); fb/fbrow/fbw/fbh/fbdepth
+ * follow a depth switch. A family switch restarts the Mac (does not return) unless it fails. */
+static u32 vid_setup(s16 refnum, struct cfg *c, int saved, u32 scsi_id, u32 lba, u32 *list, u32 *vram_rel)
+{
+	u32 utab = LM32(0x11C), dceh, dce, n = 0, cur;
+	u8 slot, curid;
+	int curmode, want = -1, k;
+	cur = DM(fbw, fbh, fbdepth);
+	*vram_rel = 0;
+	if (!refnum || !utab) return cur;
+	dceh = LM32(utab + 4 * (u32)(~refnum));
+	dce = dceh ? LM32(dceh) : 0;
+	if (!dce) return cur;
+	slot = LM8(dce + 40); curid = LM8(dce + 41);          /* AuxDCE dCtlSlot, dCtlSlotId */
+	vrec_clear();
+	curmode = vid_call(refnum, 0, 2) ? -1 : (int)*(u16 *)vrec;          /* cscGetMode: csMode */
+	vm_scan(slot);
+	puts_("[s2] video: slot "); dec(slot); puts_(" sRsrc "); hex(curid, 2); puts_(" mode "); hex((u32)curmode, 2);
+	puts_(", the driver's modes:\n");
+	for (k = 0; k < vm_n; k++) {
+		struct vmode *v = &vm[k];
+		int is_cur = v->sid == curid && v->mode == curmode;
+		puts_("[s2]   "); hex(v->sid, 2); puts_("/"); hex(v->mode, 2); puts_(" "); dec(v->w); puts_("x"); dec(v->h);
+		puts_("x"); dec(v->d); puts_(" row "); dec(v->row); puts_(" needs "); dec((v->off + v->row * v->h) >> 10);
+		puts_(" KB of "); dec(v->vram >> 10); puts_(v->fits ? " KB: fits" : " KB: does not fit");
+		puts_(is_cur ? " (current)\n" : "\n");
+		if (is_cur && v->vram) *vram_rel = v->vram - v->off;   /* from the frame buffer to the end of video RAM */
+		if (v->fits && (v->d == 8 || v->d == 16 || v->d == 32)) {
+			u32 dm = DM(v->w, v->h, v->d), j;
+			for (j = 0; j < n && list[j] != dm; j++) ;
+			if (j == n && n < DM_MAX) list[n++] = dm;
+			if (saved && c->disp == dm && (want < 0 || v->sid == curid)) want = k;
+		}
+	}
+	if (!saved || !c->disp) return cur;
+	puts_("[s2] Display Mode "); dec(DM_W(c->disp)); puts_("x"); dec(DM_H(c->disp)); puts_("x"); dec(DM_D(c->disp));
+	if (want < 0) { puts_(": not offered by the video driver, Mac mode kept\n"); return cur; }
+	if (vm[want].sid != curid) {
+		if (c->disp_try == c->disp) {
+			puts_(": not set (the Mac restart for it did not select it), Mac mode kept\n");
+			return cur;                            /* block [12] stays: no restart loop; Save clears it */
+		}
+		vrec_clear();
+		vrec[0] = vm[want].sid;                        /* VDDefModeRec csID */
+		if (vid_call(refnum, 1, 9)) { puts_(": cscSetDefaultMode failed, Mac mode kept\n"); return cur; }
+		if (cfg_mark(scsi_id, lba, c->disp)) {
+			puts_(": settings block not writable, Mac mode kept\n");
+			vrec_clear();
+			vrec[0] = curid;
+			vid_call(refnum, 1, 9);
+			return cur;
+		}
+		puts_(": sRsrc "); hex(vm[want].sid, 2); puts_(" set as the default, restarting the Mac\n");
+		mac_restart();                                 /* does not return */
+	}
+	if (c->disp_try) cfg_mark(scsi_id, lba, 0);
+	if (vm[want].mode == curmode) { puts_(": already set\n"); return cur; }
+	mac_hidecursor();
+	vrec_clear();
+	*(u16 *)vrec = vm[want].mode;                      /* VDPageInfo csMode, csData 0, csPage 0 */
+	if (vid_call(refnum, 1, 2)) { puts_(": cscSetMode failed, Mac mode kept\n"); return cur; }
+	fb = *(u32 *)(vrec + 8);                           /* csBaseAddr */
+	fbrow = vm[want].row; fbw = vm[want].w; fbh = vm[want].h; fbdepth = vm[want].d;
+	if (vm[want].vram) *vram_rel = vm[want].vram - vm[want].off;
+	puts_(": set, base "); hex(fb, 8); puts_("\n");
+	return DM(fbw, fbh, fbdepth);
+}
+
 static void halt(const char *why)
 {
 	puts_("\n[s2] STOP: "); puts_(why); puts_("\n[s2] nothing was changed; power off to leave.\n");
@@ -196,15 +336,14 @@ static long set_clut(s16 refnum, int depth, u32 *mode)
 		*(u16 *)(cspec + i * 8) = (u16)i;
 		*(u16 *)(cspec + i * 8 + 2) = r; *(u16 *)(cspec + i * 8 + 4) = g; *(u16 *)(cspec + i * 8 + 6) = b;
 	}
-	/* CntrlParam (Devices.a): ioCRefNum 24, csCode 26, csParam 28. SetEntries = csCode 3:
-	 * csTable (Ptr), csStart (0 = sequential), csCount (n - 1). */
-	*(s16 *)(cpb + 24) = refnum;
-	*(s16 *)(cpb + 26) = 3;
-	*(u32 *)(cpb + 28) = (u32)cspec;
-	*(s16 *)(cpb + 32) = 0;
-	*(s16 *)(cpb + 34) = (s16)(n - 1);
+	/* SetEntries = csCode 3, csParam -> VDSetEntryRecord: csTable (Ptr), csStart (0 = sequential),
+	 * csCount (n - 1) */
+	vrec_clear();
+	*(u32 *)vrec = (u32)cspec;
+	*(s16 *)(vrec + 4) = 0;
+	*(s16 *)(vrec + 6) = (s16)(n - 1);
 	{
-		long e = mac_control(cpb);
+		long e = vid_call(refnum, 1, 3);
 		if (!e) *mode = depth == 8 ? 1 : 2;
 		return e;
 	}
@@ -215,7 +354,8 @@ void stage2_main(u32 base, u32 scsi_id)
 	struct hdr *h = (struct hdr *)base;
 	u32 via1 = LM32(0x1D4), via2 = LM32(0xCEC), sccrd = LM32(0x1D8), sccwr = LM32(0x1DC);
 	u32 rombase = LM32(0x2AE), cpu = LM8(0x12F), ram = 0, lram = 0, mach = 0, i, ok;
-	u32 tt[4], clut_mode = 0;
+	u32 tt[4], clut_mode = 0, dm_cur, vram_rel = 0;
+	static u32 dm_list[DM_MAX];
 	s16 refnum = 0;
 	int src, cfg_r;
 	struct cfg cfg;
@@ -296,6 +436,14 @@ void stage2_main(u32 base, u32 scsi_id)
 		if (!ck_n || ck[0] != 0 || ck[1] < 0x01000000)
 			halt("physical RAM does not cover $000000-$FFFFFF (cartridge and Kickstart live there)");
 	}
+	/* video mode after the checks: a halt above leaves the Mac as it was */
+	{
+		u32 i2;
+		for (i2 = 0; i2 < DM_MAX; i2++) dm_list[i2] = 0;
+		dm_cur = vid_setup(refnum, &cfg, cfg_r == 1, scsi_id, h->cfg_lba, dm_list, &vram_rel);
+		kv("[s2] screen ", fb); puts_(" "); dec(fbw); puts_("x"); dec(fbh); puts_("x"); dec(fbdepth);
+		puts_(" row "); dec(fbrow); puts_("\n");
+	}
 	fb = phys(fb);
 	band(1);
 
@@ -324,7 +472,7 @@ void stage2_main(u32 base, u32 scsi_id)
 
 	for (i = 0; i < 64; i++) hwinfo[i] = 0;
 	hwinfo[0] = 0x414F5348;    /* 'AOSH' */
-	hwinfo[1] = 3;             /* format 3: + boot settings [17..21], serial [48] */
+	hwinfo[1] = 4;             /* format 4: + boot settings [17..21], serial [48]; video modes [41..47], [56..62] */
 	hwinfo[2] = 1 | 2;         /* loader present, both SCC channels */
 	hwinfo[3] = fb; hwinfo[4] = fbrow; hwinfo[5] = fbw; hwinfo[6] = fbh; hwinfo[7] = fbdepth;
 	hwinfo[8] = scc; hwinfo[9] = via1; hwinfo[10] = via2;
@@ -333,6 +481,9 @@ void stage2_main(u32 base, u32 scsi_id)
 	hwinfo[24] = (u32)ck_n;
 	for (i = 0; i < (u32)ck_n; i++) { hwinfo[25 + 2 * i] = ck[2 * i]; hwinfo[26 + 2 * i] = ck[2 * i + 1]; }
 	cfg_hwinfo(&cfg, src, hwinfo);
+	hwinfo[42] = dm_cur;
+	hwinfo[43] = vram_rel ? fb + vram_rel : 0;
+	for (i = 0; i < DM_MAX; i++) hwinfo[HW_DM_SLOT(i)] = dm_list[i];
 #ifdef HWINFO48
 	hwinfo[48] = HWINFO48;     /* test builds (make S2FLAGS=-DHWINFO48=n): this serial word whatever was saved */
 #endif

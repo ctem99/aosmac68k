@@ -282,6 +282,9 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MSG_HW_8MB             "8 MB"
 #define MSG_HW_CHIPONLY        "Chip Only"
 #define MSG_HW_P96             "Picasso96"
+#define MSG_HW_DISPLAY         "Display Mode"
+#define MSG_HW_MACMODE         "Mac Default"
+#define MSG_HW_DISPLAY_INFO    "(Display Mode: used at the next Mac startup after Save)"
 #define MSG_JOY_TITLE          "Joystick Options"
 #define MSG_JOY_LAYER          "Layer"
 #define MSG_JOY_LAYOUT         "Layout"
@@ -340,6 +343,7 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define JOY_DEFAULTS_ID       36
 #define SER_CONSOLE_ID        37
 #define SER_BAUD_ID           38
+#define HW_DISPLAY_ID         39
 
 
 /*****************************************************************************/
@@ -928,6 +932,11 @@ ULONG             tag;
 
 #define HWINFO ((volatile ULONG *)0x00F7F000)
 #define HW_MAGIC 0x414F5348
+#define DM_MAX 11                          /* video mode list and packing as bootcfg.h DM() */
+#define DM_W(m) ((m) >> 20)
+#define DM_H(m) (((m) >> 8) & 0xFFF)
+#define DM_D(m) ((m) & 0xFF)
+#define HW_DM_SLOT(i) ((i) < 4 ? 44 + (i) : 56 + (i) - 4)
 extern int chip_set;                       /* cart/chip.c: 0 OCS, 1 ECS, 2 AGA */
 extern volatile UBYTE joy_on;              /* cart/adb.c joystick layer */
 extern int adb_from_amiga(UBYTE raw);
@@ -945,7 +954,10 @@ static STRPTR joyFunctions[11] = { "Up", "Down", "Left", "Right", "Red", "Blue",
 static const UBYTE keysKeypad[11] = { 0x5B, 0x57, 0x56, 0x58, 0x31, 0x52, 0x4C, 0x41, 0x23, 0x45, 0x4E };   /* raw ADB codes */
 static const UBYTE keysCursor[11] = { 0x3E, 0x3D, 0x3B, 0x3C, 0x31, 0x7C, 0x4C, 0x41, 0x23, 0x45, 0x4E };
 
-static struct Gadget *ourGad[3];
+static struct Gadget *ourGad[4];
+static STRPTR         dmLabels[DM_MAX + 2];
+static ULONG          dmModes[DM_MAX + 1];
+static char           dmText[DM_MAX][24];
 static struct Gadget *joyListGad;
 static UBYTE          joyKeys[11];
 static LONG           joySel = -1;
@@ -956,6 +968,23 @@ static char           joyText[11][36];
 static BOOL  hwValid(void) { return HWINFO[0] == HW_MAGIC && HWINFO[1] >= 3; }
 static ULONG hwChip(void)  { ULONG c = HWINFO[17] & 3; return c ? c - 1 : (ULONG)chip_set; }
 static ULONG hwMem(void)   { ULONG l = HWINFO[18]; return !hwValid() || l == 0xFFFFFFFF ? 0 : l ? 1 : 2; }
+static ULONG hwDisplay(void)    /* Display Mode labels from the loader's list; -> active label */
+{
+ULONG i, n = 1, act = 0, m;
+
+    dmLabels[0] = MSG_HW_MACMODE;
+    dmModes[0] = 0;
+    for (i = 0; HWINFO[1] >= 4 && i < DM_MAX && (m = HWINFO[HW_DM_SLOT(i)]); i++, n++)
+    {
+        sprintf(dmText[i], "%ldx%ld %ld Bit", (LONG)DM_W(m), (LONG)DM_H(m), (LONG)DM_D(m));
+        dmLabels[n] = dmText[i];
+        dmModes[n] = m;
+        if (m == HWINFO[41])
+            act = n;
+    }
+    dmLabels[n] = NULL;
+    return act;
+}
 static ULONG hwBaud(void)  { ULONG i, b = (HWINFO[48] >> 8) & 0xFF; for (i = 0; i < 12; i++) if (baudIndex[i] == b) return i; return 6; }
 
 static VOID KeyName(UBYTE k, char *out)     /* raw ADB key code -> name */
@@ -1073,6 +1102,18 @@ struct NewGadget ng;
                                       GTMX_Active,     (HWINFO[17] >> 8) & 1,
                                       TAG_DONE);
 
+    ng.ng_LeftEdge   = 260;
+    ng.ng_TopEdge    = 137;
+    ng.ng_Width      = 200;
+    ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_HW_DISPLAY;
+    ng.ng_GadgetID   = HW_DISPLAY_ID;
+    ourGad[3] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     dmLabels,
+                                      GTCY_Active,     hwDisplay(),
+                                      TAG_DONE);
+    PutText(gd,MSG_HW_DISPLAY_INFO,0,163,WIDTH,1);
+
     DrawBevelBox(&screen->RastPort,100,52,440,75,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
@@ -1083,11 +1124,14 @@ struct NewGadget ng;
 
 static VOID HwUse(struct GlobalData *gd)
 {
-ULONG c = 0, m = 0, p = 0;
+ULONG c = 0, m = 0, p = 0, d = 0;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[1],window,NULL,GTMX_Active,&m,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[2],window,NULL,GTMX_Active,&p,TAG_DONE);
+    GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&d,TAG_DONE);
+    if (HWINFO[1] >= 4 && d <= DM_MAX && dmLabels[d])
+        HWINFO[41] = dmModes[d];
     HWINFO[17] = (HWINFO[17] & ~0x30103) | (c + 1) | (p ? 0x100 : 0) | 0x20000;
     HWINFO[18] = m == 0 ? 0xFFFFFFFF : m == 1 ? 0x00800000 : 0;
 }
@@ -1257,13 +1301,13 @@ static VOID SaveSettings(struct GlobalData *gd)
 static const char tag[] = "aos31mac68k boot settings (Early Startup Control)";
 struct MsgPort   *mp;
 struct IOStdReq  *io;
-ULONG            *b, i, s = 0, lba = HWINFO[23];
+ULONG            *b, i, s = 0, s2 = 0, lba = HWINFO[23];
 LONG              err = -1;
 
     if (!hwValid() || !lba || !(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
         return;
-    b[0] = 0x414F5343;                     /* 'AOSC', version 1 */
-    b[1] = 1;
+    b[0] = 0x414F5343;                     /* 'AOSC', version 2 */
+    b[1] = 2;
     b[2] = hwChip() + 1;
     b[3] = hwMem();
     b[4] = (HWINFO[17] >> 8) & 3;          /* bit 0 P96 off, bit 1 joystick layer on */
@@ -1273,6 +1317,10 @@ LONG              err = -1;
     for (i = 0; i < 10; i++)
         s += b[i];
     b[10] = ~s;
+    b[11] = HWINFO[1] >= 4 ? HWINFO[41] : 0;   /* Display Mode; [12] no Mac restart pending */
+    for (i = 0; i < 13; i++)
+        s2 += b[i];
+    b[13] = ~s2;
     CopyMem((APTR)tag,(UBYTE *)b + 64,sizeof(tag));
     if (mp = CreateMsgPort())
     {

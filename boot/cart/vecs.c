@@ -91,7 +91,9 @@ static int rtg_off;                  /* boot settings: P96 Mac.card off (RTGINFO
  * Filled in vecs_init on both boot paths; the card reads [1..5,7] in FindCard/InitCard and writes [6]
  * from SetSwitch. [0] 'RTGI', [1] fb, [2] bytes/row, [3] width, [4] height, [5] depth,
  * [6] rtg_active (card-owned: 1 = the RTG screen owns the framebuffer, chipset renderer stays out),
- * [7] clut_mode (what the chipset renderer expects back), [8] puts_, [9] hex (debug console). */
+ * [7] clut_mode (what the chipset renderer expects back), [8] puts_, [9] hex (debug console),
+ * [10] physical end of the video RAM (HWINFO[43], format 4; 0 = unknown). Depth [5]: 8 (CLUT),
+ * 16 (x1555) or 32/24 (xRGB) for the card. */
 #define RTGINFO ((volatile u32 *)0x00F7F100)
 #define RTG_MAGIC 0x52544749         /* 'RTGI' */
 
@@ -804,6 +806,7 @@ void vecs_init(void)
 	}
 	RTGINFO[1] = fb; RTGINFO[2] = fbrow; RTGINFO[3] = fbw; RTGINFO[4] = fbh; RTGINFO[5] = fbdepth;   /* P96 Mac.card */
 	RTGINFO[6] = 0; RTGINFO[7] = (u32)clut_mode; RTGINFO[8] = (u32)puts_; RTGINFO[9] = (u32)hex;
+	RTGINFO[10] = have_hw && HWINFO[1] >= 4 ? HWINFO[43] : 0;
 	RTGINFO[0] = rtg_off ? 0 : RTG_MAGIC;   /* boot settings "P96 off": Mac.card's FindCard finds no card */
 	if (rtg_off) puts_("[vecs] P96 Mac.card disabled by the boot settings: Workbench uses the chip set display\n");
 	fill_screen(0x024);

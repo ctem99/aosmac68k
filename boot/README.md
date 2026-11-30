@@ -41,12 +41,18 @@ Hold the mouse button while Kickstart starts (from the loader's countdown on; st
 button state over in HWINFO[22]): the cartridge's fork of Kickstart 3.1's Early Startup Control
 (cart/bootmenu/, built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module)
 opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory
-Maximum/8 MB/Chip Only, Picasso96 Enabled/Disabled), Joystick Options (keyboard joystick on port 2:
+Maximum/8 MB/Chip Only, Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
+video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
 lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
 baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
 them. Save also writes them to the reserved last block of the AOS31_Payload partition (bootcfg.h),
-which stage 2 reads at every Mac startup. With the debug console disabled, stage 2 and the
+which stage 2 reads at every Mac startup. Display Mode takes effect there: stage 2 sets the depth
+through the video driver (cscSetMode); another resolution of the display's mode family (e.g. VGA /
+SuperVGA) is set as the driver's default (cscSetDefaultMode) and the Mac restarts once into it. A mode
+the driver does not offer, or a restart that did not select it, leaves the Mac's mode as it is.
+Mac.card offers the mode the Mac runs in to Picasso96: 8 bits CLUT, 16 bits R5G5B5 or 32 bits
+A8R8G8B8. With the debug console disabled, stage 2 and the
 cartridge print nothing.
 
 ColdReboot works: the early hook enters exec like a cold boot and refits the Kickstart checksum;

@@ -13,7 +13,11 @@ struct SignalSemaphore { u8 b[46]; };
 struct MsgPort { u8 b[34]; };
 
 enum { PLANAR, CHUNKY, HICOLOR, TRUECOLOR, TRUEALPHA, MAXMODES };
-#define RGBFF_CLUT 2                 /* 1 << RGBFB_CLUT (libraries/Picasso96.h) */
+/* libraries/Picasso96.h RGBFTYPE: RGBFB_CLUT 1, RGBFB_A8R8G8B8 6, RGBFB_R5G5B5 11 */
+#define RGBFB_CLUT 1
+#define RGBFB_A8R8G8B8 6
+#define RGBFB_R5G5B5 11
+#define RGBFF_CLUT 2                 /* 1 << RGBFB_CLUT */
 
 struct ModeInfo {
 	struct Node Node;
@@ -107,4 +111,4 @@ struct BoardInfo {
  * FindCard finds no card and Workbench uses the chip set display */
 #define RTGINFO ((volatile u32 *)0x00F7F100)
 #define RTG_MAGIC 0x52544749
-enum { RI_MAGIC, RI_FB, RI_ROW, RI_W, RI_H, RI_DEPTH, RI_ACTIVE, RI_CLUTMODE, RI_PUTS, RI_HEX };
+enum { RI_MAGIC, RI_FB, RI_ROW, RI_W, RI_H, RI_DEPTH, RI_ACTIVE, RI_CLUTMODE, RI_PUTS, RI_HEX, RI_VRAMEND };
