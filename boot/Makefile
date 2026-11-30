@@ -154,6 +154,16 @@ out/sertest: bench/sertest.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/sertest.bin $@
 .PHONY: sertest
 
+# bench/clocktest: system time (timer.device GetSysTime) on the console every 2 s, for a drift
+# measurement against the host clock; run it from S:User-Startup ("Run >NIL: clocktest")
+clocktest: out/clocktest
+out/clocktest: bench/clocktest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/clocktest.c -o out/clocktest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/clocktest.elf out/clocktest.o
+	$(OBJCOPY) -O binary out/clocktest.elf out/clocktest.bin
+	$(PY) bench/mkhunk.py out/clocktest.bin $@
+.PHONY: clocktest
+
 # bench/joytest: game pad layer test (ReadJoyPort(1), JOY1DAT, CIA-A PRA, POTINP to the serial
 # console); copy it to a test disk and run it from S:User-Startup ("Run >NIL: joytest")
 joytest: out/joytest
