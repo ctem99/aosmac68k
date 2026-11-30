@@ -72,6 +72,64 @@ disk going into the drive).
 
 A boot # that keeps counting up means exec is rebooting itself; [exc] / [alert] lines say why.
 
+## Release build and trace scan
+
+    make RELEASE=1 && make RELEASE=1 p96          # out/release/, Mac.card in out/release/p96/
+    make RELEASE=1 single AMIGA_PART=<hdf>        # out/release/HD0_512-single.hda
+
+- -DRELEASE: every diagnostic log call of stage 2, the cartridge (vecs.c, chip.c, scsi.c, adb.c,
+  cart/devices/, the Early Startup Control glue) and Mac.card reduces to the evaluation of its
+  arguments, so no log text is in the binaries; RTGINFO[8]/[9] (console entry points for Mac.card and
+  the bench programs) are 0. Kept: RomTag names and IDs, menu texts, device names. Working names are
+  replaced: RomTag "machw" for the cartridge, "Mac devices" interrupt, "Fast Memory" memory list
+  name, standard boot block names, partition names "AmigaOS" / "AmigaOS Boot" (mkimage.py --release;
+  the partition types AOS31_Payload / AOS31_FFS stay, stage 1 and macscsi.device look for them).
+  No RAM log.
+- Trace scan: tests/scan.py searches raw bytes (all partitions, free blocks included) for the words of
+  tests/scan_words.txt (case-insensitive) and allows a hit only inside an entry of
+  tests/scan_allow.txt (required names, third-party text). Each hit is printed with offset, block and
+  context; a hit fails the build. Release builds scan what they produce (all, p96, single);
+  `make RELEASE=1 scan` scans out/release again (SCAN_EXTRA = more files). Both lists are plain
+  lines without comments.
+
+## RAM log (development builds)
+
+The cartridge keeps its console text (without CRs, whether or not the serial console is on) in a
+32 KB ring at blog_buf (cart/link.ld: after the data copy, outside the loaded image). The RomTag
+"bootlog" (cart/bootlog.c, RTF_AFTERDOS, priority -125) is initialised by dos.library's boot process
+before the startup-sequence; it starts the process "Boot log", which rewrites S:Boot.log every 2 s
+while the log grows, until 10 s after the Workbench process exists (at most 180 s). No requester
+while S: is not there (pr_WindowPtr -1). No script or file on the disk is needed. Ring overflow
+keeps the last 32 KB.
+
+## Test suite
+
+    make test TEST_HDF=<hdf>              # = python3 -I tests/run.py --hdf <hdf>
+    python3 -I tests/run.py --list        # tests and their boot path
+
+<hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
+tests/run.py builds everything (make all p96 audtest sertest joytest reboot; the release test also
+make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
+expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
+Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
+
+| Test | Path | Expected |
+|---|---|---|
+| wb_rom | Mac ROM, single image | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_rom.ppm.gz (1 % of the pixels, title bar masked), S:Boot.log starts with the cartridge's first line and holds every console line |
+| wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
+| menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off, no SetSwitch |
+| sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
+| serial | Mac ROM | bench/sertest + bench/sertest_host.py (modem port on TCP), scenario main: every check PASS |
+| joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
+| multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
+| reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
+| release | Mac ROM, single image | make RELEASE=1 with the trace scan clean (binaries and image), Workbench screen = tests/ref/release.ppm.gz, no serial output |
+
+The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
+screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
+tests/qemu.py. A failed test runs once more (--retries): the Mac ROM boot on qemu stops at the
+happy Mac now and then. --update-refs stores new reference screens.
+
 ## Releases
 
 - release/v0.1: boot path and takeover only.

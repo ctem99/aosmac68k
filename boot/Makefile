@@ -127,9 +127,9 @@ scan:
 	  $(wildcard $(O)/HD0_512-single.hda) $(SCAN_EXTRA)
 .PHONY: release scan
 
-# Test suite (tests/run.py, tests/README in README.md "Test suite")
+# Test suite (tests/run.py; README.md "Test suite"): make test TEST_HDF=<Workbench 3.1 + Picasso96 2.0 hdf>
 test:
-	$(PY) tests/run.py
+	$(PY) tests/run.py $(if $(TEST_HDF),--hdf "$(TEST_HDF)")
 .PHONY: test
 
 # bench/agatest: AGA register test (an AmigaDOS load file: copy it to a test disk, run it from a

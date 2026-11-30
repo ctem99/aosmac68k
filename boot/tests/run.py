@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""run.py: build everything and run the standard checks in qemu (visible windows), each against its
+expected result; summary table; exit status 1 on any failure.
+
+usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--keep] [--update-refs]
+  --hdf          Workbench 3.1 volume image with Picasso96 2.0 (env TEST_HDF); copied, never modified
+  -j N           qemu runs at the same time (default 3)
+  --only         comma-separated test names (see --list)
+  --update-refs  store this run's screenshots as the references (tests/ref/*.ppm.gz)
+  --retries N    runs of a failed test repeated (default 1; the Mac ROM boot on qemu stops at the
+                 happy Mac now and then); the detail column names the run and the first failure
+Output: out/tests/<test>/ (A.log, B.log, screenshots, cmdline.txt, qemu.txt), out/tests/summary.txt.
+
+Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.elf):
+  wb_rom     rom, single image: Workbench with Mac.card (SetSwitch on), no Alert or exception, screen
+             against tests/ref/wb_rom.ppm.gz, S:Boot.log on the boot partition with the console text
+  wb_bench   bench: Workbench with Mac.card, no Alert or exception, screen against tests/ref/wb_bench
+  menu       rom: Early Startup Control opened with the mouse button held; Hardware Options,
+             Picasso96 Disabled, Use, Boot; after the ColdReboot the settings line says Mac.card off
+             and no SetSwitch follows
+  sound      bench: bench/audtest plays a 998.6 Hz tone for 1.00 s; qemu's WAV output checked for
+             pitch (2 %) and duration (15 %)
+  serial     rom: bench/sertest with bench/sertest_host.py over the modem port (TCP), scenario main
+  joystick   bench: bench/joytest; Command-Control-J, then keypad 8/5/4/6 and Space: ReadJoyPort(1)
+             shows up, down, left, right and red in turn
+  multiview  rom: MultiView with an IFF ILBM picture from S:User-Startup: window with its colours on
+             the screen, no Alert or exception
+  reboot     rom: bench/reboot calls ColdReboot from S:User-Startup; the second boot reaches Workbench
+  release    rom: make RELEASE=1 (binaries and the single image pass the trace scan, tests/scan.py), the
+             image boots to Workbench (screen against tests/ref/release) with no serial output
+"""
+import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BOOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import qemu as Q
+
+OUT = os.path.join(BOOT, 'out')
+TOUT = os.path.join(OUT, 'tests')
+REF = os.path.join(HERE, 'ref')
+XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+PY = [sys.executable, '-I']
+BAD = r'\[alert\]|\[exc\]'
+
+
+class Fail(Exception):
+    pass
+
+
+def check(cond, what):
+    if not cond: raise Fail(what)
+
+
+def sh(cmd, **kw):
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+    if r.returncode: raise Fail('Not completed: %s (exit %d: %s)' % (' '.join(cmd[:3]), r.returncode, r.stdout.strip()[-300:]))
+    return r.stdout
+
+
+# ---- disks
+def clone(src, dst):
+    if os.path.exists(dst): os.remove(dst)
+    if subprocess.run(['cp', '-c', src, dst], stderr=subprocess.DEVNULL).returncode:
+        shutil.copyfile(src, dst)
+
+
+def prep_hdf(args, d, files=(), user_startup=None, card=None):
+    """copy of the test volume with this build's Mac.card (or card), extra files and S:User-Startup"""
+    hdf = os.path.join(d, 'wb.hdf')
+    clone(args.hdf, hdf)
+    env = dict(os.environ, MAC_CARD=card) if card else None
+    sh(PY + [os.path.join(BOOT, 'p96', 'install.py'), hdf], env=env)
+    for local, path in files:
+        sh([XDF, hdf, 'write', local, path])
+    if user_startup is not None:
+        p = os.path.join(d, 'User-Startup')
+        with open(p, 'w') as f: f.write(''.join(l + '\n' for l in user_startup))
+        sh([XDF, hdf, 'write', p, 's/User-Startup'])
+    return hdf
+
+
+def scsi(i, path, snapshot=True):
+    return ['-device', 'scsi-hd,scsi-id=%d,drive=hd%d' % (i, i), '-drive',
+            'if=none,id=hd%d,file=%s,format=raw%s' % (i, path, ',snapshot=on' if snapshot else '')]
+
+
+def rom_args(hdf):
+    return scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf)
+
+
+def bench_args(hdf):
+    return ['-kernel', os.path.join(OUT, 'vecs.elf'), '-g', '640x480x8'] + rom_args(hdf)
+
+
+def apm_partition(img, ptype):
+    """(start block, block count) of the first partition of that type in an Apple Partition Map"""
+    with open(img, 'rb') as f:
+        for blk in range(1, 64):
+            f.seek(blk * 512); e = f.read(512)
+            if e[:2] != b'PM': break
+            if e[48:80].split(b'\0')[0] == ptype: return struct.unpack('>II', e[8:16])
+    raise Fail('Not found: %s partition in %s' % (ptype.decode(), img))
+
+
+def read_amiga_file(img, path, dst, d):
+    """copy of a file from the AOS31_FFS partition of a single image"""
+    start, count = apm_partition(img, b'AOS31_FFS')
+    part = os.path.join(d, 'part.hdf')
+    with open(img, 'rb') as f, open(part, 'wb') as o:
+        f.seek(start * 512); left = count * 512
+        while left:
+            b = f.read(min(left, 1 << 22))
+            if not b: break
+            o.write(b); left -= len(b)
+    if os.path.exists(dst): os.remove(dst)
+    r = subprocess.run([XDF, part, 'read', path, dst], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    os.remove(part)
+    return r.returncode == 0 and os.path.exists(dst)
+
+
+# ---- screens
+def masked(img, top=12):
+    w, h, px = img
+    return (w, h, bytes(w * 3 * top) + px[w * 3 * top:])
+
+
+def screen_check(args, q, d, name, limit=0.01):
+    img = q.screendump(os.path.join(d, name + '.ppm'))
+    ref = os.path.join(REF, name + '.ppm.gz')
+    if args.update_refs:
+        os.makedirs(REF, exist_ok=True)
+        with gzip.open(ref, 'wb') as f: f.write(b'P6\n%d %d\n255\n' % img[:2] + img[2])
+        return 'reference stored'
+    check(os.path.exists(ref), 'Not compared: screen (no reference %s; --update-refs)' % ref)
+    with gzip.open(ref, 'rb') as f: data = f.read()
+    tmp = os.path.join(d, name + '.ref.ppm')
+    with open(tmp, 'wb') as f: f.write(data)
+    diff = Q.compare(masked(img), masked(Q.read_ppm(tmp)))
+    check(diff <= limit, 'Not matched: screen (%.2f %% of the pixels differ, limit %.2f %%)' % (100 * diff, 100 * limit))
+    return 'screen %.2f %% off' % (100 * diff)
+
+
+def no_bad(q, start=0):
+    import re
+    m = re.search(BAD, q.log()[start:])
+    check(not m, 'Alert or exception: ' + (q.log()[start + m.start():].split('\n')[0] if m else ''))
+
+
+# ---- tests
+def t_wb_rom(args, d):
+    hdf = prep_hdf(args, d)
+    img = os.path.join(d, 'HD0_512-single.hda')
+    sh(['make', '-s', '-C', BOOT, 'single', 'AMIGA_PART=' + hdf, 'SINGLE=' + img])
+    os.remove(hdf)
+    with Q.Qemu('wb_rom', d, scsi(0, img, snapshot=False)) as q:
+        check(q.wait_log(r'SetSwitch on', 120), 'Not reached: Workbench (no "SetSwitch on")')
+        time.sleep(15)
+        no_bad(q)
+        note = screen_check(args, q, d, 'wb_rom')
+        time.sleep(15)                         # bootlog.c: last write 10 s after the Workbench process
+        console = q.log()
+    blog = os.path.join(d, 'Boot.log')
+    check(read_amiga_file(img, 's/Boot.log', blog, d), 'Not found: S:Boot.log on the boot partition')
+    text = open(blog, 'rb').read().decode('latin-1')
+    first = '[vecs] cartridge early hook'
+    check(text.lstrip('\n').startswith(first), 'Not matched: S:Boot.log start (%r)' % text[:60])
+    check('SetSwitch on' in text, 'Not found: "SetSwitch on" in S:Boot.log')
+    lines = [l for l in text.split('\n') if l and not l.startswith('[hb]')]
+    missing = [l for l in lines if l not in console]
+    check(not missing, 'Not in the console log: %d S:Boot.log line(s), first %r' % (len(missing), missing[:1]))
+    os.remove(img)
+    return note + ', S:Boot.log %d lines' % len(lines)
+
+
+def t_wb_bench(args, d):
+    hdf = prep_hdf(args, d)
+    with Q.Qemu('wb_bench', d, bench_args(hdf), bios=False, console='A') as q:
+        check(q.wait_log(r'SetSwitch on', 120), 'Not reached: Workbench (no "SetSwitch on")')
+        time.sleep(15)
+        no_bad(q)
+        return screen_check(args, q, d, 'wb_bench')
+
+
+def t_menu(args, d):
+    hdf = prep_hdf(args, d)
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('menu', d, rom_args(hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
+        time.sleep(1)
+        check(q.click(448, 173, shot), 'Not clicked: Picasso96 Disabled')
+        check(q.click(111, 355, shot), 'Not clicked: Use')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        m = q.wait_log(r'boot settings[^\n]*Mac\.card off', 30, start=m.start())
+        check(m, 'Not applied: Picasso96 Disabled (settings line after the reboot)')
+        after = m.start()
+        check(q.wait_log(r'DH0: unit', 60, start=after), 'Not booted: DH0 after the reboot')
+        time.sleep(20)
+        check('SetSwitch on' not in q.log()[after:], 'Not applied: Mac.card started after the reboot')
+        no_bad(q)
+    return 'Picasso96 Disabled applied via ColdReboot'
+
+
+def tone(path):
+    """(frequency, duration) of the tone in a 16-bit PCM WAV; the RIFF sizes are not used (a WAV
+    of a qemu that did not quit cleanly has them 0)"""
+    d = open(path, 'rb').read()
+    check(d[:4] == b'RIFF' and d[8:12] == b'WAVE' and d[12:16] == b'fmt ', 'Not analysed: no WAV header')
+    _, ch, rate, _, _, bits = struct.unpack('<HHIIHH', d[20:36])
+    sw = bits // 8
+    p = 12
+    while p + 8 <= len(d) and d[p:p + 4] != b'data':
+        p += 8 + struct.unpack('<I', d[p + 4:p + 8])[0]
+    raw = d[p + 8:]
+    raw = raw[:len(raw) // (2 * ch) * 2 * ch]
+    check(sw == 2, 'Not analysed: WAV sample width %d' % sw)
+    left = struct.unpack('<%dh' % (len(raw) // 2), raw)[::ch]
+    peak = max(abs(v) for v in left) if left else 0
+    check(peak > 1000, 'Not heard: WAV silent (peak %d)' % peak)
+    thr = peak // 4
+    idx = [i for i, v in enumerate(left) if abs(v) > thr]
+    a, b = idx[0], idx[-1]
+    seg = left[a:b]
+    cross = sum(1 for i in range(1, len(seg)) if seg[i - 1] < 0 <= seg[i])
+    dur = (b - a) / rate
+    return cross / dur if dur else 0, dur
+
+
+def t_sound(args, d):
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'audtest'), 'c/audtest')], ['audtest'])
+    wav = os.path.join(d, 'sound.wav')
+    if os.path.exists(wav): os.remove(wav)
+    with Q.Qemu('sound', d, bench_args(hdf), bios=False, audio_wav=wav, console='A') as q:
+        check(q.wait_log(r'\[audtest\] done, errors 0000', 120), 'Not played: audtest (no "done, errors 0000")')
+        time.sleep(1)
+    hz, dur = tone(wav)
+    check(abs(hz - 998.6) <= 998.6 * 0.02, 'Not matched: pitch %.1f Hz (998.6 Hz expected)' % hz)
+    check(abs(dur - 1.0) <= 0.15, 'Not matched: duration %.2f s (1.00 s expected)' % dur)
+    return '%.1f Hz, %.2f s' % (hz, dur)
+
+
+def free_port():
+    s = socket.socket(); s.bind(('127.0.0.1', 0)); p = s.getsockname()[1]; s.close()
+    return p
+
+
+def t_serial(args, d):
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'sertest'), 'c/sertest')], ['Run >NIL: sertest'])
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    with Q.Qemu('serial', d, rom_args(hdf), extra_serial=ser) as q:
+        r = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'sertest_host.py'), 'tcp:127.0.0.1:%d' % port,
+                                 '--wait', '180', '--log', os.path.join(d, 'host.log')],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+        with open(os.path.join(d, 'host.txt'), 'w') as f: f.write(r.stdout)
+        fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
+        passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
+        check(r.returncode == 0 and passes, 'Not passed: %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
+        no_bad(q)
+    return '%d checks passed' % len(passes)
+
+
+def t_joystick(args, d):
+    import re
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'joytest'), 'c/joytest')], ['Run >NIL: joytest'])
+    with Q.Qemu('joystick', d, bench_args(hdf), bios=False, console='A') as q:
+        check(q.wait_log(r'\[joytest\] start', 120), 'Not started: joytest')
+        time.sleep(2)
+        q.sendkey('ctrl-meta_l-j')
+        check(q.wait_log(r'joystick layer on', 10), 'Not switched on: joystick layer (Command-Control-J)')
+        seen = []
+        for key, bit, what in (('kp_8', 1 << 3, 'up'), ('kp_5', 1 << 2, 'down'), ('kp_4', 1 << 1, 'left'),
+                               ('kp_6', 1 << 0, 'right'), ('spc', 1 << 22, 'red')):
+            start = len(q.log())
+            q.sendkey(key, 600)
+            time.sleep(1.2)
+            vals = [int(v, 16) for v in re.findall(r'ReadJoyPort\(1\) ([0-9a-f]{8})', q.log()[start:])]
+            check(any(v & bit for v in vals), 'Not seen: %s (ReadJoyPort(1) values %s)' % (what, ['%08x' % v for v in vals]))
+            seen.append(what)
+        no_bad(q)
+    return ', '.join(seen)
+
+
+def ilbm(path, w=160, h=100):
+    """IFF ILBM, 2 bitplanes: vertical bars of black, green, blue and white"""
+    cmap = bytes([0, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
+    rb = (w + 15) // 16 * 2
+    body = bytearray()
+    for y in range(h):
+        for plane in range(2):
+            row = bytearray(rb)
+            for x in range(w):
+                c = x * 4 // w
+                if c >> plane & 1: row[x >> 3] |= 0x80 >> (x & 7)
+            body += row
+    bmhd = struct.pack('>HHhhBBBBHBBhh', w, h, 0, 0, 2, 0, 0, 0, 0, 10, 11, w, h)
+    chunks = b''.join(c + struct.pack('>I', len(p)) + p + (b'\0' if len(p) & 1 else b'')
+                      for c, p in ((b'BMHD', bmhd), (b'CMAP', cmap), (b'BODY', bytes(body))))
+    with open(path, 'wb') as f: f.write(b'FORM' + struct.pack('>I', 4 + len(chunks)) + b'ILBM' + chunks)
+
+
+def t_multiview(args, d):
+    pic = os.path.join(d, 'bars.iff')
+    ilbm(pic)
+    hdf = prep_hdf(args, d, [(pic, 'bars.iff')], ['Run >NIL: SYS:Utilities/MultiView SYS:bars.iff'])
+    with Q.Qemu('multiview', d, rom_args(hdf)) as q:
+        check(q.wait_log(r'SetSwitch on', 120), 'Not reached: Workbench (no "SetSwitch on")')
+        time.sleep(20)
+        img = q.screendump(os.path.join(d, 'multiview.ppm'))
+        px = img[2]
+        green = sum(1 for i in range(0, len(px), 3) if px[i] < 90 and px[i + 1] > 160 and px[i + 2] < 90)
+        blue = sum(1 for i in range(0, len(px), 3) if px[i] < 90 and px[i + 1] < 90 and px[i + 2] > 160)
+        check(green > 2000 and blue > 2000, 'Not shown: picture (green %d, blue %d pixels)' % (green, blue))
+        no_bad(q)
+    return 'picture shown (green %d, blue %d pixels)' % (green, blue)
+
+
+def t_reboot(args, d):
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'reboot'), 'c/reboot')], ['reboot'])
+    with Q.Qemu('reboot', d, rom_args(hdf)) as q:
+        check(q.wait_log(r'\[reboot\] calling ColdReboot', 120), 'Not called: ColdReboot')
+        m = q.wait_log(r'boot #02', 60)
+        check(m, 'Not rebooted: no second boot')
+        check(q.wait_log(r'\[reboot\] later boot', 120, start=m.start()), 'Not run: reboot on the second boot')
+        check(q.wait_log(r'SetSwitch on', 60, start=m.start()), 'Not reached: Workbench after the reboot')
+        time.sleep(3)
+        no_bad(q)
+    return 'second boot reached Workbench'
+
+
+def t_release(args, d):
+    rel = os.path.join(OUT, 'release')
+    sh(['make', '-s', '-C', BOOT, '-j8', 'RELEASE=1', 'all', 'p96'])
+    hdf = prep_hdf(args, d, card=os.path.join(rel, 'p96', 'Mac.card'))
+    img = os.path.join(d, 'HD0_512-single.hda')
+    scan = sh(['make', '-s', '-C', BOOT, 'RELEASE=1', 'single', 'AMIGA_PART=' + hdf, 'SINGLE=' + img])
+    check('clean' in scan, 'Not scanned: release image')
+    os.remove(hdf)
+    with Q.Qemu('release', d, scsi(0, img)) as q:
+        time.sleep(45)
+        note = screen_check(args, q, d, 'release')
+        text = (q.log('A') + q.log('B')).strip()
+        check(not text, 'Not silent: serial output %r' % text[:80])
+    return 'trace scan clean, no serial output, ' + note
+
+
+TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
+         ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
+         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release)]
+
+
+def main():
+    ap = argparse.ArgumentParser(description='Builds and runs the qemu test suite.')
+    ap.add_argument('--hdf', default=os.environ.get('TEST_HDF'))
+    ap.add_argument('-j', type=int, default=3)
+    ap.add_argument('--only')
+    ap.add_argument('--list', action='store_true')
+    ap.add_argument('--no-build', action='store_true')
+    ap.add_argument('--keep', action='store_true')
+    ap.add_argument('--update-refs', action='store_true')
+    ap.add_argument('--retries', type=int, default=1)
+    args = ap.parse_args()
+    if args.list:
+        for n, p, _ in TESTS: print('%-10s %s' % (n, p))
+        return 0
+    if not args.hdf or not os.path.exists(args.hdf):
+        print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
+    tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
+    if not args.no_build:
+        print('build: make all p96 audtest sertest joytest reboot')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot'],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if r.returncode:
+            print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
+    results, lock = {}, threading.Lock()
+    sem = threading.Semaphore(max(1, args.j))
+
+    def run(name, path, fn):
+        with sem:
+            d = os.path.join(TOUT, name)
+            if os.path.isdir(d): shutil.rmtree(d)
+            os.makedirs(d)
+            t0 = time.time()
+            first = None
+            for attempt in range(1 + max(0, args.retries)):
+                try:
+                    res = ('PASS', fn(args, d))
+                except Fail as e:
+                    res = ('FAIL', str(e))
+                except Exception as e:
+                    res = ('FAIL', 'Not completed: %s' % e)
+                if res[0] == 'PASS' or attempt == args.retries: break
+                first = first or res[1]
+            if first:
+                res = (res[0], '%s (run %d; first run: %s)' % (res[1], attempt + 1, first))
+            if not args.keep:
+                for f in os.listdir(d):
+                    if f.endswith(('.hdf', '.hda')): os.remove(os.path.join(d, f))
+            with lock:
+                results[name] = (path, res[0], time.time() - t0, res[1])
+                print('%-10s %s  %s' % (name, res[0], res[1]), flush=True)
+
+    th = [threading.Thread(target=run, args=t) for t in tests]
+    for t in th:
+        t.start()
+        time.sleep(3)                          # staggered qemu starts
+    for t in th: t.join()
+    lines = ['%-10s %-6s %-5s %6s  %s' % ('test', 'path', 'result', 'time', 'detail')]
+    for n, _, _ in tests:
+        p, r, s, det = results[n]
+        lines.append('%-10s %-6s %-5s %5.0fs  %s' % (n, p, r, s, det))
+    nfail = sum(1 for v in results.values() if v[1] != 'PASS')
+    lines.append('%d of %d passed' % (len(tests) - nfail, len(tests)))
+    print('\n' + '\n'.join(lines))
+    os.makedirs(TOUT, exist_ok=True)
+    with open(os.path.join(TOUT, 'summary.txt'), 'w') as f: f.write('\n'.join(lines) + '\n')
+    return 1 if nfail else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
