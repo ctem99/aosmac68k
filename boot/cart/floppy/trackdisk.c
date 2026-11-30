@@ -120,8 +120,17 @@ void fd_notify(int u)
 static u8 *alloc_image(int *kept)
 {
 	u8 *b;
+	u32 n;
 	*kept = 0;
 	if (fd_spare) { b = fd_spare; *kept = fd_spare_kept; fd_spare = 0; fd_spare_kept = 0; return b; }
+	/* from a memory header of the Mac's fast RAM first (vecs.c add_fast_ram), where an image can
+	 * stay across a ColdReboot: exec's own $C00000 memory has the same attributes and may come
+	 * first in the list. Allocate (LVO -186) on that MemHeader; FreeMem returns it as usual. */
+	forbid();
+	for (b = 0, n = L32(SYSBASE + 322); !b && n && L32(n); n = L32(n))   /* MemList */
+		if (fd_keepable(L32(n + 20))) b = (u8 *)ex(-186, FD_ADF_SIZE, 0, n, 0);   /* Allocate(mh, size) */
+	permit();
+	if (b) return b;
 	b = (u8 *)ex(-198, FD_ADF_SIZE, MEMF_PUBLIC | MEMF_FAST, 0, 0);          /* AllocMem */
 	if (!b) b = (u8 *)ex(-198, FD_ADF_SIZE, MEMF_PUBLIC, 0, 0);
 	return b;
@@ -156,7 +165,7 @@ static int insert_locked(int u, const u8 *img, int wp, int src, int srcid, const
 	if (img) copy(b, img, FD_ADF_SIZE);
 	fd_insert(u, b, wp, src, srcid, name, kept);
 	fd_notify(u);
-	puts_("[fd] DF"); dec_((u32)u); puts_(": inserted "); puts_(fd[u].name); puts_(wp ? " (write protected)\n" : "\n");
+	puts_("[fd] DF"); dec_((u32)u); puts_(": inserted "); puts_(fd[u].name); puts_(" at $"); hex((u32)b, 8); puts_(wp ? " (write protected)\n" : "\n");
 	return 0;
 }
 
@@ -364,9 +373,7 @@ void td_begin(u32 base, u32 io)
 done:
 #ifdef FD_TRACE
 	puts_("[fd] cmd "); hex(IO_COMMAND(io), 4); puts_(" unit "); dec_(t->num); puts_(" off "); hex(IO_OFFSET(io), 8);
-	puts_(" len "); hex(IO_LENGTH(io), 8); puts_(" err "); dec_((u32)err & 0xFF);
-	if (cmd == 2 && IO_DATA(io)) { puts_(" data "); hex(IO_DATA(io), 8); puts_(" "); hex(L32(IO_DATA(io)), 8); puts_(" "); hex(L32(IO_DATA(io) + 4), 8); puts_(" img "); hex(L32((u32)f->adf), 8); }
-	puts_("\n");
+	puts_(" len "); hex(IO_LENGTH(io), 8); puts_(" err "); dec_((u32)err & 0xFF); puts_("\n");
 #endif
 	t->currtrk = (u16)(f->cyl * 2 + f->side);
 	t->counter = f->counter;
@@ -517,7 +524,7 @@ void td_init(void)
 			scsi_pending |= (u8)(1u << u);
 		} else {
 			fd_handoff_write(u);                           /* read from a file into memory that was not kept */
-			puts_("[fd] DF"); dec_((u32)u); puts_(": image "); puts_(name); puts_(" not kept (not in Mac RAM above 16 MB)\n");
+			puts_("[fd] DF"); dec_((u32)u); puts_(": image "); puts_(name); puts_(" not kept (its memory was not in fast RAM of the Mac)\n");
 		}
 	}
 	puts_("[fd] trackdisk.device: "); dec_((u32)n); puts_(n == 1 ? " drive" : " drives"); puts_(cold ? ", cold start\n" : "\n");

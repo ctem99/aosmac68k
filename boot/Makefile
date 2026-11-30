@@ -64,6 +64,7 @@ $(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/stage2s.o stage2.ld
 # Mac-native replacements of Kickstart modules (cart/devices/)
 DEVOBJ  = romdev.o battclock.o romtags.o audio.o serial.o parallel.o selftest.o bootmenu.o bm_tag.o bootlog.o
 # make DEVFLAGS=-DDEV_SELFTEST: boot-time self test of the devices (cart/devices/selftest.c)
+# make DEVFLAGS=-DFD_TRACE: every trackdisk.device command and disk DMA start on the console (cart/floppy/)
 # make DEVFLAGS=-DDEV_SNDTEST: four boot beeps, one per sound chip set-up (selftest.c dev_sndtest);
 #   out/ must be rebuilt (make clean) when DEVFLAGS changes
 DEVFLAGS ?=
@@ -238,6 +239,38 @@ out/cputest: bench/cputest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/cputest.elf out/cputest.bin
 	$(PY) bench/mkhunk.py out/cputest.bin $@
 .PHONY: cputest
+
+# amiga/floppy.c: the Floppy command (disk images into the floppy drives DF0:-DF3:, cart/floppy/);
+# amiga/install.py <hdf> puts it on a Workbench volume
+floppy: out/Floppy
+out/Floppy: amiga/floppy.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c amiga/floppy.c -o out/floppy.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/floppy.elf out/floppy.o
+	$(OBJCOPY) -O binary out/floppy.elf out/floppy.bin
+	$(PY) bench/mkhunk.py out/floppy.bin $@
+.PHONY: floppy
+
+# bench/fdhw/: floppy hardware test disks (out/fdhw/fdhw.adf, fdhw2.adf, blank.adf; tests/run.py "floppy")
+fdhw: out/fdhw/fdhw.adf
+out/fdhw/fdhw.adf: bench/fdhw/bb.S bench/fdhw/fdhw.c bench/fdhw/mkadf.py stage2.ld | out
+	mkdir -p out/fdhw
+	$(CC) $(CFLAGS) -c bench/fdhw/bb.S -o out/fdhw/bb.o
+	$(LD) -Ttext=0 -o out/fdhw/bb.elf out/fdhw/bb.o
+	$(OBJCOPY) -O binary out/fdhw/bb.elf out/fdhw/bb.bin
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/fdhw/fdhw.c -o out/fdhw/fdhw.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/fdhw/fdhw.elf out/fdhw/fdhw.o
+	$(OBJCOPY) -O binary out/fdhw/fdhw.elf out/fdhw/fdhw.bin
+	$(PY) bench/fdhw/mkadf.py out/fdhw/bb.bin out/fdhw/fdhw.bin out/fdhw
+.PHONY: fdhw
+
+# bench/fdtest: trackdisk.device test on disk images (cart/floppy/), run from S:User-Startup
+fdtest: out/fdtest
+out/fdtest: bench/fdtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/fdtest.c -o out/fdtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/fdtest.elf out/fdtest.o
+	$(OBJCOPY) -O binary out/fdtest.elf out/fdtest.bin
+	$(PY) bench/mkhunk.py out/fdtest.bin $@
+.PHONY: fdtest
 
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot

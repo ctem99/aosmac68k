@@ -61,7 +61,8 @@ void fd_set_track(int u, int track);             /* trackdisk.c: the head follow
 void fd_invalidate(int u, int track);            /* image sectors of track changed: drop the cached MFM */
 void fd_raw_read(int u, int track, u16 *dst, u32 words, int flags);
 void fd_raw_write(int u, int track, const u16 *src, u32 words, int flags);
-u32  fd_rot_pos(void);                           /* rotation position in words */
+u32  fd_rot_pos(void);
+int  fd_keepable(u32 adf);                       /* the buffer can stay across a ColdReboot */                           /* rotation position in words */
 void fd_handoff_write(int u);                    /* FDINFO record of unit u from fd[u] */
 int  fd_handoff_valid(void);
 u32  fd_handoff_flags(int u);

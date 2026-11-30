@@ -17,15 +17,17 @@ typedef unsigned int u32;
 static void say(const char *s) { if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(s); }
 static void hx(u32 v, int n) { if (RTGINFO[9]) ((void (*)(u32, int))RTGINFO[9])(v, n); }
 
-/* u32 super(fn): fn run by exec Supervisor() (LVO -30), d0 back */
-static u32 super(void (*fn)(void))
-{
-	register u32 d0 __asm__("d0");
-	register void (*a5)(void) __asm__("a5") = fn;
-	register void *a6 __asm__("a6") = *(void **)4;
-	__asm__ volatile("jsr -30(%%a6)" : "=d"(d0) : "a"(a5), "a"(a6) : "d1", "a0", "a1", "memory", "cc");
-	return d0;
-}
+/* u32 super(fn): fn run by exec Supervisor() (LVO -30), d0 back; an assembler function, so that
+ * a5/a6 are never register variables of a C function (GCC may use a6 as its frame pointer) */
+u32 super(void (*fn)(void));
+__asm__("	.text\n"
+	"	.globl	super\n"
+	"super:	movem.l	%a5-%a6, -(%sp)\n"
+	"	move.l	12(%sp), %a5\n"
+	"	move.l	4.w, %a6\n"
+	"	jsr	-30(%a6)\n"
+	"	movem.l	(%sp)+, %a5-%a6\n"
+	"	rts\n");
 extern void sv_vbr(void), sv_rte(void), trap_h(void), l4_h(void);
 extern volatile u32 trap_c, l4_c, l4_sr;
 __asm__(

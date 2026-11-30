@@ -28,6 +28,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   reboot     rom: bench/reboot calls ColdReboot from S:User-Startup; the second boot reaches Workbench
   release    rom: make RELEASE=1 (binaries and the single image pass the trace scan, tests/scan.py), the
              image boots to Workbench (screen against tests/ref/release) with no serial output
+  floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
+             writes); then C:Floppy, bench/fdtest (trackdisk.device commands, DOS on DF1:), the disk
+             written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
   cpu        bench: bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a
              format error, vectors written at VBR, a program's own level-4 autovector
 """
@@ -388,10 +391,54 @@ def t_cpu(args, d):
     return 'MOVE from SR, 68000 RTE, writes at VBR, program autovector'
 
 
+def t_floppy(args, d):
+    """floppy drives (cart/floppy/): a trackloader-style boot with the hardware test (bench/fdhw) from an
+    ADF on SCSI ID 4, trackdisk.device and DOS on images inserted by C:Floppy (bench/fdtest), the
+    image written back to its file, a disk kept across ColdReboot (Floppy ... BOOT) and booted"""
+    fd = os.path.join(OUT, 'fdhw')
+    test_adf = os.path.join(d, 'test.adf')
+    hello = os.path.join(d, 'hello.txt')
+    with open(hello, 'w') as f: f.write('Hello from a floppy image.\n')
+    if os.path.exists(test_adf): os.remove(test_adf)
+    sh([XDF, test_adf, 'create', '+', 'format', 'Test Disk', 'ffs', '+', 'write', hello, 'hello.txt'])
+    script = ['If NOT EXISTS SYS:floppy.done', 'Floppy DF0: SYS:blank.adf', 'Floppy DF1: SYS:test.adf', 'fdtest',
+              'Floppy DF1: EJECT', 'Floppy', 'Echo >SYS:floppy.done 1', 'Floppy DF0: SYS:hw2.adf BOOT', 'EndIf',
+              'fdtest LATE']
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'Floppy'), 'c/Floppy'), (os.path.join(OUT, 'fdtest'), 'c/fdtest'),
+                             (test_adf, 'test.adf'), (os.path.join(fd, 'blank.adf'), 'blank.adf'),
+                             (os.path.join(fd, 'fdhw2.adf'), 'hw2.adf')], script)
+    # Mac ROM path: the -kernel bench knows its RAM from bootinfo only at the first start (after a
+    # ColdReboot it has no fast RAM, so no image can be kept)
+    qargs = scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False) + scsi(4, os.path.join(fd, 'fdhw.adf'))
+    with Q.Qemu('floppy', d, qargs) as q:
+        m = q.wait_log(r'\[fdhw\] done, errors ([0-9a-f]+)', 120)
+        check(m, 'Not run: hardware test from the boot block (no "[fdhw] done")')
+        fails = [l for l in q.log().split('\n') if '] FAIL' in l]
+        check(m.group(1) == '0000', 'Not passed: hardware test %s' % fails[:1])
+        m = q.wait_log(r'\[fdtest\] done, errors ([0-9a-f]+)', 180, start=m.end())
+        check(m, 'Not run: fdtest (no "[fdtest] done")')
+        fails = [l for l in q.log().split('\n') if '] FAIL' in l]
+        check(m.group(1) == '0000', 'Not passed: trackdisk.device test %s' % fails[:1])
+        m = q.wait_log(r'\[fdhw\] kept image booted', 120, start=m.end())
+        check(m, 'Not booted: the image kept across ColdReboot')
+        check(q.wait_log(r'\[fdtest\] later boot', 180, start=m.end()), 'Not reached: Workbench after the kept-image boot')
+        time.sleep(2)
+        no_bad(q)
+    out = os.path.join(d, 'test-after.adf'); new = os.path.join(d, 'new.txt')
+    for p in (out, new):
+        if os.path.exists(p): os.remove(p)
+    sh([XDF, hdf, 'read', 'test.adf', out])
+    sh([XDF, out, 'read', 'new.txt', new])
+    check(open(new).read() == 'Written by fdtest.\n', 'Not saved: DF1: written back to test.adf')
+    os.remove(hdf)
+    return 'trackloader boot, trackdisk.device, write-back to the file, kept image boot'
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release),
-         ('hwprobe', 'rom', t_hwprobe), ('cpu', 'bench', t_cpu)]
+         ('hwprobe', 'rom', t_hwprobe), ('cpu', 'bench', t_cpu),
+         ('floppy', 'rom', t_floppy)]
 
 
 def main():
@@ -412,8 +459,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe cputest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'cputest'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe cputest fdhw fdtest floppy')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'cputest', 'fdhw', 'fdtest', 'floppy'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
