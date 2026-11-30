@@ -220,8 +220,36 @@ mmu_on:
 	move.l	#0x8000, %d0
 	movec	%d0, %tc
 	pflusha
-	cinva	%bc
+	cpusha	%bc		/* push, not only invalidate: DE may already be on (exec CacheControl) */
+	nop
+	movec	%cacr, %d0	/* data cache on (DE, bit 31) besides the instruction cache (IE, bit 15): */
+	or.l	#0x80008000, %d0	/* exec's TypeOfCPU leaves DE off (exceptions.asm 545-549), RAM */
+	movec	%d0, %cacr	/* pages are copyback (chip.c mmu_enable) */
+	nop
 	rte
+
+/* exec GoAway (MagicResetCode, exceptions.asm 893-899: RESET, JMP to ColdStart), redirected here by
+ * vecs.c patch_goaway. IPL 7 first (the Mac's interrupt sources survive RESET), then the data cache
+ * pushed and switched off: exec's ColdStart writes its stack before TypeOfCPU (exceptions.asm 507-536)
+ * clears CACR and runs CINVA without a push, so with copyback pages a dirty line, a stacked return
+ * address included, would be lost. ColdReboot has pushed already (CacheControl(0,-1), exceptions.asm
+ * 880-883); CrashReset (Alert dead end) reaches GoAway without it (exceptions.asm 877). RESET and
+ * JMP share a longword, as in MagicResetCode; the MMU stays on (identity map) across RESET. */
+	.globl	goaway
+	.balignw 4, 0x4E71
+goaway:
+	move.w	#0x2700, %sr
+	nop
+	cpusha	%bc
+	nop
+	moveq	#0, %d0
+	movec	%d0, %cacr
+	nop
+	movea.l	0x00F80004, %a0
+	subq.l	#2, %a0
+	.balignw 4, 0x4E71
+	reset
+	jmp	(%a0)
 
 /* access fault (vector 2): custom-page writes are emulated, everything else goes on to the old vector */
 	.globl	acc_fault, acc_orig

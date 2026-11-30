@@ -17,9 +17,9 @@
  *
  * 040 tables (M68040 UM section 3): 4K pages; root at $F40000 (128 x 32 MB) -> pointer tables
  * (128 x 256 KB) -> page tables (64 x 4 KB), built at boot (mmu_enable) for the low 16 MB and every
- * RAM chunk the loader found, identity mapped, cache mode write-through (exec runs with the data cache
- * off and the instruction cache on). Pointer and page tables come from $F41000-$F7EFFF (below the
- * handoff page): 512 bytes per 32 MB touched plus 256 bytes per 256 KB touched, about 146 KB for
+ * RAM chunk the loader found, identity mapped, RAM in copyback mode (mmu_enable lists the
+ * write-through and noncachable pages); mmu_on switches the data cache on (CACR DE). Pointer and
+ * page tables come from $F41000-$F7EFFF (below the handoff page): 512 bytes per 32 MB touched plus 256 bytes per 256 KB touched, about 146 KB for
  * 136 MB, room for about 980 page tables (~245 MB). Mac I/O ($40000000-$7FFFFFFF) and video
  * ($80000000-$FFFFFFFF) go through DTT0/DTT1, noncachable serialized.
  *
@@ -428,8 +428,8 @@ int acc_fault_c(u32 frame)
 	 * trace_c() then replays what changed through custom_write(). */
 	sent5a = CR(0x040) & 0x00FF;
 	for (i = 0; i < 256; i++) { u16 sent; snap[i] = CR(i * 2); if (strobe(i * 2, &sent)) CW(i * 2) = sent; }
-	*pte_custom &= ~4u;
-	__asm__ volatile("pflusha" ::: "memory");
+	*pte_custom &= ~4u;                          /* table page noncachable serialized: in RAM now */
+	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	trace_ipl = (u16)(F16(0) & 0x0700);
 	F16(0) |= 0x8700;                            /* T1 + IPL 7 for the one instruction */
 	tracing = 1;
@@ -443,7 +443,7 @@ int trace_c(u32 frame)
 	tracing = 0;
 	F16(0) = (u16)((F16(0) & 0x38ff) | trace_ipl);
 	*pte_custom |= 4u;
-	__asm__ volatile("pflusha" ::: "memory");
+	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	for (i = 0; i < 256; i++) {
 		u16 v = CR(i * 2), off = (u16)(i * 2), sent;
 		if (strobe(off, &sent)) {
@@ -486,14 +486,24 @@ static volatile u32 *mmu_pte(u32 a)
 	return pt + ((a >> 12) & 63);
 }
 
-/* identity-map [lo, hi) (page aligned): resident, write-through (CM 00); returns the end reached */
-static u32 mmu_map(u32 lo, u32 hi)
+/* page descriptor attributes (M68040 UM section 3, page descriptor: CM = bits 6-5, PDT 01 resident):
+ * PG_CB  copyback (CM 01): RAM that only the CPU reads and writes;
+ * PG_WT  write-through (CM 00): pages whose RAM must hold the current value at every moment;
+ * PG_NCS noncachable serialized (CM 10): the translation tables. The table search reads and updates
+ *        descriptors in memory, past the data cache (Linux arch/m68k/mm/motorola.c maps 040 page
+ *        tables noncachable for this reason). */
+#define PG_CB  0x21u
+#define PG_WT  0x01u
+#define PG_NCS 0x41u
+
+/* identity-map [lo, hi) (page aligned) with attributes pg; returns the end reached */
+static u32 mmu_map(u32 lo, u32 hi, u32 pg)
 {
 	u32 a;
 	for (a = lo; a < hi; a += 0x1000) {
 		volatile u32 *d = mmu_pte(a);
 		if (!d) return a;
-		*d = a | 1;
+		*d = a | pg;
 	}
 	return hi;
 }
@@ -533,16 +543,32 @@ int mmu_enable(u32 *ck, int n)
 	for (i = 0; i < 128; i++) root[i] = 0;
 	mmu_ptr_next = MMU_AREA;
 	mmu_pt_next = MMU_AREA + np * 512;
-	mmu_map(0, 0x01000000);                          /* 1 pointer + 64 page tables: always fits */
+	/* Data cache modes. Nothing but the CPU reads or writes Amiga RAM (no DMA masters: macscsi.device
+	 * is PIO, the sound chip is fed through its FIFO, the Mac framebuffer is behind DTT1), and the 040
+	 * caches are physically tagged (M68040 UM 4.1), so copyback is coherent for RAM, aliases included.
+	 * Exceptions, write-through or noncachable for the reason given:
+	 * - the translation tables ($F40000-$F7EFFF): the table walker reads memory, not the cache, and
+	 *   the access-fault/trace path toggles the WP bit of the custom page's descriptor;
+	 * - the custom page $DFF000 (write protected) and its alias $DFE000: the write-fault path
+	 *   snapshots and compares the cells around a traced MOVEM; write-through keeps every cell in RAM
+	 *   too, at no cost worth having (a few register writes per frame);
+	 * - the CIA pages $BFD000/$BFE000: register cells, like the custom page;
+	 * - the handoff page $F7F000 (HWINFO, RTGINFO): state kept across ColdReboot and read by the next
+	 *   exec cold start with the data cache off (exceptions.asm 507-536: TypeOfCPU clears CACR and
+	 *   runs CINVA, no push), so it must be in RAM whatever reset path is taken. */
+	mmu_map(0, 0x01000000, PG_CB);                   /* 1 pointer + 64 page tables: always fits */
+	mmu_map(MMU_ROOT, MMU_AREA_END, PG_NCS);
+	mmu_map(0x00F7F000, 0x00F80000, PG_WT);
+	mmu_map(0x00BFD000, 0x00BFF000, PG_WT);
 	pte_custom = mmu_pte(0x00DFF000);
-	*pte_custom |= 4;                                /* custom page: write protected */
-	*mmu_pte(0x00DFE000) = 0x00DFF000 | 1;           /* writable alias of the custom page */
+	*pte_custom = 0x00DFF000 | 4 | PG_WT;            /* custom page: write protected */
+	*mmu_pte(0x00DFE000) = 0x00DFF000 | PG_WT;       /* writable alias of the custom page */
 	for (k = 0; k < n; k++) {
 		u32 lo = ck[2 * k], hi = ck[2 * k] + ck[2 * k + 1];
 		if (lo >= MMU_RAM_LIM) { m = k; break; }
 		if (hi > MMU_RAM_LIM) { hi = MMU_RAM_LIM; ck[2 * k + 1] = hi - lo; }
 		if (hi <= 0x01000000) continue;
-		top = mmu_map(lo < 0x01000000 ? 0x01000000 : lo, hi);
+		top = mmu_map(lo < 0x01000000 ? 0x01000000 : lo, hi, PG_CB);
 		if (top < hi) {
 			ck[2 * k + 1] = top - lo;
 			m = top > lo ? k + 1 : k;

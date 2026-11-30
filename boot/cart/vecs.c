@@ -493,19 +493,21 @@ static void ks_checksum(void)
 /* exec's ColdReboot and CrashReset end in GoAway (exceptions.asm, MagicResetCode): RESET, then a jump
  * to ColdStart, at the interrupt level of the caller. RESET does not quiet the Mac's interrupt sources
  * (qemu: the VIAs keep running), so the cartridge's VIA1 tick went on interrupting exec's ColdStart
- * (its 1 KB TEMP_SUP_STACK at $400, the MMU still on) up to the early hook. GoAway now raises the IPL
- * to 7 first, as the loader does before a cold boot: same 20 bytes, RESET and JMP still share a
- * longword, the ColdStart address still from the Kickstart header ($F80004). 1 = patched. */
+ * (its 1 KB TEMP_SUP_STACK at $400, the MMU still on) up to the early hook. GoAway becomes a JMP to
+ * cart.S goaway: IPL 7, as the loader enters a cold boot, the data cache pushed and off (copyback
+ * RAM), then RESET and the jump to the ColdStart address from the Kickstart header ($F80004).
+ * 1 = patched. */
+extern void goaway(void);
 static int patch_goaway(void)
 {
 	static const u16 pat[10] = { 0x41F9, 0x0100, 0x0000, 0x91E8, 0xFFEC, 0x2068, 0x0004, 0x5588, 0x4E70, 0x4ED0 };
-	static const u16 rep[10] = { 0x46FC, 0x2700, 0x2079, 0x00F8, 0x0004, 0x5588, 0x4E71, 0x4E71, 0x4E70, 0x4ED0 };
 	volatile u16 *p;
 	int i;
 	for (p = (volatile u16 *)0x00F80000; p < (volatile u16 *)0x00FFFFE8; p += 2) {     /* CNOP 0,4 */
 		for (i = 0; i < 10 && p[i] == pat[i]; i++) ;
 		if (i == 10) {
-			for (i = 0; i < 10; i++) p[i] = rep[i];
+			p[0] = 0x4EF9; p[1] = (u16)((u32)goaway >> 16); p[2] = (u16)(u32)goaway;   /* jmp goaway.l */
+			for (i = 3; i < 10; i++) p[i] = 0x4E71;
 			return 1;
 		}
 	}
@@ -578,7 +580,7 @@ void vecs_early(void)
 			(void)ASC[0x804];
 		}
 		if (romdev_patch) romdev_patch();
-		if (patch_goaway()) puts_("[vecs] ColdReboot/CrashReset: IPL 7 before RESET\n");
+		if (patch_goaway()) puts_("[vecs] ColdReboot/CrashReset: IPL 7, data cache pushed and off before RESET\n");
 		ks_checksum();
 		__asm__ volatile("cpusha %%bc" ::: "memory");
 		puts_("[vecs] ICR reads rewritten to read-clear stubs: "); hex((u32)n, 2); puts_("\n");
@@ -647,6 +649,7 @@ static void heartbeat(u32 pc, u32 ipl)
 	if (cmfaults_c) { puts_(" movem "); hex(cmfaults_c, 4); }
 	if (trfaults_c) { puts_(" traced "); hex(trfaults_c, 6); }
 	if (super_probe_c) { puts_(" mmuprobe "); hex(super_probe_c, 2); }
+	{ u32 cacr; __asm__ volatile("movec %%cacr, %0" : "=d"(cacr)); puts_(" cacr "); hex(cacr, 8); }   /* tick: supervisor */
 	puts_(" adb "); hex(adb_sr_c, 6); puts_("/"); hex(adb_replies_c, 4); puts_(" st "); hex(adb_last_status, 2); hex(adb_last_state, 1);
 	puts_(" keys "); hex(adb_keys_c, 4); puts_(" mouse "); hex(adb_mouse_c, 4); puts_(" btn "); hex(adb_btn_c, 3);
 	puts_(" kd "); hex(keys_delivered, 3); puts_(" ma "); hex(mask_a, 2); puts_(" mb "); hex(mask_b, 2);
