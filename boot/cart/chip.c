@@ -330,7 +330,12 @@ static void cia_wrote(int b, u32 a, u32 n)
 }
 static int cia_page(u32 a) { a &= 0xFFFFF000; return a == 0x00BFE000 ? 1 : a == 0x00BFD000 ? 2 : 0; }
 static int vbr_page(u32 a) { return pte_vbr && (a & 0xFFFFF000) == (u32)vbr_tab; }
-/* page 0 (vector table at address 0): write protected, guarded slots kept (vbr.c vbr_guard_low) */
+/* page 0 (vector table at address 0): write protected, guarded slots kept (vbr.c vbr_guard_low).
+ * A program that writes page 0 above the vector table ($400-$FFF) while VBR is not 0 uses it as
+ * its own memory, often its supervisor stack (Laser Squad: SP $690), where an exception frame that
+ * faults while it is stacked halts the CPU: the page is then left writable (low_free) until a
+ * program runs on VBR 0 (custom_rmode). WHDLoad swaps the vectors after it has set VBR 0. */
+static int low_free;
 static volatile u32 *pte_low;
 static int low_page(u32 a) { return pte_low && a < 0x1000; }
 
@@ -344,6 +349,7 @@ static int low_page(u32 a) { return pte_low && a < 0x1000; }
 #define PTE_CUS_RW  (0x00DFF000u | 1)
 #define PTE_CUS_INV (0x00DFF000u | 4)
 static int rmode, rd_tr, cus_tr;
+static int low_tr;                  /* tracing a write to page 0 */
 static u16 trace_ipl;
 static int tracing;
 static void cus_restore(void)
@@ -356,6 +362,12 @@ void custom_rmode(int on)
 {
 	if (on == rmode || !pte_custom) return;
 	rmode = on;
+	if (on && low_free && pte_low && !low_tr) {
+		vbr_low_enter();                              /* the cartridge's handlers into the guarded cells */
+		*pte_low |= 4u;
+		low_free = 0;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+	}
 	if (!tracing) cus_restore();
 }
 /* bytes [a, a + n) of vbr_tab written (in the cells now, through the alias): each long touched goes
@@ -459,7 +471,6 @@ static int strobe(u32 off, u16 *sent)
 
 static int cia_tr;                  /* tracing a write to a CIA page: 1 CIA-A, 2 CIA-B */
 static int vbr_tr;                  /* tracing a write to the private vector table */
-static int low_tr;                  /* tracing a write to page 0 */
 static u32 cia_tr_a, cia_tr_n;
 int acc_fault_c(u32 frame)
 {
@@ -484,6 +495,18 @@ int acc_fault_c(u32 frame)
 		/* a write into page 0: completed write-backs (real 68040, do_wb), or the instruction let
 		 * through once, traced (qemu, MOVEM); vbr_low_fix keeps the guarded slots */
 		lowfaults_c++;
+		if (!rmode && (fa & 0xFFF) >= 0x400) {
+			/* page 0 as a program's own memory (low_free): writable from here on, the write done */
+			__asm__ volatile("movec %%vbr, %0" : "=d"(i));
+			if (i != 0) {
+				low_free = 1;
+				*pte_low &= ~4u;
+				__asm__ volatile("nop\n\tpflusha" ::: "memory");
+				puts_("[vecs] page 0 written above the vectors: writable until VBR 0\n");
+				if (!(ssw & 0x1000)) complete_wbs(frame, 0);
+				return 1;
+			}
+		}
 		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
 		if (ssw & 0x1000) complete_wbs(frame, 1);
 		/* the instruction writes page 0 itself: on VBR 0 a guarded cell (the trace vector among
@@ -723,7 +746,7 @@ int mmu_enable(u32 *ck, int n)
 	*mmu_pte(0x00DFE000) = 0x00DFF000 | PG_WT;       /* writable alias of the custom page */
 	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= 4;  /* CIA pages (PG_WT above): write protected (cia_write) */
 	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= 4;
-	pte_low = mmu_pte(0); *pte_low |= 4;             /* page 0: write protected (vbr.c vbr_guard_low) */
+	pte_low = mmu_pte(0); *pte_low |= 4;             /* page 0: write protected (vbr.c vbr_guard_low; low_free) */
 	*mmu_pte(0x00DFA000) = 0x00000000 | PG_CB;       /* its writable alias */
 	*mmu_pte(0x00DFD000) = 0x00BFE000 | PG_WT;       /* their writable aliases */
 	*mmu_pte(0x00DFC000) = 0x00BFD000 | PG_WT;

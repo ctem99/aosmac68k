@@ -68,6 +68,7 @@ u32  vbr_get(int n);                             /* slot n of the Amiga table (g
 void vbr_put(int n, u32 v);
 void vbr_guard_low(volatile u32 *alias);
 int  vbr_low_fix(void);
+void vbr_low_enter(void);
 extern volatile u32 *vbr_low_w;
 void custom_rmode(int on);                       /* chip.c: custom-page reads trapped too (VBR 0) */
 void beam_live(void);                            /* vecs.c: VPOSR/VHPOSR cells from the VIA clock now */
