@@ -23,7 +23,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   sound      bench: bench/audtest plays a 998.6 Hz tone for 1.00 s; qemu's WAV output checked for
              pitch (2 %) and duration (15 %)
   serial     rom: bench/sertest with bench/sertest_host.py over the modem port (TCP), scenario main;
-             most characters taken by serial.device's receive interrupt, about one interrupt each
+             a quarter of the characters or more taken by serial.device's receive interrupt, fewer
+             interrupts than twice the characters
   joystick   bench: bench/joytest; Command-Control-J, then keypad 8/5/4/6 and Space: ReadJoyPort(1)
              shows up, down, left, right and red in turn
   multiview  rom: MultiView with an IFF ILBM picture from S:User-Startup: window with its colours on
@@ -47,6 +48,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              Serial Options... ghosted, Picasso96 Enabled ghosted and its click refused, Disabled applied
   auto       rom: a settings block from another machine (memory and display mode do not fit: Automatic),
              the resolved Automatic entries, a manual choice undone by Optimal Settings
+  midi       rom: Serial Options: MIDI Clock and Paula Serial Automatic (None, Modem Port); MIDI Clock
+             1 MHz saved; after the ColdReboot bench/sertest_host.py scenario midi (31250 baud through
+             the TRxC clock setting; qemu ignores the clock: the data path at the nominal rate); the
+             version 5 settings block handed over at the next Mac startup
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
@@ -324,7 +329,8 @@ def settings_block(img, words):
 def t_auto(args, d):
     """Automatic settings (autocfg.h). A settings block saved "on another machine": every setting manual,
     Picasso96 Enabled, a 512 MB fast RAM limit and a 1024x768 display mode (neither fits qemu's 64 MB
-    Quadra 800), Paula Maximum. Stage 2 takes the two that do not fit back to Automatic (mask $0A).
+    Quadra 800), Paula Maximum. Stage 2 takes the two that do not fit back to Automatic (mask $0A), and
+    the two settings version 5 added (MIDI Clock, Paula Serial) are Automatic in a version 4 block ($C00).
     The menu shows the resolved entries (Automatic (AGA), (Enabled), (Mac Default), (Maximum)); a manual
     choice (Joystick Options, Layer Enabled, Use), then Optimal Settings and Boot: after the ColdReboot
     the joystick layer is off again and every setting is automatic"""
@@ -336,7 +342,7 @@ def t_auto(args, d):
     shot = os.path.join(d, 'p.ppm')
     with Q.Qemu('auto', d, scsi(0, img) + scsi(1, hdf)) as q:
         m = q.wait_log(r'\[s2\] automatic settings ([0-9a-f]{8})', 60)
-        check(m and m.group(1) == '0000000a', 'Not fallen back: memory and display mode (%s)' % (m.group(0) if m else 'no line'))
+        check(m and m.group(1) == '00000c0a', 'Not fallen back: memory and display mode (%s)' % (m.group(0) if m else 'no line'))
         check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
@@ -432,15 +438,78 @@ def t_serial(args, d):
         fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
         passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
         check(r.returncode == 0 and passes, 'Not passed: %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
-        # serial.device's receive interrupt (Mac level 4): most characters taken by it, about one
-        # interrupt a character (no interrupt storm)
+        # serial.device's receive interrupt (Mac level 4): a good part of the characters taken by it
+        # (the rest by the VIA tick, which runs often under qemu: 45-70 % seen), fewer interrupts than
+        # twice the characters (no interrupt storm)
         import re
         m = q.wait_log(r'unit closed: (\d+) characters received, (\d+) by the receive interrupt, (\d+) interrupts', 10)
         check(m, 'Not logged: serial.device counters at the close')
         rx, rxi, irqs = (int(v) for v in m.groups())
-        check(rxi * 2 > rx and irqs < 2 * rx, 'Not interrupt driven: %d of %d characters by the interrupt, %d interrupts' % (rxi, rx, irqs))
+        check(rxi * 4 > rx and irqs < 2 * rx, 'Not interrupt driven: %d of %d characters by the interrupt, %d interrupts' % (rxi, rx, irqs))
         no_bad(q)
     return '%d checks passed, %d of %d characters by the receive interrupt' % (len(passes), rxi, rx)
+
+
+def t_midi(args, d):
+    """MIDI mode of serial.device (cart/devices/serial.c) and its settings. The Mac startup measures no
+    clock on qemu's SCC (stage 2, sccclk.h: no TRxC clock, nothing sent). Early Startup Control, Serial
+    Options: MIDI Clock Automatic (None), Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save,
+    Boot. After the ColdReboot serial.device has the clock for both ports and bench/sertest_host.py
+    scenario midi passes (31250 accepted, transfers and MIDI messages at 31250: qemu ignores the clock
+    source, so this is the data path at the nominal rate). The saved block is version 5 with the clock
+    and the setting manual; the next Mac startup hands it over again"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'sertest'), 'c/sertest')], ['Run >NIL: sertest'])
+    img = boot_copy(d)
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('midi', d, scsi(0, img, snapshot=False) + scsi(1, hdf), extra_serial=ser) as q:
+        m = q.wait_log(r'\[s2\] TRxC clock: modem port (\d+) kHz \((\d+) CTS changes\), printer port (\d+) kHz', 60)
+        check(m and m.group(1) == '0' and m.group(3) == '0', 'Not measured: TRxC clock (%s)' % (m.group(0) if m else 'no line'))
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        n = len(q.log())
+        check(q.click(465, 182, shot), 'Not clicked: Serial Options...')
+        for e in ('Automatic (None)', 'Automatic (Modem Port)', 'Automatic (Enabled)'):
+            check(q.wait_log(r'\[bootmenu\] entry: ' + e.replace('(', '\\(').replace(')', '\\)'), 10, start=n), 'Not shown: ' + e)
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'serial_options.ppm'))
+        for i in range(3):                                   # Automatic -> None -> 0.5 MHz -> 1 MHz
+            check(q.click(300, 295, shot), 'Not clicked: MIDI Clock')
+            time.sleep(0.5)
+        q.screendump(os.path.join(d, 'midi_1mhz.ppm'))
+        check(q.click(319, 355, shot), 'Not clicked: Save (Serial Options)')
+        ms = q.wait_log(r'settings saved to block (\d+)', 20)
+        check(ms, 'Not saved: settings')
+        sblk = int(ms.group(1))
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        check(q.wait_log(r'serial\.device 40\.1:[^\n]*MIDI Clock 2/2', 60, start=m.start()), 'Not applied: MIDI Clock 1 MHz (serial.device)')
+        r = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'sertest_host.py'), 'tcp:127.0.0.1:%d' % port, '--scenario', 'midi',
+                                 '--wait', '240', '--log', os.path.join(d, 'host.log')],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+        with open(os.path.join(d, 'host.txt'), 'w') as f: f.write(r.stdout)
+        fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
+        passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
+        check(r.returncode == 0 and passes, 'Not passed: %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
+        check('[dev] serial.device: MIDI mode, TRxC x32' in q.log()[m.start():], 'Not set up: MIDI mode (TRxC x32)')
+        no_bad(q)
+    with open(img, 'rb') as f:
+        f.seek(sblk * 512); b = struct.unpack('>128I', f.read(512))
+    check(b[0] == 0x414F5343 and b[1] == 5 and (b[9] >> 16) & 0x1F == 0x0A and not (b[48] & 0x400) and (b[48] & 0x800),
+          'Not saved: version 5 block with MIDI Clock 1 MHz (version %d, [9] %08x, mask %08x)' % (b[1], b[9], b[48]))
+    with Q.Qemu('midi-restart', os.path.join(d, 'restart'), scsi(0, img) + scsi(1, hdf)) as q:
+        m = q.wait_log(r'\[s2\] automatic settings ([0-9a-f]{8})', 60)
+        m2 = q.wait_log(r'serial \[48\] ([0-9a-f]{8})', 30)
+        check(m and m2 and not int(m.group(1), 16) & 0x400 and int(m2.group(1), 16) & 0x1F0000 == 0x0A0000,
+              'Not handed over: saved MIDI Clock (%s, %s)' % (m.group(0) if m else '-', m2.group(0) if m2 else '-'))
+    os.remove(img)
+    return '%d checks at 31250 passed; MIDI Clock saved (version 5) and handed over at the next Mac startup' % len(passes)
 
 
 def t_joystick(args, d):
@@ -876,7 +945,8 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
-         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto)]
+         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
+         ('midi', 'rom', t_midi)]
 
 
 def main():

@@ -17,6 +17,11 @@
  * qemu q800.c MAC_CLOCK; the loader's 9600 = TC 10), x16 clock mode: TC = 115200 / baud - 2, so
  * 110..57600 baud, accepted within 2.5 % (others: SerErr_BaudMismatch). 5-8 data bits, odd/even
  * parity, mark/space parity up to 7 bits (one more data bit, set and checked here), 1 or 2 stop bits.
+ * MIDI mode: io_Baud 31250 (within 2.5 %) on a port with a MIDI Clock (HWINFO[48] bits 16-19, the
+ * clock a Mac MIDI interface drives on the TRxC pin): receive and transmit clock from TRxC (WR11 $28,
+ * baud rate generator off) in the clock mode that divides it to 31250: x16 for 0.5 MHz, x32 for 1 MHz,
+ * x64 for 2 MHz (WR4 bits 6-7). With the MIDI Clock setting Automatic, HWINFO holds the clock stage 2
+ * measured at the Mac startup (sccclk.h, autocfg.h). Without a clock 31250 gives SerErr_BaudMismatch.
  * Mac port lines (SuperMario Internal/C/SerialHALEqu.h: extHskI = RR0 $20, extGPi = RR0 $08):
  * HSKo = DTR (WR5 bit 7); HSKi = CTS, which reads inverted on Mac hardware (RR0 bit 5 clear =
  * asserted; Linux pmac_zilog, qemu escc.c); GPi = DCD; no DSR (reported asserted); RTS (WR5 bit 1)
@@ -92,6 +97,8 @@ struct unit {
 	u8 wr3, wr4, wr5base, rmask, tmask, rpar, rparv, tpar;   /* rpar/tpar: mark/space data bit */
 	volatile u8 wr5;                         /* as last written (HSKo, break) */
 	u16 tc;
+	u8 wr11, wr14;                           /* clock sources (BRG or TRxC), BRG enable */
+	u8 midiclk, midi;                        /* MIDI Clock of the port (0 None, 1-3: 0.5, 1, 2 MHz); in use */
 	u8 *rb, *nrb;                            /* receive ring; nrb: new ring, swapped in at IPL 7 */
 	u32 rbsize, nrbsize;
 	volatile u32 rb_h, rb_t;                 /* written by the tick (h) and by readers (t) */
@@ -133,10 +140,10 @@ static u32 chan_sv(u32 a)
 	wreg(u, 4, u->wr4);
 	wreg(u, 3, (u8)(u->wr3 & ~1));
 	wreg(u, 5, (u8)(u->wr5 & ~8));
-	wreg(u, 11, 0x50);                       /* Rx and Tx clock = BRG, TRxC input */
+	wreg(u, 11, u->wr11);                    /* Rx and Tx clock: BRG ($50) or the TRxC pin ($28); TRxC input */
 	wreg(u, 14, 0x00);                       /* BRG off, source RTxC */
 	wreg(u, 12, (u8)u->tc); wreg(u, 13, (u8)(u->tc >> 8));
-	wreg(u, 14, 0x01);                       /* BRG on */
+	wreg(u, 14, u->wr14);                    /* BRG on ($01), or off in MIDI mode */
 	wreg(u, 3, u->wr3);
 	wreg(u, 5, u->wr5);
 	wreg(u, 15, 0x00);                       /* no ext/status latching: RR0 follows the lines */
@@ -308,6 +315,7 @@ void macser_tick(u32 d)                      /* romdev.c dev_tick: IPL 6, dev_lo
 }
 
 /* ---- task side ---- */
+static int midi_baud(u32 baud) { return baud >= 30469 && baud <= 32031; }     /* 31250 within 2.5 % */
 static u32 tc_for(u32 baud)                  /* 0xFFFFFFFF: not within 2.5 % */
 {
 	u32 d, x;
@@ -340,13 +348,15 @@ static void getpar(struct unit *u, struct ioser *io)
 static s8 apply(struct unit *u, const struct ioser *p, u8 f)
 {
 	static const u8 rxb[] = { 0x00, 0x80, 0x40, 0xC0 }, txb[] = { 0x00, 0x40, 0x20, 0x60 };    /* 5-8 bits */
-	u8 ms = (p->extflags & SEXTF_MSPON) != 0, *nb = 0, *ob = 0;
+	u8 ms = (p->extflags & SEXTF_MSPON) != 0, *nb = 0, *ob = 0, mclk;
 	u32 tc, osz = 0, n;
 	int k;
 	if (p->readlen < 5 || p->readlen > 8 - ms || p->writelen < 5 || p->writelen > 8 - ms ||
 	    p->stopbits < 1 || p->stopbits > 2 || !p->ctlchar || !p->brktime || p->rbuflen < 64)
 		return SerErr_InvParam;
-	if ((tc = tc_for(p->baud)) == 0xFFFFFFFF) return SerErr_BaudMismatch;
+	mclk = midi_baud(p->baud) ? u->midiclk : 0;
+	if (mclk) tc = 0;
+	else if ((tc = tc_for(p->baud)) == 0xFFFFFFFF) return SerErr_BaudMismatch;
 	if (!u->rb || p->rbuflen != u->rbsize) {
 		nb = (u8 *)ex(-198, p->rbuflen, MEMF_PUBLIC, 0, 0);          /* AllocMem */
 		if (!nb) return SerErr_BufErr;
@@ -362,8 +372,12 @@ static s8 apply(struct unit *u, const struct ioser *p, u8 f)
 	if (f & SERF_XDISABLED) u->txoff = 0;
 	u->serflags = f;
 	u->tc = (u16)tc;
-	u->wr4 = (u8)(0x40 | (p->stopbits == 2 ? 0x0C : 0x04) |
+	u->wr4 = (u8)((mclk ? (u8)(mclk << 6) : 0x40) | (p->stopbits == 2 ? 0x0C : 0x04) |    /* x16, or x16/x32/x64 of TRxC */
 	              ((f & SERF_PARTY_ON) && !ms ? 0x01 | (f & SERF_PARTY_ODD ? 0 : 0x02) : 0));
+	u->wr11 = mclk ? 0x28 : 0x50;
+	u->wr14 = mclk ? 0x00 : 0x01;
+	u->midi = mclk;
+	if (mclk) { puts_("[dev] serial.device: MIDI mode, TRxC x"); dec_(8u << mclk); puts_("\n"); }
 	u->wr3 = (u8)(rxb[p->readlen + ms - 5] | 0x01);          /* Rx enable */
 	u->wr5base = (u8)(txb[p->writelen + ms - 5] | 0x0A);     /* Tx enable, RTS */
 	u->rmask = (u8)((1 << p->readlen) - 1); u->tmask = (u8)((1 << p->writelen) - 1);
@@ -577,10 +591,12 @@ u32 macser_init(void)
 	un[0].ctl = (volatile u8 *)(scc + 2); un[0].dat = (volatile u8 *)(scc + 6);
 	un[1].ctl = (volatile u8 *)(scc + 0); un[1].dat = (volatile u8 *)(scc + 4);
 	unit1_ok = hw && (cfg & 3) == 1;
+	un[0].midiclk = (u8)((cfg >> 16) & 3); un[1].midiclk = (u8)((cfg >> 18) & 3);
 	def_baud = bi < sizeof baudtab / sizeof baudtab[0] ? baudtab[bi] : 9600;
 	puts_("[dev] serial.device 40.1: unit 0 modem port (SCC A), unit 1 printer port (SCC B) ");
 	puts_(unit1_ok ? "available" : "off (debug console on)");
-	puts_(", receive interrupt; default baud "); dec_(def_baud); puts_("\n");
+	puts_(", receive interrupt; default baud "); dec_(def_baud);
+	puts_(", MIDI Clock "); dec_(un[0].midiclk); puts_("/"); dec_(un[1].midiclk); puts_("\n");
 	return dev_add(macser_vectors, ser_name, ser_id, 36);
 }
 
@@ -595,6 +611,7 @@ static const struct dx_ent dx_serial[] = {
 	DX_F(D_S_RXOFF, un, rxoff, DG_SERIAL), DX_F(D_S_TXOFF, un, txoff, DG_SERIAL), DX_F(D_S_STOPPED, un, stopped, DG_SERIAL),
 	DX_F(D_S_RR0, un, rr0, DG_SERIAL), DX_V(D_UNIT1_OK, unit1_ok, DG_SERIAL), DX_V(D_DEF_BAUD, def_baud, DG_SERIAL),
 	DX_V(D_SER_RX, mser_rx_c, DG_SERIAL), DX_V(D_SER_TX, mser_tx_c, DG_SERIAL),
+	DX_F(D_S_WR11, un, wr11, DG_SERIAL), DX_F(D_S_MIDICLK, un, midiclk, DG_SERIAL), DX_F(D_S_MIDI, un, midi, DG_SERIAL),
 	DX_V(D_SER_IRQ, mser_irq_c, DG_SERIAL), DX_V(D_SER_RXI, mser_rxi_c, DG_SERIAL), DX_V(D_SER_STORM, storm, DG_SERIAL),
 };
 const struct dx_part dx_part_serial = { dx_serial, DX_N(dx_serial) };

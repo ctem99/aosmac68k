@@ -122,11 +122,13 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 
 # Early Startup Control module (cart/bootmenu/): an AmigaDOS load file of one hunk on the payload
-# partition (mkimage.py --menu), loaded by the stub bm_stub.c only when the menu is wanted
+# partition (mkimage.py --menu), loaded by the stub bm_stub.c only when the menu is wanted.
+# -fno-auto-inc-dec: the m68k-elf-gcc 16.2 -O2 auto-increment miscompile (net/chkautoinc.py) showed up
+# in EventLoop of the release build
 BMSRC = cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_calls.h \
         cart/bootmenu/bm_mod.S cart/bootmenu/bm_mod.ld cart/floppy/fdf.h caps.h autocfg.h bootcfg.h p96/elf2hunk.py
 $(O)/bootmenu.mod: $(BMSRC) | $(O)
-	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
+	$(CC) $(CFLAGS) $(BMFLAGS) -fno-auto-inc-dec -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
 	$(CC) $(CFLAGS) -c cart/bootmenu/bm_mod.S -o $(O)/bm_mod.o
 	$(LD) -q -T cart/bootmenu/bm_mod.ld -o $(O)/bootmenu.elf $(O)/bootmenu.o $(O)/bm_mod.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) $(O)/bootmenu.elf

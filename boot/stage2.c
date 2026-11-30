@@ -28,6 +28,7 @@ typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; 
 #include "bootcfg.h"
 #include "caps.h"
 #include "autocfg.h"
+#include "sccclk.h"
 #ifdef CHIPSET_AGA
 #define DEF_CHIPSET CS_AGA
 #else
@@ -83,6 +84,7 @@ static int ck_n, ck_over;
 /* ---- serial ---- */
 static u8 scc_dead[2], scc_to[2];
 static int quiet;          /* saved settings: debug console off (HWINFO[48] bits 0-1 = 1): stage 2 prints nothing */
+static u32 extclk[2], extclk_tog[2];   /* the clock on each port's TRxC pin (sccclk.h), kHz; CTS changes seen */
 static __attribute__((unused)) void putc1(u32 ctl, u32 dat, char c)
 {
 	int n = 20000, ch = (ctl & 2) ? 0 : 1;
@@ -420,6 +422,19 @@ void stage2_main(u32 base, u32 scsi_id)
 	if ((via2 >> 24) != 0x50) via2 = 0x50F02000;
 	scc = (sccrd >> 24) == 0x50 ? sccrd : 0x50F0C020;
 	scc_setup(via1);
+	/* a MIDI interface's clock on either port's TRxC pin (sccclk.h; capability table, Automatic MIDI
+	 * Clock), with interrupts masked; a port with a MIDI interface gets no console text, which would
+	 * reach the MIDI devices */
+	{
+		u16 sr;
+		__asm__ volatile("move.w %%sr,%0\n\tori.w #0x0700,%%sr" : "=d"(sr) :: "memory");
+		extclk[0] = sccclk_measure((volatile u8 *)(scc + 2), (volatile u8 *)(scc + 6), &extclk_tog[0]);
+		extclk[1] = sccclk_measure((volatile u8 *)(scc + 0), (volatile u8 *)(scc + 4), &extclk_tog[1]);
+		scc_chan(scc + 2);
+		scc_chan(scc + 0);
+		__asm__ volatile("move.w %0,%%sr" :: "d"(sr) : "memory");
+		for (i = 0; i < 2; i++) if (midi_clk_class(extclk[i])) scc_dead[i] = 1;
+	}
 	/* boot settings first (bootcfg.h): the built-in defaults, then the block saved on this disk;
 	 * with the debug console off in them, stage 2 stays silent on both ports too */
 	cfg_defaults(&cfg, DEF_CHIPSET);
@@ -430,6 +445,8 @@ void stage2_main(u32 base, u32 scsi_id)
 
 	puts_("\n\n==== aos31mac68k stage 2 loader v0 (30.11.2026) ====\n");
 	puts_("[s2] serial: 9600 8N1 on both ports (modem = SCC A, printer = SCC B)\n");
+	puts_("[s2] TRxC clock: modem port "); dec(extclk[0]); puts_(" kHz ("); dec(extclk_tog[0]); puts_(" CTS changes), printer port ");
+	dec(extclk[1]); puts_(" kHz ("); dec(extclk_tog[1]); puts_(" CTS changes)\n");
 	kv("[s2] payload base ", base); puts_(" scsi id "); dec(scsi_id);
 	kv(" alloc ", h->alloc); kv(" cart ", h->cart_len); kv(" ks ", h->ks_len); puts_("\n");
 	kv("[s2] ROM ", rombase); kv(" cksum ", LM32(rombase)); kv(" id ", LM16(rombase + 8)); puts_("  cpuflag "); dec(cpu); puts_("\n");
@@ -564,6 +581,7 @@ void stage2_main(u32 base, u32 scsi_id)
 
 	caps_fill(caps);
 	caps[CAPS_M0] = meas[0]; caps[CAPS_M0 + 1] = meas[1]; caps[CAPS_M0 + 2] = meas[2];
+	caps[CAPS_EXTCLK] = extclk[0]; caps[CAPS_EXTCLK + 1] = extclk[1];
 #ifdef CAPS_FAKE
 	{ u32 *c = caps; CAPS_FAKE; }   /* test builds (make S2FLAGS=-DCAPS_FAKE=...): capabilities changed, e.g. c[CAPS_SERIAL]=0 */
 #endif

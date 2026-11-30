@@ -106,7 +106,7 @@ video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the vi
 (reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
 lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
-baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
+baud, MIDI Clock, Paula Serial: see "MIDI and the serial ports"). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
 them. Save also writes them to the reserved last block of the AOS31_Payload partition (bootcfg.h),
 which stage 2 reads at every Mac startup. Display Mode takes effect there: stage 2 sets the depth
 through the video driver (cscSetMode); another resolution of the display's mode family (e.g. VGA /
@@ -187,7 +187,9 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
 | Display Mode | Mac Default: the mode the ROM chose from the monitor sense lines |
 | Floppy drives | 2 Drives |
 | Joystick Layer, Layout | Disabled, CD32 |
-| Debug Console, Baud Rate | Enabled, 9600 |
+| Debug Console, Baud Rate | Enabled (Disabled with a MIDI interface on the printer port), 9600 |
+| MIDI Clock | per port the clock stage 2 measured on the TRxC pin (0.5, 1 or 2 MHz), else None |
+| Paula Serial | the printer port when only it has a MIDI interface, else the modem port |
 | Paula | the highest level within the CPU budget (Paula below) |
 
 - State: the automatic mask in HWX[2] (handoff page $F7F900, autocfg.h: one bit per setting, AUTO_*;
@@ -199,10 +201,12 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
   (`[s2] automatic settings <mask>, Paula level <n>`).
 - Measurements (stage 2, capability table [22..24], over 6 Ticks each): CPU index (iterations of a
   3-cycle subq/bne loop, 100 = a 25 MHz 68040), RAM read KB/s (64 KB summed), video RAM KB/s (64 KB
-  read and written back).
-- Settings block version 4 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum.
-  Versions 1-3 stay valid; their settings are manual choices, and the settings added since are
-  Automatic.
+  read and written back); [25..26] the clock on the TRxC pin of the modem and the printer port in kHz
+  (sccclk.h, before the first console text; a port with a MIDI interface gets no console text from
+  stage 2).
+- Settings block version 5 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum
+  (version 4), and [9] bits 16-20, MIDI Clock and Paula Serial (version 5). Versions 1-4 stay valid;
+  their settings are manual choices, and the settings added since are Automatic.
 
 | Helper (bootmenu.c, "aos31mac68k: Automatic") | Use |
 |---|---|
@@ -241,6 +245,29 @@ ColdReboot works: the early hook enters exec like a cold boot and refits the Kic
 the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting Mac OS from another
 disk (would need the Mac's SCSI probing and xPRAM startup device written from the Amiga side, then
 a jump back into the Mac ROM), CD32 pad serial protocol (programs clocking the pad themselves).
+
+## MIDI and the serial ports
+
+Mac MIDI interfaces clock the SCC from outside: they drive a clock on HSKi (pin 2), which the Mac
+wires to the channel's CTS and TRxC inputs (Guide to the Macintosh Family Hardware, "Serial I/O
+Ports"). Most drive 1 MHz (x32 = 31250 baud), some 0.5 MHz (x16) or 2 MHz (x64).
+
+- Serial Options ▸ MIDI Clock: Automatic, None, 0.5 MHz, 1 MHz, 2 MHz (gadget 160; HWINFO[48] bits
+  16-17 modem port, 18-19 printer port; a manual choice sets both). Automatic takes, per port, the
+  clock stage 2 measured at the Mac startup (sccclk.h): CTS sampled 4000 times with uneven spacing
+  (fewer than 100 changes: no clock, nothing sent), then 64 characters of all ones sent in monosync
+  mode with the x1 clock from TRxC and 64 with the baud rate generator at 921.6 kHz; the ratio of the
+  RR0 polls while the Tx buffer is full is the ratio of the clocks. TxD stays at mark throughout. A
+  clock within 10 % of 0.5, 1 or 2 MHz counts; anything else is None. Log line:
+  `[s2] TRxC clock: modem port <kHz> kHz (<n> CTS changes), printer port ...`.
+- serial.device MIDI mode: io_Baud 31250 (within 2.5 %) on a port with a MIDI Clock takes receive and
+  transmit clock from TRxC (WR11 $28, baud rate generator off) in the clock mode that divides it to
+  31250 (WR4 x16, x32 or x64). Without a clock 31250 is refused (SerErr_BaudMismatch): the baud rate
+  generator cannot make 31250 within 2.5 % from 3.6864 MHz.
+- Serial Options ▸ Paula Serial: Automatic, Modem Port, Printer Port (gadget 161; HWINFO[48] bit 20):
+  the SCC channel behind Paula's serial registers SERDAT, SERDATR and SERPER.
+- The debug console (printer port) sends text a MIDI interface would pass to the MIDI devices: with
+  a MIDI interface measured on the printer port, Debug Console Automatic resolves to Disabled.
 
 ## Floppy drives
 
@@ -470,7 +497,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
 | menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Memory Options..., 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
 | sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
-| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS; more than half the characters taken by the receive interrupt, fewer interrupts than twice the characters |
+| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS; a quarter of the characters or more taken by the receive interrupt (the rest by the VIA tick), fewer interrupts than twice the characters |
 | joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
 | multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
@@ -484,7 +511,8 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
-| auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
+| midi | Mac ROM | stage 2 measures no TRxC clock on qemu's SCC; Serial Options shows MIDI Clock Automatic (None) and Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save, Boot; after the ColdReboot serial.device has the clock for both ports and sertest_host.py scenario midi passes (31250 accepted, 30000 refused, 2048 bytes each way and MIDI messages at 31250: qemu ignores the clock source, so the data path at the nominal rate); the saved block is version 5 and the next Mac startup hands the setting over |
+| auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A; with $C00, MIDI Clock and Paula Serial, which a version 4 block does not hold); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in

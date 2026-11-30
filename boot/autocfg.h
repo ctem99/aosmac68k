@@ -19,8 +19,10 @@
 #define AUTO_CONSOLE   0x0080        /* Enabled */
 #define AUTO_BAUD      0x0100        /* 9600 */
 #define AUTO_PAULA     0x0200        /* the highest level within the CPU budget (auto_paula) */
+#define AUTO_MIDICLK   0x0400        /* per port the clock measured at the Mac startup (caps.h CAPS_EXTCLK), else None */
+#define AUTO_PAULASER  0x0800        /* the printer port when only it has a MIDI clock, else the modem port */
 #define AUTO_CPU       0x00FF0000    /* CPU Options */
-#define AUTO_ALL       (0x03FF | AUTO_CPU)
+#define AUTO_ALL       (0x0FFF | AUTO_CPU)
 
 /* HWX: handoff page $F7F900, 64 longs, handed over by stage 2 with the capability table:
  * [0] 'AOSX', [1] version 1, [2] automatic mask, [3] Paula level (PAULA_*), [4] profile in use
@@ -55,6 +57,16 @@ static __attribute__((unused)) unsigned int auto_paula(const volatile unsigned i
 	while (l > PAULA_MINIMUM && paula_cost[l] * 100 / idx > 200) l--;
 	return l;
 }
+/* MIDI Clock (HWINFO[48] bits 16-17 modem port, 18-19 printer port): 0 None, 1 0.5 MHz, 2 1 MHz,
+ * 3 2 MHz; a measured clock (kHz, sccclk.h) within 10 % of one of them */
+static __attribute__((unused)) unsigned int midi_clk_class(unsigned int khz)
+{
+	return khz >= 450 && khz <= 550 ? 1 : khz >= 900 && khz <= 1100 ? 2 : khz >= 1800 && khz <= 2200 ? 3 : 0;
+}
+static __attribute__((unused, noinline)) unsigned int auto_midi(const volatile unsigned int *c, int port)
+{
+	return caps_ok(c) ? midi_clk_class(c[25 + port]) : 0;
+}
 static __attribute__((unused)) int auto_p96_off(const volatile unsigned int *c)
 {
 	return caps_ok(c) && (!c[11] || (c[7] && c[7] < 0x100000));
@@ -70,9 +82,11 @@ static __attribute__((unused)) void auto_apply(const volatile unsigned int *c, u
 	if (mask & AUTO_FLOPPY)    hw[17] &= ~0x00700000u;
 	if (mask & AUTO_JOYLAYER)  hw[17] &= ~0x200u;
 	if (mask & AUTO_JOYLAYOUT) hw[17] = (hw[17] & ~0x3000u) | 0x2000u;
-	if (mask & AUTO_CONSOLE)   hw[48] &= ~3u;
+	if (mask & AUTO_CONSOLE)   hw[48] = (hw[48] & ~3u) | (auto_midi(c, 1) ? 1u : 0);   /* off: a MIDI interface on the printer port */
 	if (mask & AUTO_BAUD)      hw[48] &= ~0xFF00u;
 	if (mask & AUTO_PAULA)     x[3] = auto_paula(c);
+	if (mask & AUTO_MIDICLK)   hw[48] = (hw[48] & ~0xF0000u) | (auto_midi(c, 0) << 16) | (auto_midi(c, 1) << 18);
+	if (mask & AUTO_PAULASER)  hw[48] = (hw[48] & ~0x100000u) | (!auto_midi(c, 0) && auto_midi(c, 1) ? 0x100000u : 0);
 	x[2] = mask;
 }
 

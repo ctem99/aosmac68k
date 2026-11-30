@@ -389,6 +389,14 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_SER_TITLE          "Serial Options"
 #define MSG_SER_CONSOLE        "Debug Console"
 #define MSG_SER_BAUD           "Baud Rate"
+#define MSG_SER_MIDICLK        "MIDI Clock"
+#define MSG_SER_NONE           "None"
+#define MSG_SER_05MHZ          "0.5 MHz"
+#define MSG_SER_1MHZ           "1 MHz"
+#define MSG_SER_2MHZ           "2 MHz"
+#define MSG_SER_PAULA          "Paula Serial"
+#define MSG_SER_MODEM          "Modem Port"
+#define MSG_SER_PRINTER        "Printer Port"
 #define MSG_AUTO               "Automatic (%s)"
 #define MSG_OPTIMAL            "Optimal Settings"
 
@@ -458,6 +466,8 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define PICK_SUBDIRS_ID       85
 #define MAIN_HWDIAG_ID        90      /* Hardware Diagnostic... (machine reports) */
 #define MAIN_OPTIMAL_ID       100     /* Optimal Settings (Automatic) */
+#define SER_MIDICLK_ID        160     /* Serial Options: MIDI Clock, Paula Serial (160-169) */
+#define SER_PAULA_ID          161
 
 
 /*****************************************************************************/
@@ -1249,7 +1259,10 @@ ULONG            i;
 
 static STRPTR chipLabels[]    = { MSG_HW_ORIGINAL, MSG_HW_ECS, MSG_HW_AGA, NULL };
 static STRPTR chipAuto[5], p96Auto[4], drivesAuto[6], layerAuto[4], layoutAuto[5], consoleAuto[4], baudAuto[14];
-static char   autoText[8][AUTO_TEXT], serAutoText[AUTO_TEXT];
+static STRPTR midiAuto[6], paulaAuto[4];
+static char   autoText[8][AUTO_TEXT], serAutoText[AUTO_TEXT], midiAutoText[AUTO_TEXT], paulaAutoText[AUTO_TEXT];
+static STRPTR midiLabels[]    = { MSG_SER_NONE, MSG_SER_05MHZ, MSG_SER_1MHZ, MSG_SER_2MHZ, NULL };   /* HWINFO[48] bits 16-19 */
+static STRPTR portLabels[]    = { MSG_SER_MODEM, MSG_SER_PRINTER, NULL };                             /* HWINFO[48] bit 20 */
 static STRPTR enableLabels[]  = { MSG_ENABLED, MSG_DISABLED, NULL };
 static STRPTR layerLabels[]   = { MSG_DISABLED, MSG_ENABLED, NULL };
 static STRPTR layoutLabels[]  = { MSG_JOY_1BUTTON, MSG_JOY_2BUTTONS, MSG_JOY_CD32, NULL };
@@ -1327,8 +1340,8 @@ static LONG  AutoTake(ULONG bit, ULONG active)
     HWX[2] &= ~bit;
     return (LONG)active - 1;
 }
-/* the automatic settings' resolved values into HWINFO and HWX */
-static VOID  AutoResolve(VOID)
+/* the automatic settings' resolved values into HWINFO and HWX (one copy: called from every page's Use) */
+static __attribute__((noinline)) VOID AutoResolve(VOID)
 {
     if (hwxValid())
         auto_apply((const volatile unsigned int *)Caps(),HWX[2],(volatile unsigned int *)HWINFO,(volatile unsigned int *)HWX);
@@ -2416,6 +2429,8 @@ LONG  v;
 static VOID SerPage(struct GlobalData *gd)
 {
 struct NewGadget ng;
+const volatile unsigned int *c = (const volatile unsigned int *)Caps();
+ULONG ma = auto_midi(c,0), mb = auto_midi(c,1);
 
     PreparePage(gd,&ng,MSG_SER_TITLE);
     OurButtons(gd,&ng,SER_USE_ID);
@@ -2426,7 +2441,7 @@ struct NewGadget ng;
     ng.ng_GadgetText = MSG_SER_CONSOLE;
     ng.ng_GadgetID   = SER_CONSOLE_ID;
     ourGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
-                                      GTMX_Labels,     AutoLabels(consoleAuto,enableLabels,enableLabels[0],autoText[7]),
+                                      GTMX_Labels,     AutoLabels(consoleAuto,enableLabels,enableLabels[mb ? 1 : 0],autoText[7]),
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
                                       GTMX_Active,     AutoActive(AUTO_CONSOLE,HWINFO[48] & 1),
@@ -2443,7 +2458,34 @@ struct NewGadget ng;
                                       GTCY_Active,     AutoActive(AUTO_BAUD,hwBaud()),
                                       TAG_DONE);
 
+    /* MIDI Clock: the clock a Mac MIDI interface drives on the TRxC pin (devices/serial.c MIDI mode);
+     * Automatic: per port the clock stage 2 measured (caps.h CAPS_EXTCLK, autocfg.h). Paula Serial: the
+     * port behind SERDAT, SERDATR and SERPER. */
+    ng.ng_LeftEdge   = 140;
+    ng.ng_TopEdge    = 151;
+    ng.ng_Width      = 180;
+    ng.ng_GadgetText = MSG_SER_MIDICLK;
+    ng.ng_GadgetID   = SER_MIDICLK_ID;
+    ourGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     AutoLabels(midiAuto,midiLabels,midiLabels[ma ? ma : mb],midiAutoText),
+                                      GTCY_Active,     AutoActive(AUTO_MIDICLK,(HWINFO[48] >> 16) & 3),
+                                      TAG_DONE);
+
+    ng.ng_LeftEdge   = 332;
+    ng.ng_Width      = 205;
+    ng.ng_GadgetText = MSG_SER_PAULA;
+    ng.ng_GadgetID   = SER_PAULA_ID;
+    ourGad[3] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     AutoLabels(paulaAuto,portLabels,portLabels[!ma && mb ? 1 : 0],paulaAutoText),
+                                      GTCY_Active,     AutoActive(AUTO_PAULASER,(HWINFO[48] >> 20) & 1),
+                                      TAG_DONE);
+
     DrawBevelBox(&screen->RastPort,125,52,420,75,
+                                    GT_VisualInfo,  visualInfo,
+                                    GTBB_Recessed,  TRUE,
+                                    GTBB_FrameType, BBFT_RIDGE,
+                                    TAG_DONE);
+    DrawBevelBox(&screen->RastPort,125,133,420,40,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
                                     GTBB_FrameType, BBFT_RIDGE,
@@ -2453,12 +2495,18 @@ struct NewGadget ng;
 
 static VOID SerUse(struct GlobalData *gd)
 {
-ULONG c = 0, b = 0;
+ULONG c = 0, b = 0, m = 0, p = 0;
 LONG  v;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[1],window,NULL,GTCY_Active,&b,TAG_DONE);
-    HWINFO[48] &= 0xFF03;                                  /* other bits reserved 0 */
+    GT_GetGadgetAttrs(ourGad[2],window,NULL,GTCY_Active,&m,TAG_DONE);
+    GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&p,TAG_DONE);
+    HWINFO[48] &= 0x1FFF03;                                /* other bits reserved 0 (bootcfg.h) */
+    if ((v = AutoTake(AUTO_MIDICLK,m)) >= 0)
+        HWINFO[48] = (HWINFO[48] & ~0xF0000) | ((ULONG)v << 16) | ((ULONG)v << 18);   /* both ports */
+    if ((v = AutoTake(AUTO_PAULASER,p)) >= 0)
+        HWINFO[48] = (HWINFO[48] & ~0x100000) | (v ? 0x100000 : 0);
     if ((v = AutoTake(AUTO_CONSOLE,c)) >= 0)
         HWINFO[48] = (HWINFO[48] & ~3) | (v ? 1 : 0);
     if ((v = AutoTake(AUTO_BAUD,b)) >= 0)
@@ -2557,15 +2605,15 @@ struct PickRec   *pr;
     pr = PickRecord(gd);                     /* the file pickers' search choices (read first) */
     if (!(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
         return;
-    b[0] = 0x414F5343;                     /* 'AOSC', version 4 */
-    b[1] = 4;
+    b[0] = 0x414F5343;                     /* 'AOSC', version 5 (bootcfg.h) */
+    b[1] = 5;
     b[2] = hwChip() + 1;
     l    = HWINFO[18];                     /* bootcfg.h: 0 all, 1 8 MB, 2 chip only, else the limit in bytes */
     b[3] = l == 0xFFFFFFFF ? 0 : l == 0 ? 2 : l == 0x00800000 ? 1 : l;
     b[4] = (HWINFO[17] >> 8) & 3;          /* bit 0 P96 off, bit 1 joystick layer on */
     b[5] = (HWINFO[17] >> 12) & 3;
     b[6] = HWINFO[19]; b[7] = HWINFO[20]; b[8] = HWINFO[21] | 0xFF;
-    b[9] = HWINFO[48] & 0xFF03;
+    b[9] = HWINFO[48] & 0x1FFF03;           /* bootcfg.h CFG_SER */
     for (i = 0; i < 10; i++)
         s += b[i];
     b[10] = ~s;
@@ -2577,7 +2625,7 @@ struct PickRec   *pr;
     for (s2 = 0, i = 0; i < 15; i++)
         s2 += b[i];
     b[15] = ~s2;
-    b[48] = AutoMask();                      /* version 4: automatic mask, Paula level (autocfg.h) */
+    b[48] = AutoMask();                      /* versions 4 and 5: automatic mask, Paula level (autocfg.h) */
     b[49] = hwxValid() ? HWX[3] : PAULA_MINIMUM;
     b[50] = ~(b[48] + b[49]);
     CopyMem((APTR)tag,(UBYTE *)b + 64,sizeof(tag));

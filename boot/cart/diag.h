@@ -65,7 +65,10 @@ enum dx_id {
 	/* functions */
 	D_FN_SNDVARIANT,
 	/* devices/serial.c: receive interrupt */
-	D_SER_IRQ, D_SER_RXI, D_SER_STORM,	D_COUNT
+	D_SER_IRQ, D_SER_RXI, D_SER_STORM,
+	/* devices/serial.c: MIDI mode */
+	D_S_WR11, D_S_MIDICLK, D_S_MIDI,
+	D_COUNT
 };
 
 /* entry initialisers: a variable, an array, a field of a struct array, a function or buffer address */

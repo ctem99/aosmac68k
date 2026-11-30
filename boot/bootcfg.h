@@ -27,8 +27,11 @@
  *   [48] serial (read by serial.device; [48..55] are reserved for serial): bits 0-1 debug console
  *        (0 = default: on, printer port B on the real-Mac path; 1 = off, the printer port is free for
  *        serial.device unit 1), bits 8-15 default baud index (0 9600, 1 110, 2 300, 3 600, 4 1200,
- *        5 2400, 6 4800, 7 14400, 8 19200, 9 28800, 10 38400, 11 57600; others 9600), other bits 0
- *        (cart/devices/serial.c);
+ *        5 2400, 6 4800, 7 14400, 8 19200, 9 28800, 10 38400, 11 57600; others 9600), bits 16-17 MIDI
+ *        Clock of the modem port and bits 18-19 of the printer port (0 None, 1 0.5 MHz, 2 1 MHz,
+ *        3 2 MHz: the clock a MIDI interface drives on the TRxC pin; serial.device takes 31250 baud
+ *        from it, sccclk.h), bit 20 Paula's serial port (0 modem port, SCC A; 1 printer port, SCC B:
+ *        the SCC channel behind SERDAT, SERDATR and SERPER), other bits 0 (cart/devices/serial.c);
  *   [63] used by the cartridge (cart_state, ColdReboot).
  * Settings block: one 512-byte block of the AOS31_Payload partition that mkimage.py reserves (its
  * last block; LBA in the stage 2 header at +32). Longs: [0] 'AOSC', [1] version 1, [2] chip set
@@ -38,7 +41,10 @@
  * [10] ~(sum of [0..9]); version 2 adds [11] Display Mode (as HWINFO[41]), [12] the Display Mode stage 2
  * last restarted the Mac for (0 = none; a second restart for the same mode is not tried) and
  * [13] ~(sum of [0..12]); version 3 adds [14] machine settings (bits 4-6 floppy drives, as HWINFO[17]
- * bits 20-22; other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64; from byte 256 the
+ * bits 20-22; other bits 0) and [15] ~(sum of [0..14]); version 4 adds [48] the automatic mask and
+ * [49] the Paula level (autocfg.h) with [50] ~([48] + [49]); version 5 has the layout of version 4
+ * and [9] bits 16-20 (MIDI Clock, Paula's serial port; in versions 1-4 they are 0 and the two
+ * settings are Automatic); a text tag at byte 64; from byte 256 the
  * Early Startup Control's file picker search choices ('PICK', cart/bootmenu/bootmenu.c PickRecord;
  * their own sum; also kept in the handoff page at $F7F700). Anything else in that block (an image built before
  * the block existed: zeros) means "not saved". */
@@ -49,6 +55,8 @@ enum { MEM_MAX, MEM_8MB, MEM_CHIP };
 #define CFG_NOP96  1
 #define CFG_JOYON  2
 #define CFG_MAGIC  0x414F5343          /* 'AOSC' */
+#define CFG_VERSION 5
+#define CFG_SER    0x1FFF03            /* the serial bits kept (HWINFO[48], block [9]) */
 #define SRC_DEFAULT 0
 #define SRC_SAVED   1
 #define SRC_MENU    2           /* Early Startup Control (set by the cartridge fork) */
