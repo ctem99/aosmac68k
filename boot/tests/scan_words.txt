@@ -16,6 +16,7 @@ aosq
 [joy
 [ser
 [crash
+[diag
 vecs.c
 vecs.h
 stage2
