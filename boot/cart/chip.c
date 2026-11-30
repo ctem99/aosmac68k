@@ -37,6 +37,11 @@ volatile u16 *cw = (volatile u16 *)0x00DFF000;
  * a ColdReboot (cart_state) starts again from the real addresses, with the MMU off. */
 volatile u8 *ciaa_p = (volatile u8 *)0x00BFE001, *ciab_p = (volatile u8 *)0x00BFD000;
 static volatile u32 *pte_ciaa, *pte_ciab, *pte_vbr;
+#ifdef AKIKO
+void akiko_init(volatile u32 *pte);           /* akiko.c: Akiko register trace, test builds */
+int akiko_fault(u32 frame, u32 fa, u16 ssw);
+int akiko_traced(void);
+#endif
 u32 ciafaults_c;
 u16 intena = 0x4004, intreq, adkcon;              /* INTEN + SOFTINT: what exec enabled before us */
 u16 dmacon = 0x0200;                              /* DMAEN: exec sets it before us (KS 40.063 $F80722 move.w #$8200,$96(a0)) */
@@ -461,12 +466,30 @@ static int cia_tr;                  /* tracing a write to a CIA page: 1 CIA-A, 2
 static int vbr_tr;                  /* tracing a write to the private vector table */
 static int low_tr;                  /* tracing a write to page 0 */
 static u32 cia_tr_a, cia_tr_n;
+/* T1 and IPL 7 for the restarted instruction, once per instruction: a second trapped access of the
+ * same instruction (a custom-page read on VBR 0, then its write into page 0, a CIA page or the
+ * vector table) finds the frame at IPL 7 already. The IPL trace_c restores is the one of the first
+ * trap; taken from the second frame it is 7, and the program runs on with no interrupt and no VIA1
+ * tick (Zool 2 waits for a vertical blank in its main loop). tests/run.py test traps. */
+static void trace_one(u32 frame)
+{
+	if (tracing) return;
+	trace_ipl = (u16)(F16(0) & 0x0700);
+	F16(0) |= 0x8700;
+	tracing = 1;
+}
 int acc_fault_c(u32 frame)
 {
 	u16 fv = F16(6), ssw = F16(0x0C);
 	u32 fa = F32(0x14), i;
 	int cia;
 	if ((fv >> 12) != 7) return 0;
+#ifdef AKIKO
+	if ((fa & 0xFFFFF000) == 0x00B80000 && akiko_fault(frame, fa, ssw)) {   /* akiko.c, test builds */
+		if (!tracing) { trace_ipl = (u16)(F16(0) & 0x0700); F16(0) |= 0x8700; tracing = 1; }
+		return 1;
+	}
+#endif
 	if ((ssw & 0x0500) == 0x0500 && rmode && (fa & 0xFFFFF000) == 0x00DFF000) {
 		/* a read of the custom page on VBR 0: the beam position as it is now, the page readable
 		 * for the restarted instruction (traced; trace_c makes it invalid again) */
@@ -475,7 +498,7 @@ int acc_fault_c(u32 frame)
 		*pte_custom = PTE_CUS_WP;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		rd_tr = 1;
-		if (!tracing) { trace_ipl = (u16)(F16(0) & 0x0700); F16(0) |= 0x8700; tracing = 1; }
+		trace_one(frame);
 		return 1;
 	}
 	if (!(ssw & 0x0400) || (ssw & 0x0100)) return 0;     /* only ATC faults on writes */
@@ -493,9 +516,7 @@ int acc_fault_c(u32 frame)
 		if (i == 0) __asm__ volatile("movec %0, %%vbr" :: "d"((u32)vbr_tab));
 		*pte_low &= ~4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
-		trace_ipl = (u16)(F16(0) & 0x0700);
-		F16(0) |= 0x8700;
-		tracing = 1;
+		trace_one(frame);
 		return 1;
 	}
 	if (vbr_page(fa)) {
@@ -509,9 +530,7 @@ int acc_fault_c(u32 frame)
 		vbr_tr = 1;
 		*pte_vbr &= ~4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
-		trace_ipl = (u16)(F16(0) & 0x0700);
-		F16(0) |= 0x8700;
-		tracing = 1;
+		trace_one(frame);
 		return 1;
 	}
 	if (cia && pte_ciaa) {
@@ -524,9 +543,7 @@ int acc_fault_c(u32 frame)
 		cia_tr = cia; cia_tr_a = fa; cia_tr_n = ((ssw >> 5) & 3) == 0 ? 4 : ((ssw >> 5) & 3) == 2 ? 2 : 1;
 		*(cia == 1 ? pte_ciaa : pte_ciab) &= ~4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
-		trace_ipl = (u16)(F16(0) & 0x0700);
-		F16(0) |= 0x8700;
-		tracing = 1;
+		trace_one(frame);
 		return 1;
 	}
 	if ((fa & 0xFFFFF000) != 0x00DFF000) return 0;
@@ -548,8 +565,7 @@ int acc_fault_c(u32 frame)
 	*pte_custom = PTE_CUS_RW;                    /* table page noncachable serialized: in RAM now */
 	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	cus_tr = 1;
-	if (!tracing) { trace_ipl = (u16)(F16(0) & 0x0700); F16(0) |= 0x8700; }   /* T1 + IPL 7 for the one instruction */
-	tracing = 1;
+	trace_one(frame);                            /* T1 + IPL 7 for the one instruction */
 	return 1;
 }
 
@@ -559,20 +575,23 @@ int trace_c(u32 frame)
 	if (!tracing) return 0;
 	tracing = 0;
 	F16(0) = (u16)((F16(0) & 0x38ff) | trace_ipl);
+	/* every kind the instruction trapped for (one instruction can take several: a custom-page read
+	 * on VBR 0 and a write into page 0 or a CIA page) */
+#ifdef AKIKO
+	(void)akiko_traced();                       /* test builds: the Akiko trace is one of the kinds too */
+#endif
 	if (low_tr) {
 		*pte_low |= 4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		if (low_tr == 2) __asm__ volatile("movec %0, %%vbr" :: "d"(0));
 		low_tr = 0;
 		custom_rmode(vbr_low_fix());
-		return 1;
 	}
 	if (vbr_tr) {
 		vbr_tr = 0;
 		*pte_vbr |= 4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		vbr_took((u32)vbr_tab, 1024);
-		return 1;
 	}
 	if (cia_tr) {
 		int b = cia_tr - 1;
@@ -580,9 +599,11 @@ int trace_c(u32 frame)
 		*(b ? pte_ciab : pte_ciaa) |= 4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		cia_wrote(b, cia_tr_a, cia_tr_n);
+	}
+	if (!cus_tr) {                               /* a read on VBR 0, or none */
+		if (rd_tr) { rd_tr = 0; cus_restore(); }
 		return 1;
 	}
-	if (!cus_tr) { rd_tr = 0; cus_restore(); return 1; }   /* a read on VBR 0 only */
 	cus_tr = 0; rd_tr = 0;
 	cus_restore();
 	/* two passes: every strobe cell gets its value back before any replay, since a replayed
@@ -710,6 +731,9 @@ int mmu_enable(u32 *ck, int n)
 	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= 4;  /* CIA pages (PG_WT above): write protected (cia_write) */
 	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= 4;
 	pte_low = mmu_pte(0); *pte_low |= 4;             /* page 0: write protected (vbr.c vbr_guard_low) */
+#ifdef AKIKO
+	akiko_init(mmu_pte(0x00B80000));                 /* akiko.c, test builds */
+#endif
 	*mmu_pte(0x00DFA000) = 0x00000000 | PG_CB;       /* its writable alias */
 	*mmu_pte(0x00DFD000) = 0x00BFE000 | PG_WT;       /* their writable aliases */
 	*mmu_pte(0x00DFC000) = 0x00BFD000 | PG_WT;

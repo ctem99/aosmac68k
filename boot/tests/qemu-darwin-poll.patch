@@ -1,0 +1,49 @@
+qemu 11.1.2 (util/qemu-timer.c): on hosts without ppoll() (macOS) the main loop waits with g_poll(),
+whose timeout is whole milliseconds, so a timer is served at most once per millisecond: the VIA1 T1
+interrupt (3916.8 Hz, 255 us) reaches the guest at about 22 % of its rate (heartbeat "t" against
+"frame"), whatever the guest does. With this patch timeouts below 50 ms go through select() with a
+microsecond timeval, and the tick rate is 97 % of the T1 rate. Optional: a test bed fidelity fix
+(timing of games and of the virtual CIAs' interrupt delivery), not needed by the test suite. Apply
+with patch -p1 as qemu-m68k-movec-68040.patch.
+
+--- a/util/qemu-timer.c	2026-11-30 23:59:40
++++ b/util/qemu-timer.c	2026-11-30 23:59:55
+@@ -343,6 +343,38 @@
+         return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
+     }
+ #else
++    /* sub-millisecond timeouts (hosts without ppoll): select() with a timeval */
++    if (timeout >= 0 && timeout < 50000000LL) {
++        fd_set rs, ws, xs;
++        struct timeval tv;
++        int maxfd = -1, n, cnt = 0;
++        guint i;
++        FD_ZERO(&rs); FD_ZERO(&ws); FD_ZERO(&xs);
++        for (i = 0; i < nfds; i++) {
++            int fd = fds[i].fd;
++            if (fd < 0) continue;
++            if (fd >= FD_SETSIZE) goto fallback;
++            if (fds[i].events & (G_IO_IN | G_IO_HUP | G_IO_ERR)) FD_SET(fd, &rs);
++            if (fds[i].events & G_IO_OUT) FD_SET(fd, &ws);
++            if (fds[i].events & G_IO_PRI) FD_SET(fd, &xs);
++            if (fd > maxfd) maxfd = fd;
++        }
++        tv.tv_sec = timeout / 1000000000LL;
++        tv.tv_usec = (timeout % 1000000000LL) / 1000;
++        n = select(maxfd + 1, &rs, &ws, &xs, &tv);
++        if (n < 0) return n;
++        for (i = 0; i < nfds; i++) {
++            int fd = fds[i].fd;
++            fds[i].revents = 0;
++            if (fd < 0) continue;
++            if (FD_ISSET(fd, &rs)) fds[i].revents |= fds[i].events & (G_IO_IN | G_IO_HUP | G_IO_ERR);
++            if (FD_ISSET(fd, &ws)) fds[i].revents |= G_IO_OUT;
++            if (FD_ISSET(fd, &xs)) fds[i].revents |= G_IO_PRI;
++            if (fds[i].revents) cnt++;
++        }
++        return cnt;
++    }
++fallback:
+     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
+ #endif
+ }

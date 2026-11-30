@@ -52,9 +52,17 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              a key restarts the Mac
   auto       rom: a settings block from another machine (memory and display mode do not fit: Automatic),
              the resolved Automatic entries, a manual choice undone by Optimal Settings
+  profiles   rom: Profiles page (Save As, Delete, Rename), Optimal Settings; a Mac restart with key 1
+             held: profile 1 without the menu
+  paula      rom: Paula Disabled, Minimum, Standard, Maximum (one boot each): bench/paulatest's segment A
+             in qemu's WAV output (silent; 554.2 Hz; the filters' effect) and each level's CPU cost
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
+  fpu        rom: stage 2's FSAVE check: in the FPU reset state FSAVE writes a null frame, as on a
+             68040 (qemu with tests/qemu-m68k-fsave.patch)
+  traps      bench: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
+             the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -228,9 +236,9 @@ def t_menu(args, d):
         q.mouse_button(0); time.sleep(2)
         check(q.click(465, 118, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
-        check(q.click(388, 198, shot), 'Not clicked: Picasso96 Disabled')
+        check(q.click(388, 140, shot), 'Not clicked: Picasso96 Disabled')
         # Memory Options (64 MB: Automatic, Maximum 57.75 MB, tiers 16 MB and 8 MB); Picasso96 Disabled is kept
-        check(q.click(275, 185, shot), 'Not clicked: Memory Options...')
+        check(q.click(275, 128, shot), 'Not clicked: Memory Options...')
         time.sleep(1)
         check(q.click(459, 136, shot), 'Not clicked: Memory 16 MB')
         check(q.click(111, 355, shot), 'Not clicked: Use (Memory Options)')
@@ -271,12 +279,13 @@ def t_menu(args, d):
 
 
 def t_ghost(args, d):
-    """ghosting with faked capabilities: a boot image whose stage 2 reports no serial port and no video
-    chip (make S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (a click opens nothing), Hardware
-    Options shows Picasso96 Enabled ghosted and Disabled chosen, a click on Enabled is refused; Use,
-    Boot: Mac.card off after the ColdReboot"""
+    """ghosting with faked capabilities: a boot image whose stage 2 reports no serial port, no video
+    chip and no sound chip (make S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (a click opens
+    nothing), Hardware Options shows Picasso96 Enabled ghosted and Automatic (Disabled) chosen, the
+    Paula levels but Disabled ghosted, a click on Enabled is refused; Use, Boot: Mac.card off after
+    the ColdReboot"""
     o = os.path.join(OUT, 'capsfake')
-    sh(['make', '-s', '-C', BOOT, '-j8', 'O=' + o, 'S2FLAGS=-DCAPS_FAKE=c[CAPS_SERIAL]=0,c[CAPS_VIDEO]=0',
+    sh(['make', '-s', '-C', BOOT, '-j8', 'O=' + o, 'S2FLAGS=-DCAPS_FAKE=c[CAPS_SERIAL]=0,c[CAPS_VIDEO]=0,c[CAPS_SND]=0',
         os.path.join(o, 'HD00_512.hda')])
     hdf = prep_hdf(args, d)
     shot = os.path.join(d, 'p.ppm')
@@ -295,10 +304,11 @@ def t_ghost(args, d):
         m = q.wait_log(r'\[bootmenu\] ghosted: Enabled \(id 30\)', 10, start=n)
         check(m, 'Not ghosted: Picasso96 Enabled (or Serial Options... opened its page)')
         check('[bootmenu] entry: Automatic (Disabled)' in q.log()[n:], 'Not resolved: Picasso96 Automatic (Disabled) without a video chip')
+        check('[bootmenu] ghosted: Minimum Standard Maximum (id 110)' in q.log()[n:], 'Not ghosted: Paula levels without a sound chip')
         time.sleep(1)
         q.screendump(os.path.join(d, 'hardware.ppm'))
         n = len(q.log())
-        check(q.click(388, 173, shot), 'Not clicked: Picasso96 Enabled')
+        check(q.click(388, 115, shot), 'Not clicked: Picasso96 Enabled')
         check(q.wait_log(r'\[bootmenu\] refused: ghosted entry', 5, start=n), 'Not refused: Picasso96 Enabled')
         check(q.click(111, 355, shot), 'Not clicked: Use')
         time.sleep(1)
@@ -352,7 +362,7 @@ def t_auto(args, d):
             check(q.wait_log(r'\[bootmenu\] entry: ' + e.replace('(', '\\(').replace(')', '\\)'), 10, start=n), 'Not shown: ' + e)
         time.sleep(1)
         q.screendump(os.path.join(d, 'hardware.ppm'))
-        check(q.click(275, 185, shot), 'Not clicked: Memory Options...')
+        check(q.click(275, 128, shot), 'Not clicked: Memory Options...')
         check(q.wait_log(r'\[bootmenu\] entry: Automatic \(Maximum\)', 10, start=n), 'Not shown: Automatic (Maximum)')
         time.sleep(1)
         q.screendump(os.path.join(d, 'memory.ppm'))
@@ -380,6 +390,161 @@ def t_auto(args, d):
         no_bad(q)
     os.remove(img)
     return 'memory and display mode fell back to Automatic; entries resolved; Optimal Settings applied'
+
+
+def t_profiles(args, d):
+    """Profiles page (bootmenu.c, README.md "Profiles"): Joystick Options Layer Enabled, Use; Profiles...,
+    Save As "game" (profile 1), Save As "gamex" (profile 2), Delete profile 2, Rename profile 1 to
+    "games"; Cancel, Optimal Settings, Boot: the layer is off after the ColdReboot. Then a Mac restart
+    with key 1 held through the stage 2 countdown: profile 1 in effect without the menu (ColdReboot),
+    the layer is on"""
+    hdf = prep_hdf(args, d)
+    img = boot_copy(d)
+    shot = os.path.join(d, 'p.ppm')
+    def typ(q, text):
+        for ch in text: q.sendkey(ch); time.sleep(0.2)
+    with Q.Qemu('profiles', d, scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        check(q.click(465, 150, shot), 'Not clicked: Joystick Options...')
+        time.sleep(1)
+        check(q.click(24, 173, shot), 'Not clicked: Layer Enabled')
+        check(q.click(111, 355, shot), 'Not clicked: Use (Joystick Options)')
+        time.sleep(1)
+        check(q.click(465, 214, shot), 'Not clicked: Profiles...')
+        time.sleep(1)
+        n = len(q.log())
+        check(q.click(250, 276, shot), 'Not clicked: Name')
+        typ(q, 'game')
+        check(q.click(510, 96, shot), 'Not clicked: Save As')
+        check(q.wait_log(r'\[bootmenu\] profile 1 saved: game\n', 10, start=n), 'Not saved: profile 1 game')
+        n = len(q.log())
+        check(q.click(300, 276, shot), 'Not clicked: Name (end)')
+        typ(q, 'x')
+        time.sleep(0.5)
+        q.screendump(os.path.join(d, 'typed.ppm'))
+        check(q.click(510, 96, shot), 'Not clicked: Save As')
+        check(q.wait_log(r'\[bootmenu\] profile 2 saved: gamex\n', 10, start=n), 'Not saved: profile 2 gamex')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'profiles.ppm'))
+        n = len(q.log())
+        check(q.click(200, 124, shot), 'Not clicked: profile 2 in the list')
+        check(q.click(510, 174, shot), 'Not clicked: Delete')
+        check(q.wait_log(r'\[bootmenu\] profile 2 deleted', 10, start=n), 'Not deleted: profile 2')
+        n = len(q.log())
+        check(q.click(200, 109, shot), 'Not clicked: profile 1 in the list')
+        check(q.click(300, 276, shot), 'Not clicked: Name (end)')
+        typ(q, 's')
+        check(q.click(510, 135, shot), 'Not clicked: Rename')
+        check(q.wait_log(r'\[bootmenu\] profile 1 renamed: games\n', 10, start=n), 'Not renamed: profile 1')
+        time.sleep(1)
+        check(q.click(527, 355, shot), 'Not clicked: Cancel (Profiles)')
+        time.sleep(1)
+        check(q.click(320, 287, shot), 'Not clicked: Optimal Settings')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        m2 = q.wait_log(r'boot settings[^\n]*', 30, start=m.start())
+        check(m2 and 'joystick layer off' in m2.group(0), 'Not applied: Optimal Settings (%s)' % (m2.group(0) if m2 else 'none'))
+        check(q.wait_log(r'SetSwitch on', 120, start=m.start()), 'Not reached: Workbench')
+        no_bad(q)
+    # a Mac restart (a new qemu on the same boot disk; qemu's system_reset aborts in translate.c with
+    # this ROM), key 1 held through the countdown
+    with Q.Qemu('profiles-key', os.path.join(d, 'key'), scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
+        start = 0
+        check(q.wait_log(r'taking over', 90), 'Not reached: stage 2 countdown after the restart')
+        q.sendkey('1', 5000)
+        check(q.wait_log(r'number key held: profile 1', 20, start=start), 'Not seen: key 1 at the takeover')
+        m = q.wait_log(r'\[bootmenu\] profile 1: games \(number key\), ColdReboot', 60, start=start)
+        check(m, 'Not chosen: profile 1 by its number key')
+        m2 = q.wait_log(r'boot settings[^\n]*', 60, start=m.end())
+        check(m2 and 'joystick layer on' in m2.group(0), 'Not applied: profile 1 (%s)' % (m2.group(0) if m2 else 'none'))
+        check('Early Startup Control (mouse button held)' not in q.log()[start:], 'Opened: the menu on a number-key start')
+        check(q.wait_log(r'SetSwitch on', 120, start=m2.end()), 'Not reached: Workbench with profile 1')
+        no_bad(q)
+    os.remove(img)
+    return 'Save As, Delete, Rename; Optimal Settings; key 1 started profile 1 without the menu'
+
+
+def wav_left(path):
+    """(rate, left channel samples) of a 16-bit PCM WAV (RIFF sizes not used, as in tone)"""
+    d = open(path, 'rb').read()
+    check(d[:4] == b'RIFF' and d[8:12] == b'WAVE', 'Not analysed: no WAV header')
+    _, ch, rate, _, _, bits = struct.unpack('<HHIIHH', d[20:36])
+    p = 12
+    while p + 8 <= len(d) and d[p:p + 4] != b'data':
+        p += 8 + struct.unpack('<I', d[p + 4:p + 8])[0]
+    raw = d[p + 8:]
+    raw = raw[:len(raw) // (2 * ch) * 2 * ch]
+    return rate, struct.unpack('<%dh' % (len(raw) // 2), raw)[::ch]
+
+
+def segment_a(rate, x, skip):
+    """bench/paulatest segment A on the left channel: the first stretch louder than 1000 after skip
+    seconds; its loop part (0.3 s to 3.3 s after the onset) -> (frequency, high-frequency ratio): the
+    energy of the first difference against the signal's, divided by that of a pure sine of the same
+    frequency (1.0 = a clean sine; resampling images and noise raise it, filters lower it)"""
+    import math
+    on = next((i for i in range(int(skip * rate), len(x)) if abs(x[i]) > 1000), None)
+    check(on is not None, 'Not heard: segment A (left channel silent)')
+    seg = x[on + int(0.3 * rate):on + int(3.3 * rate)]
+    check(len(seg) > rate, 'Not complete: segment A in the WAV')
+    m = sum(seg) / len(seg)
+    seg = [v - m for v in seg]
+    cross = sum(1 for i in range(1, len(seg)) if seg[i - 1] < 0 <= seg[i])
+    f = cross / (len(seg) / rate)
+    e = sum(v * v for v in seg)
+    ed = sum((seg[i] - seg[i - 1]) ** 2 for i in range(1, len(seg)))
+    return f, (ed / e) / (2 - 2 * math.cos(2 * math.pi * f / rate))
+
+
+def t_paula(args, d):
+    """Paula levels (cart/paula.c, audio.c; Hardware Options, Paula): one boot per level, the level set in
+    a settings block of the boot disk (the other settings automatic); bench/paulatest from
+    S:User-Startup with qemu's WAV output. Segment A (channel 0, left, 554.2 Hz loop): Disabled silent
+    on the left (audio.device in segment D still heard on the right); Minimum, Standard and Maximum at
+    554.2 Hz (2 %), Maximum's filters lowering the high-frequency ratio below Minimum's; the CPU cost of
+    each level from the cartridge's log"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'paulatest'), 'c/paulatest')], ['paulatest'])
+    names = ['Disabled', 'Minimum', 'Standard', 'Maximum']
+    res = {}
+    for lvl in range(4):
+        sub = os.path.join(d, names[lvl].lower())
+        os.makedirs(sub, exist_ok=True)
+        img = os.path.join(sub, 'HD00_512.hda')
+        clone(os.path.join(OUT, 'HD00_512.hda'), img)
+        settings_block(img, {2: 3, 3: 0, 4: 0, 5: 2, 6: 0x5B575658, 7: 0x31524C41, 8: 0x23454EFF, 9: 0, 11: 0, 14: 0,
+                             48: 0x00FF03FF & ~0x0200, 49: lvl})
+        wav = os.path.join(sub, 'paula.wav')
+        if os.path.exists(wav): os.remove(wav)
+        with Q.Qemu('paula-' + names[lvl], sub, scsi(0, img) + scsi(1, hdf), audio_wav=wav) as q:
+            m = q.wait_log(r'boot settings[^\n]*Paula (\w+)', 90)
+            check(m and m.group(1) == names[lvl], 'Not set: Paula %s (%s)' % (names[lvl], m.group(0) if m else 'no line'))
+            check(q.wait_log(r'\[pt\] E2 done', 180), 'Not played: paulatest (%s)' % names[lvl])
+            c = q.wait_log(r'\[paula\] level %s: (\d+) per mille' % names[lvl], 10)
+            check(c, 'Not measured: CPU cost of %s' % names[lvl])
+            time.sleep(1)
+            no_bad(q)
+        os.remove(img)
+        rate, x = wav_left(wav)
+        cost = int(c.group(1))
+        if lvl == 0:
+            late = x[int(10 * rate):]
+            peak = max((abs(v) for v in late), default=0)
+            check(peak < 300, 'Not silent: Paula Disabled, left channel peak %d' % peak)
+            res[lvl] = (0, 0, cost)
+        else:
+            f, hf = segment_a(rate, x, 10)
+            check(abs(f - 554.2) <= 554.2 * 0.02, 'Not matched: %s pitch %.1f Hz (554.2 Hz)' % (names[lvl], f))
+            res[lvl] = (f, hf, cost)
+    check(res[2][1] < res[1][1], 'Not resampled cleanly: Standard high-frequency ratio %.3f, Minimum %.3f' % (res[2][1], res[1][1]))
+    check(res[3][1] < res[2][1], 'Not filtered: Maximum high-frequency ratio %.3f, Standard %.3f' % (res[3][1], res[2][1]))
+    return '; '.join('%s %s%d per mille' % (names[l], ('%.1f Hz hf %.3f, ' % res[l][:2]) if l else 'silent, ', res[l][2])
+                     for l in range(4))
 
 
 def tone(path):
@@ -494,6 +659,36 @@ def t_multiview(args, d):
         check(green > 2000 and blue > 2000, 'Not shown: picture (green %d, blue %d pixels)' % (green, blue))
         no_bad(q)
     return 'picture shown (green %d, blue %d pixels)' % (green, blue)
+
+
+def t_fpu(args, d):
+    """stage 2 (stage2.S fsave_reset): FRESTORE of a null frame, then FSAVE; a 68040 writes a null frame.
+    An idle frame (stock qemu 11.1) makes exec store the FPU registers at every task switch, and the ROM
+    FastFileSystem's 512-byte coroutine stacks overflow (access faults at $FAEA60 on DH0)"""
+    with Q.Qemu('fpu', d, scsi(0, os.path.join(OUT, 'HD00_512.hda'))) as q:
+        m = q.wait_log(r'\[s2\] FPU reset state: FSAVE frame ([0-9a-f]{8})', 90)
+        check(m, 'Not found: "[s2] FPU reset state" line')
+        check(m.group(1) == '00000000', 'Not null: FSAVE frame in the FPU reset state, %s (qemu without tests/qemu-m68k-fsave.patch)' % m.group(1))
+    return 'FSAVE frame in the reset state: null'
+
+
+def t_traps(args, d):
+    """bench/traptest: on VBR 0 one instruction that traps twice in the write trap (custom-page read,
+    then a write into page 0) leaves the IPL it had before (0), not IPL 7 (cart/chip.c trace_one); with
+    BPLCON0 LACE, VPOSR LOF takes both values (vecs.c lof)"""
+    import re
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'traptest'), 'c/traptest')], ['traptest'])
+    with Q.Qemu('traps', d, bench_args(hdf), bios=False, console='A') as q:
+        m = q.wait_log(r'\[traptest\] IPL after the instruction: (\d)', 150)
+        check(m, 'Not run: traptest')
+        check(m.group(1) == '0', 'Not restored: IPL after the instruction that trapped twice is %s' % m.group(1))
+        m = q.wait_log(r'\[traptest\] LOF values with LACE: (\d)', 60)
+        check(m, 'Not run: traptest LOF reads')
+        check(m.group(1) == '2', 'Not alternating: VPOSR LOF with LACE on VBR 0 (%s value(s) seen)' % m.group(1))
+        check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
+        time.sleep(3)
+        no_bad(q)
+    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values'
 
 
 def t_reboot(args, d):
@@ -803,7 +998,7 @@ def t_fdmenu(args, d):
         q.mouse_button(0); time.sleep(2)
         check(q.click(465, 118, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
-        check(q.click(215, 300, shot), 'Not clicked: Floppy Options...')
+        check(q.click(275, 163, shot), 'Not clicked: Floppy Options...')
         time.sleep(3)
         check(q.click(24, 241, shot), 'Not clicked: 4 Drives')
         n = len(q.log())
@@ -1053,6 +1248,8 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
+         ('profiles', 'rom', t_profiles), ('paula', 'rom', t_paula),
+         ('fpu', 'rom', t_fpu), ('traps', 'bench', t_traps),
          ('fullcheck', 'rom', t_fullcheck), ('validate', 'rom', t_validate), ('hwtest', 'rom', t_hwtest)]
 
 
@@ -1074,8 +1271,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

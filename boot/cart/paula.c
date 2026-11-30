@@ -36,9 +36,17 @@
  * writes per word). Until audio.device starts the mixer (paula_mixer = 0), and whenever the mixer
  * falls 50 ms behind the wall clock, the channels advance silently on the VIA clock (audio_tick), so
  * their interrupts still come.
- * Cost (25 MHz 68040, IPL 6 tick): per channel and output sample a byte load, multiply, add and a 16.16
- * step, estimated (not measured on hardware) at 4-5% of the CPU for four channels at 22254.5 Hz; a
- * channel at volume 0 only advances its pointer. */
+ * Levels (Early Startup Control ▸ Hardware Options, Paula; HWX[3], autocfg.h PAULA_*):
+ *  - Disabled: the channels run (DMA, interrupts) but add nothing to the output;
+ *  - Minimum: as above, the sample current at each output sample (no interpolation);
+ *  - Standard: DMA channels interpolate linearly between a sample and the next (8-bit sample times
+ *    6-bit volume kept at 8 more bits, so the mix keeps Paula's precision), and audio.c dithers the
+ *    sum to the chip's 8 bits (triangular dither of one LSB); manual-mode words stay unchanged;
+ *  - Maximum: Standard, then the Amiga's output filters on Paula's mix (paula_filter): the fixed
+ *    low-pass of the A500 (one pole, 4.9 kHz) and the LED filter (two-pole Butterworth, 3.3 kHz;
+ *    on while CIA-A PRA bit 1, /LED, is 0: Amiga Hardware Reference Manual, "Audio filter").
+ * Cost: audio.c measures the VIA clocks spent in paula_render and paula_filter while a channel plays
+ * and logs it per level (README.md "Paula levels"); a channel at volume 0 only advances its pointer. */
 #include "vecs.h"
 
 typedef signed char s8;
@@ -60,6 +68,7 @@ struct pch {
 };
 static struct pch pc[4] = { { .per = 124 }, { .per = 124 }, { .per = 124 }, { .per = 124 } };
 u8 paula_mixer;                 /* audio.c renders Paula into the sound chip FIFOs */
+u8 paula_level = 1;             /* autocfg.h PAULA_*: 0 Disabled .. 3 Maximum (vecs.c boot settings) */
 static s32 lag;                 /* output samples the wall clock is ahead of rendering */
 static u32 wall_acc;
 u32 aud_irqs_c, paula_under_c;  /* AUDx interrupts raised; manual-mode queue underruns */
@@ -188,6 +197,14 @@ static void render_blk(s16 *l, s16 *r, int n)
 			} else if (!o || !p->vol || att) {      /* silent: advance only */
 				frac += step * (u32)n; pos += frac >> 16; frac &= 0xffff;
 				if (pos >= end) pos = wrap(p, c, pos);
+			} else if (paula_level >= 2) {          /* Standard, Maximum: linear interpolation */
+				s32 vol = (s32)p->vol;
+				for (i = 0; i < n; i++) {
+					s32 s0 = (s8)pos[0], s1 = pos + 1 < end ? (s8)pos[1] : s0;
+					o[i] += (s16)((((s0 << 8) + (s1 - s0) * (s32)(frac >> 8)) * vol) >> 8);
+					frac += step; pos += frac >> 16; frac &= 0xffff;
+					if (pos >= end) { pos = wrap(p, c, pos); end = p->end; }
+				}
 			} else {
 				s16 vol = (s16)p->vol;
 				for (i = 0; i < n; i++) {
@@ -233,6 +250,31 @@ void paula_render(s16 *l, s16 *r, int n)        /* add n output samples into l/r
 		render_blk(l, r, k);
 		if (l) { l += k; r += k; }
 		n -= k;
+	}
+}
+
+/* Maximum: the Amiga's output filters on Paula's mix, per side, at 22254.5 Hz (coefficients Q14):
+ * A500 fixed low-pass y += a (x - y), a = 1 - exp(-2 pi 4900 / fs) = 12276; LED filter, Butterworth
+ * low-pass 3275 Hz by the bilinear transform (b0 b1 b2 = 2083 4167 2083, a1 a2 = -12611 4560) */
+static s32 f1[2], fx[2][2], fy[2][2];
+void paula_filter(s16 *l, s16 *r, int n)
+{
+	int led = !(ciaa_p[0] & 2), sd, i;
+	for (sd = 0; sd < 2; sd++) {
+		s16 *o = sd ? r : l;
+		s32 y1 = f1[sd], x1 = fx[sd][0], x2 = fx[sd][1], z1 = fy[sd][0], z2 = fy[sd][1];
+		for (i = 0; i < n; i++) {
+			y1 += ((o[i] - y1) * 12276) >> 14;
+			if (led) {
+				s32 z = (2083 * y1 + 4167 * x1 + 2083 * x2 + 12611 * z1 - 4560 * z2) >> 14;
+				x2 = x1; x1 = y1; z2 = z1; z1 = z;
+				o[i] = (s16)z;
+			} else {
+				x2 = x1; x1 = y1; z2 = z1; z1 = y1;
+				o[i] = (s16)y1;
+			}
+		}
+		f1[sd] = y1; fx[sd][0] = x1; fx[sd][1] = x2; fy[sd][0] = z1; fy[sd][1] = z2;
 	}
 }
 

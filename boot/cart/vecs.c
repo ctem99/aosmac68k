@@ -8,6 +8,7 @@
  * CIA: CIA-A reg n at $BFE001 + n*$100, CIA-B reg n at $BFD000 + n*$100 (hardware/cia.i naming);
  * regs 4 TALO 5 TAHI 6 TBLO 7 TBHI 8 TODLO 9 TODMID A TODHI D ICR E CRA F CRB. */
 #include "vecs.h"
+#include "../autocfg.h"
 #include "diag.h"
 extern struct dx_tab dx_tab;
 void crash_exc(u32 frame, u32 vec), crash_alert(u32 num, u32 caller), crash_tick(void);   /* crash.c */
@@ -408,6 +409,7 @@ static u16 t2_now(void)
 	if (h1 != h2) l = VIA1[vT2CL];
 	return (u16)((h2 << 8) | l);
 }
+u16 vecs_t2(void) { return t2_now(); }
 static u32 via_elapsed(void)
 {
 	u8 h1, l, h2;
@@ -469,6 +471,13 @@ static volatile u8 in_render, render_due;
 static u16 render_wait;
 
 static int vecs_service1(int ipl, u32 pc, u32 fv);
+/* VPOSR LOF (bit 15): Agnus toggles it at each frame while BPLCON0 LACE (bit 2) is set (HRM
+ * "Interlaced mode"). A program on VBR 0 with an interlaced display gets the alternating fields; one
+ * that waits for the short field hangs on a constant 1 (Alien Breed Tower Assault waits for line $A0
+ * of a short frame). The system's views keep LOF 1: graphics then loads the long-field copper list at
+ * every frame, and the renderer draws both fields from it (vecs_render, "Interlace"). */
+static u16 lof = 0x8000;
+static int on0;
 int vecs_service(int ipl, u32 pc, u32 fv)
 {
 	int r;
@@ -487,6 +496,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		/* VBR 0: the program runs on the table at 0 (WHDLoad NoVBRMove), whose guarded slots
 		 * still lead here (vbr.c); it stays, and the custom page traps reads (chip.c) */
 		custom_rmode(vbr == 0);
+		on0 = vbr == 0;
 		if (vbr == 0) vbr_amiga = 0;
 		else if (vbr != (u32)vbr_tab) {
 			vbr_adopt(vbr);
@@ -556,6 +566,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			ci_next = 0;
 			vpos_c -= 312;
 			frames_c++;
+			lof = (on0 && (CR(0x100) & 4)) ? (u16)(lof ^ 0x8000) : 0x8000;
 			vbl_pend = 1;
 			intreq |= 0x0020;                          /* VERTB */
 			if (frames_c % render_div == 0) render = 1;
@@ -583,7 +594,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			{ u32 dt = (u16)(t0 - t2_now()); rnd_clk += dt; if (dt > rnd_max) rnd_max = dt; }
 		}
 	}
-	CW(0x004) = (u16)(0x8000 | (chip_aga ? 0x2300 : chip_ecs ? 0x2000 : 0) | ((vpos_c >> 8) & 1));   /* VPOSR: LOF (always a long frame) + V8; Agnus id 0 (OCS PAL), $20 (ECS 8372 PAL) or $23 (Alice PAL), WinUAE custom.cpp VPOSR */
+	CW(0x004) = (u16)(lof | (chip_aga ? 0x2300 : chip_ecs ? 0x2000 : 0) | ((vpos_c >> 8) & 1));   /* VPOSR: LOF + V8; Agnus id 0 (OCS PAL), $20 (ECS 8372 PAL) or $23 (Alice PAL), WinUAE custom.cpp VPOSR */
 	/* VHPOSR: V7-V0 and the horizontal position H8-H1 in colour clocks (227 per PAL line), from the
 	 * part of the current line VIA T2 has run (t2_acc, 0..49 VIA clocks): graphics busy-waits on H
 	 * with interrupts disabled (e.g. graphics.library at $F87CB6). */
@@ -1125,7 +1136,14 @@ static void boot_settings(void)
 	puts_("[vecs] boot settings ("); puts_(src_name[(f >> 16) & 3]); puts_("): chip set "); puts_(cs_name[f & 3]);
 	puts_(", fast RAM "); if (fast_limit == 0xFFFFFFFF) puts_("all"); else { dec_(fast_limit >> 10); puts_(" KB max"); }
 	puts_(rtg_off ? ", P96 Mac.card off" : ", P96 Mac.card on"); puts_(", joystick layer ");
-	puts_(joy_on ? "on" : "off"); puts_(", layout "); puts_(joy_layout == 2 ? "CD32\n" : joy_layout == 1 ? "2 Buttons\n" : "1 Button\n");
+	puts_(joy_on ? "on" : "off"); puts_(", layout "); puts_(joy_layout == 2 ? "CD32" : joy_layout == 1 ? "2 Buttons" : "1 Button");
+	/* Paula level (HWX, autocfg.h), handed over by stage 2 and set by the Early Startup Control */
+	{
+		static const char *const pl_name[4] = { "Disabled", "Minimum", "Standard", "Maximum" };
+		volatile u32 *x = (volatile u32 *)(0x00F7F000 + HWX_OFF);
+		if (x[0] == HWX_MAGIC && x[3] < PAULA_LEVELS) paula_level = (u8)x[3];
+		puts_(", Paula "); puts_(pl_name[paula_level & 3]); puts_("\n");
+	}
 }
 
 void vecs_init(void)

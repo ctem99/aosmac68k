@@ -75,6 +75,40 @@ volumes; a CD filesystem does that.
 - qemu: `-device scsi-cd,scsi-id=3,drive=cd0 -drive if=none,id=cd0,file=<iso>,media=cdrom,readonly=on`;
   monitor `eject -f cd0`, `change cd0 <iso> raw`.
 
+## CD32 programs
+
+`make cd32` builds out/cd32/cd.device, out/cd32/freeanim.library and out/cdtest; `python3 -I cd32/install.py <hdf>`
+(after cdfs/install.py) puts them on a Workbench volume image as DEVS:cd.device, LIBS:freeanim.library and
+C:cdtest and reports LIBS:lowlevel.library and LIBS:nonvolatile.library (both on the Workbench 3.1 disks).
+A CD32 disc in the first CD-ROM drive then runs from CD0:: its S:Startup-Sequence executed from a Shell, or
+its program started directly with the assigns that script makes. The CD32 boot itself (the disc started at
+power-on, the CD32 boot animation) is not covered.
+
+- cd.device: the commands of devices/cd.h (CD32 cd.device V40) on macscsi.device unit 7, carried out by a
+  device task. CD_READ at any byte offset (whole sectors straight into the buffer, the rest through a
+  16-sector read-ahead); CD_READXL (each CDXL node filled in turn, its IntCode called with a1 = IntData and
+  a2 = the node, paced at the CD_CONFIG XL speed, 75 or 150 sectors per second); CD_INFO; CD_CONFIG;
+  CD_TOCLSN and CD_TOCMSF (READ TOC); CD_PLAYTRACK, CD_PLAYMSF and CD_PLAYLSN (PLAY AUDIO(12) to the drive's
+  analogue output); CD_PAUSE; CD_QCODELSN and CD_QCODEMSF (READ SUB-CHANNEL); CD_CHANGENUM and
+  CD_CHANGESTATE (macscsi.device's); CD_GETGEOMETRY; CD_GETNUMTRACKS. A drive that refuses PLAY AUDIO gets a
+  timed play: the request completes after the tracks' length, and CD_QCODE reports the position from the
+  elapsed time, without sound. CD_ATTENUATE, CD_SEARCH, CD_MOTOR, CD_SEEK and CD_EJECT are accepted
+  without effect; CD_ADDCHANGEINT and CD_ADDFRAMEINT are held until removed and never called.
+  `make -C cd32 CDDEBUG=1 O=../out/cd32dbg`: every command (CD_READ: the first 16) on the serial console.
+- freeanim.library 40.1: the CD32 library a program opens to release the boot animation's memory; no
+  functions.
+- bench/cdtest: CD_INFO, the TOC, CD_READ of the primary volume descriptor and of 100 bytes at an odd
+  offset, CD_READXL over three nodes, CD_PLAYTRACK with CD_QCODELSN, CD_PAUSE and AbortIO, on the console.
+- qemu's scsi-cd serves one data track (an ISO image): CD audio tracks are on a BlueSCSI "CD3 <name>.cue"
+  image or a real disc only.
+- Akiko trace (test builds): `make AKIKO=1 O=out/akiko1` (no Akiko: the ID reads 0) or
+  `make AKIKO=2 O=out/akiko2` (ID $C0CACAFE, the chunky-to-planar register at $B80038, NVRAM I2C lines
+  reading high, CD registers without interrupts) make the page $B80000 invalid: every access by a program
+  is logged ("[akiko] read/write", then counts per register) and carried out once on the page made valid,
+  traced (cart/akiko.c).
+- Not covered: Akiko in normal builds; the CD32 controller's serial protocol (programs that clock the pad
+  through CIA-A PRA bit 7 and POTGO, WHDLoad CD32 installs among them); CD audio as digital samples.
+
 ## Mac HFS volumes
 
 macscsi.device scans the partition maps at boot: every Apple_HFS partition with an HFS master directory
@@ -103,7 +137,7 @@ inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images w
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
 button state over in HWINFO[22]): the fork of Kickstart 3.1's Early Startup Control (cart/bootmenu/,
 built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module) opens. Its own pages are unchanged; added: Hardware Options (Chip Set OCS/ECS/AGA, Memory: the
-setting in effect and Memory Options..., Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
+setting in effect and Memory Options..., Floppy Options..., Picasso96 Enabled/Disabled, Paula (see "Paula levels"), Display Mode: Mac Default or one of the Mac
 video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory Options
 (reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
@@ -216,8 +250,62 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
 | `AutoResolve()` | the resolved values of every automatic setting into HWINFO and HWX; at the end of each Use |
 | autocfg.h `auto_apply`, `auto_fit`, `paula_ghost`, `auto_paula` | the resolution itself, shared with stage 2 |
 
-Main page: Kickstart's entries and Hardware Diagnostic... on the left, the port's settings pages on
-the right, Optimal Settings below them; row 124 is free in both columns.
+Main page: Kickstart's entries and Hardware Diagnostic... on the left, the port's settings pages and
+Profiles... on the right, Optimal Settings below them; row 124 is free in both columns.
+
+### Paula levels
+
+Early Startup Control ▸ Hardware Options ▸ Paula (cart/paula.c, cart/devices/audio.c; HWX[3]; settings
+block v4 [49]): Disabled, Minimum, Standard, Maximum, with Automatic first.
+
+| Level | Output |
+|---|---|
+| Disabled | the channels run (DMA, interrupts, audio.device) and add nothing to the output |
+| Minimum | 22254.5 Hz, the Paula sample current at each output sample, summed and cut to 8 bits |
+| Standard | DMA channels interpolated linearly between a sample and the next (manual-mode words unchanged), the 8-bit sample times 6-bit volume kept at full precision in the mix, then a triangular dither of one LSB to the sound chip's 8 bits |
+| Maximum | Standard, then the Amiga's output filters on Paula's mix: the A500's fixed low-pass (one pole, 4.9 kHz) and the LED filter (two-pole Butterworth, 3.3 kHz) while CIA-A PRA /LED is 0 |
+
+- 16-bit output: every sound chip audio.c drives (ASC, EASC; the capability table's sound output
+  bits are 8 on all of them) has 8-bit FIFOs, so Standard and Maximum always dither to 8 bits. A
+  16-bit path needs a driver for a 16-bit sound chip (AV Macs: roadmap 3.3, AHI).
+- Ghosting (autocfg.h paula_ghost): without a sound chip every level but Disabled; otherwise a level
+  whose cost exceeds half the CPU (CPU index from stage 2). Automatic takes the highest level that
+  costs at most 20 % (auto_paula).
+- Cost: audio.c counts the VIA clocks spent in paula_render (and paula_filter) while a channel plays
+  and logs it after each stretch of at least 2 s (`[paula] level <name>: <n> per mille of the CPU over
+  <samples> samples`), on qemu and on the Mac. On qemu (test "paula", bench/paulatest): Disabled 4-5,
+  Minimum 5-7, Standard 4-7, Maximum 7-10 per mille of qemu's CPU, whose CPU index (about 4000) makes
+  them unusable as 25 MHz figures. The cost table (autocfg.h paula_cost: 50, 60, 85 per mille of a 25 MHz
+  68040) takes paula.c's estimate for Minimum and the measured ratios for the others; on a Quadra 800
+  every level is within the Automatic budget, so Automatic resolves to Maximum. A measurement on the Mac
+  is part of the real-hardware campaign.
+- Test "paula": one boot per level; qemu's WAV output of paulatest's segment A (554.2 Hz) is silent
+  on the left at Disabled, at 554.3 Hz otherwise, and the high-frequency ratio (first-difference energy
+  against a pure sine's) falls Minimum 1.20, Standard 1.03, Maximum 1.01.
+
+### Profiles
+
+Early Startup Control ▸ Profiles...: up to 8 named full configurations per disk (every setting of
+every page, the automatic mask and the Paula level included), stored next to the settings block.
+
+- Disk: profile n (1-8) is the block at the settings block's LBA - 2 - n (mkimage.py reserves 8 blocks
+  before the module table). Each is a settings block of version 4 with its name at byte 128; a block
+  without 'AOSC' is an empty slot.
+- The list shows "Automatic" (built in: every setting automatic; it cannot be renamed or deleted, so
+  Rename and Delete are ghosted while it is selected), then the profiles by number. "(Default)" marks
+  the profile the settings block was set from, "(In Use)" the one in effect.
+- Use: the selected profile's settings in effect, as Use on a settings page (Boot applies them).
+  Save As: the settings in effect under the name typed into Name, in the first empty slot. Rename,
+  Delete. Set As Default: the profile written into the settings block ([51] its number), which stage 2
+  reads at the next Mac startup.
+- A profile saved on another machine falls back to Automatic for what does not fit this one
+  (autocfg.h auto_fit, as stage 2 does for the settings block).
+- Number keys: a key 1-8 held at startup chooses that profile without opening the menu. Stage 2 reads
+  the Mac's KeyMap at the takeover and hands the number over in HWX[5]. On a later cold start
+  (ColdReboot), the stub reads keyboard.device's matrix. The stub loads the module, which puts the
+  profile in effect and restarts with ColdReboot. An empty slot starts as usual, with a log line. The
+  mouse button held as well opens the menu instead. A key still held after that ColdReboot is not
+  taken again (HWX[4]: the profile in use).
 
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
@@ -397,7 +485,11 @@ waits for that bit). In the tick, copper writes to INTREQ take effect when the b
 page 0 on qemu; on a 68040 the handler completes a write from the write-back buffer.
 
 Not covered: WHDLoad without these options; WHDLoad's MMU features (Snoop, memory protection,
-ChipNoCache); programs that poll the beam with interrupts masked without setting VBR 0.
+ChipNoCache); programs that poll the beam with interrupts masked without setting VBR 0; programs
+whose code or supervisor stack is in page 0 while VBR is 0: the guarded slots hold the cartridge's
+handlers whatever the program wrote there (Shadow of the Beast keeps code at $18-$80 and runs into
+those values), and an exception frame stacked into the write-protected page is a double fault (Shadow of
+the Beast III, supervisor stack at $256).
 
 ## Shut Down
 
@@ -461,7 +553,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest; the release test also
+tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest traptest; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -485,11 +577,24 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
-| ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
+| ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip, no sound chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Automatic (Disabled) chosen, the Paula levels but Disabled ghosted, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
 | auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
+| profiles | Mac ROM | Joystick Options Layer Enabled, Use; Profiles...: Save As "game" and "gamex", Delete profile 2, Rename profile 1 to "games"; Optimal Settings, Boot: layer off; a new qemu run on the same disk with key 1 held through the countdown: profile 1 in effect without the menu, layer on |
+| paula | Mac ROM | one boot per Paula level (settings block written by the test): bench/paulatest with the WAV capture; Disabled silent on the left, Minimum/Standard/Maximum at 554.2 Hz (2 %) with the high-frequency ratio falling from level to level; each level's CPU cost from the cartridge log |
+| fpu | Mac ROM | stage 2: FRESTORE of a null frame, then FSAVE: a null frame ("[s2] FPU reset state: FSAVE frame 00000000"), as on a 68040 |
+| traps | -kernel | bench/traptest: VBR 0, then "move.w $DFF006,$3FC.w" (a custom-page read, trapped on VBR 0, and a write into page 0, trapped again): the IPL after it is the one before it (0); then BPLCON0 with LACE: VPOSR LOF takes both values; Workbench, no [alert]/[exc] |
 | fullcheck | Mac ROM | Early Startup Control ▸ Full Check..., Restart: the Mac restarts, stage 2 runs the Mac part, AmigaOS starts and S:User-Startup's `HWProbe VALIDATE PENDING` the AmigaOS part; both parts' items in Full check.txt (reports.py --summary, 14 Mac and 38 AmigaOS items with their expected status), the one-shot flag cleared |
 | validate | Mac ROM | F held: the Mac part; `HWProbe VALIDATE PENDING KEYS=20 WRITE POWEROFF` with F11 and Shift sent: F11, key-up loss and the scratch write test pass, left-only 440 Hz and right-only 880 Hz on qemu's WAV output (±10 %), qemu ends (soft power off) |
 | hwtest | Mac ROM | D held: the hardware test; Hardware test.txt with 32 items passing, the tones per channel on the WAV output, a key restarts the Mac (a second stage 2 start) |
+
+qemu: 11.1.2 with tests/qemu-m68k-fsave.patch (test fpu). Stock qemu writes an idle FSAVE frame in the
+FPU reset state; exec then stores the FPU registers at every task switch of every task, and the ROM
+FastFileSystem's 512-byte coroutine stacks overflow: access faults at $FAEA60, $FAEA12 or $FAAB14 in
+the task "DH0" (8 of 18 boots with file activity; 0 of 36 with the patch).
+tests/qemu-m68k-movec-68040.patch: WHDLoad's CPU probe. tests/qemu-darwin-poll.patch (optional, macOS
+hosts): the main loop waits in whole milliseconds there, so the VIA1 tick reaches the guest at about
+22 % of its 3916.8 Hz; with the patch 97 %. tests/qemu.py runs the binary in the QEMU environment
+variable.
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
