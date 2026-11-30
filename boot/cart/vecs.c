@@ -667,6 +667,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 						static u32 said[8];
 						if (disp_prog && said[alev[b]] != h) {
 							said[alev[b]] = h;
+							m68k_patch_handler(h);
 							puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
 						}
 					}
@@ -879,6 +880,10 @@ u32 exc_report(u32 frame)
 {
 	u16 sr = *(volatile u16 *)frame, fv = *(volatile u16 *)(frame + 6);
 	u32 pc = *(volatile u32 *)(frame + 2), v = (fv & 0xfff) >> 2;
+	{
+		int c = m68k_compat(frame, v);                 /* 68000 compatibility (m68k.c) */
+		if (c >= 0) return (u32)c;
+	}
 	/* exec Supervisor() raises a privilege violation on purpose at "ori.w #$2000,sr" (007C 2000) */
 	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return vbr_get(8);
 	/* reported while the Amiga table holds exec's handler: a program's own handler expects it */

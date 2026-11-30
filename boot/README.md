@@ -320,6 +320,22 @@ page 0 on qemu; on a 68040 the handler completes a write from the write-back buf
 Not covered: WHDLoad without these options; WHDLoad's MMU features (Snoop, memory protection,
 ChipNoCache); programs that poll the beam with interrupts masked without setting VBR 0.
 
+## 68000 compatibility
+
+Programs written for a 68000 (games from floppies) meet a 68040 here. Each rule below applies only
+while the Amiga vector table holds exec's handler for that exception; a program's own handler gets
+its exceptions as on any 68040 (cart/m68k.c).
+
+- MOVE from SR in user mode (allowed on a 68000, a privilege violation from the 68010 on): carried out,
+  the program goes on after the instruction.
+- RTE of a frame a program built for a 68000 (SR and PC, 6 bytes): when the word a 68040 reads as the
+  format is invalid (format error, vector 14), the RTE is finished as a 68000 does it.
+- The same frame with a word that reads as format 0 is taken without an exception and leaves the stack
+  2 bytes off. The usual way to build it in an interrupt handler (pea d16(pc) / move.w sr,-(sp) and a
+  jump: Laser Squad's keyboard interrupt calls its music routine so) is rewritten when the cartridge
+  first enters a program's interrupt handler: a JSR to a stub that pushes a format 0 word first. The
+  console says "68000 interrupt frame built by hand at $...".
+
 ## Shut Down
 
 `make shutdown` builds out/ShutDown; `python3 -I amiga/install.py <hdf>` puts it on a Workbench
@@ -406,6 +422,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
+| cpu | -kernel | bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a format error (entered through vector 14: qemu's RTE takes any format), vectors written at VBR (TRAP #15, level 4), every check ok, no [alert]/[exc] |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in

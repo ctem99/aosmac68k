@@ -478,21 +478,35 @@ boot_name: .asciz "macscsi.device"
 dos_name:  .asciz "dos.library"
 	.even
 
-/* Exception reporter: print, then continue into the handler exec installed (exc_report returns it). */
+/* Exception reporter and 68000 compatibility (vecs.c exc_report, m68k.c): exc_report returns the
+ * handler to continue in, or 0: carried out, resume at the frame; 1: resume at m68k_sp (a finished
+ * 68000 RTE). m68k_regs holds d0-d7/a0-a6 of the program for the emulation, which may change them. */
 	.globl	exc_hook
 exc_hook:
 	subq.l	#4, %sp
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
 	movem.l	%d0-%d7/%a0-%a7, crash_regs	/* registers at the exception (crash.c) */
 	move.l	%sp, %a1
+	movem.l	%d0-%d7/%a0-%a6, m68k_regs
+	move.l	12(%a1), m68k_regs + 36		/* a1 of the program, from its slot */
 	ISTACK	%a1
 	pea	20(%a1)
 	jsr	exc_report
 	addq.l	#4, %sp
 	move.l	(%sp), %sp
+	tst.l	%d0
+	beq.s	2f
+	cmp.l	#1, %d0
+	beq.s	3f
 	move.l	%d0, 16(%sp)
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	rts
+2:	lea	20(%sp), %sp
+	movem.l	m68k_regs, %d0-%d7/%a0-%a6
+	rte
+3:	move.l	m68k_sp, %sp
+	movem.l	m68k_regs, %d0-%d7/%a0-%a6
+	rte
 
 /* exec Alert() (LVO -108) hook: print the alert number and caller, then the original */
 	.globl	alert_hook

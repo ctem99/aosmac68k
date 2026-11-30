@@ -72,6 +72,10 @@ extern volatile u32 *vbr_low_w;
 void custom_rmode(int on);                       /* chip.c: custom-page reads trapped too (VBR 0) */
 void beam_live(void);                            /* vecs.c: VPOSR/VHPOSR cells from the VIA clock now */
 
+/* 68000 compatibility (m68k.c) */
+int  m68k_compat(u32 frame, u32 vec);
+void m68k_patch_handler(u32 h);
+
 #define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2; must match cart/link.ld */
 /* Debug console (vecs.c). RELEASE: each call reduces to the evaluation of its arguments, so no log
  * text reaches the binary. */
