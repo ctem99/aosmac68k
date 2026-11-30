@@ -390,6 +390,45 @@ static u32 via_elapsed(void)
 	return d;
 }
 
+/* VPOSR/VHPOSR as the beam stands now: the tick's position plus the VIA clocks since that tick, read
+ * on VBR 0 when a program reads the custom page (chip.c acc_fault_c), possibly with interrupts
+ * masked for longer than a tick. The tick's own state is left as it is. */
+/* Copper writes to INTREQ ($09C; HRM "Copper": the copper writes registers $80 and up, and a MOVE
+ * to INTREQ is how a copper list raises COPER or signals a program). The display model runs the list
+ * once per frame (copper_run); these moves take effect when the beam reaches their line: in the tick
+ * as the line count passes them (ci_apply), and on VBR 0 when a program reads the custom page with
+ * interrupts masked (beam_live). WHDLoad restores the display through a copper list that ends with
+ * MOVE $8004,INTREQ and waits for that bit at IPL 7. */
+#define MAXCI 16
+static u16 ci_line[MAXCI], ci_val[MAXCI];
+static int ci_n, ci_next;
+static u32 ci_lc = 1;                 /* COP1LC of the list the moves come from (1: none parsed) */
+static void ci_apply(u32 v)
+{
+	int any = 0;
+	if (!((dmacon & 0x0280) == 0x0280)) return;  /* DMAEN + COPEN */
+	while (ci_next < ci_n && ci_line[ci_next] <= v) {
+		u16 w = ci_val[ci_next++];
+		intreq = (w & 0x8000) ? (u16)(intreq | (w & 0x7FFF)) : (u16)(intreq & ~w);
+		any = 1;
+	}
+	if (any) CW(0x01E) = intreq;
+}
+static u32 copper_run(void);
+static volatile u8 in_render;
+void beam_live(void)
+{
+	static u32 last_v;
+	u32 acc = t2_acc + (u16)(t2_last - t2_now()), v = vpos_c + acc / 50;
+	while (v >= 312) v -= 312;
+	CW(0x004) = (u16)((CR(0x004) & 0xFFFE) | ((v >> 8) & 1));
+	CW(0x006) = (u16)((v << 8) | ((acc % 50) * 227 / 50));
+	if (v < last_v) ci_next = 0;                      /* a new frame: the list runs again */
+	last_v = v;
+	if (!in_render && ci_lc != CRL(0x080)) copper_run();
+	ci_apply(v);
+}
+
 /* Amiga interrupt levels for the dispatched INTREQ bits (Amiga HRM: PORTS 2, VERTB 3, EXTER 6).
  * EXTER runs at 5 here so the VIA tick (IPL 6) can always nest and keep the virtual CIAs counting. */
 volatile u16 disp_sr;
@@ -399,8 +438,6 @@ static int fv_seen;
 static volatile u8 in_render, render_due;
 static u16 render_wait;
 
-static void ci_apply(u32 v);
-static int ci_next;
 static int vecs_service1(int ipl, u32 pc, u32 fv);
 int vecs_service(int ipl, u32 pc, u32 fv)
 {
@@ -417,7 +454,11 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	{
 		u32 vbr;                         /* a program moved VBR: its table becomes the Amiga table (vbr.c) */
 		__asm__ volatile("movec %%vbr, %0" : "=d"(vbr));
-		if (vbr != (u32)vbr_tab) {
+		/* VBR 0: the program runs on the table at 0 (WHDLoad NoVBRMove), whose guarded slots
+		 * still lead here (vbr.c); it stays, and the custom page traps reads (chip.c) */
+		custom_rmode(vbr == 0);
+		if (vbr == 0) vbr_amiga = 0;
+		else if (vbr != (u32)vbr_tab) {
 			vbr_adopt(vbr);
 			__asm__ volatile("movec %0, %%vbr" :: "d"((u32)vbr_tab));
 		}
@@ -585,7 +626,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 					/* the handler of the Amiga level in the Amiga vector table (vbr.c): exec's
 					 * (IntVects, cart.S), or a program's own (entered as an autovector) */
 					static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
-					u32 slot = 24u + alev[b], h = vbr_amiga[slot];
+					u32 slot = 24u + alev[b], h = vbr_get((int)slot);
 					disp_vec = (u16)(slot * 4);
 					disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
 					if (h & 1) return -1;              /* no handler a CPU could enter */
@@ -798,9 +839,9 @@ u32 exc_report(u32 frame)
 	u16 sr = *(volatile u16 *)frame, fv = *(volatile u16 *)(frame + 6);
 	u32 pc = *(volatile u32 *)(frame + 2), v = (fv & 0xfff) >> 2;
 	/* exec Supervisor() raises a privilege violation on purpose at "ori.w #$2000,sr" (007C 2000) */
-	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return vbr_amiga[8];
+	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return vbr_get(8);
 	/* reported while the Amiga table holds exec's handler: a program's own handler expects it */
-	if (vbr_amiga[v & 255] == vbr_exec_tab[v & 255] && exc_count++ < 32) {
+	if (vbr_get((int)(v & 255)) == vbr_exec_tab[v & 255] && exc_count++ < 32) {
 		u32 eb = *(volatile u32 *)4;
 		puts_("[exc] vector "); hex(v, 2); puts_(" sr "); hex(sr, 4); puts_(" pc "); hex(pc, 8);
 		puts_(" fmt "); hex(fv >> 12, 1);
@@ -808,7 +849,7 @@ u32 exc_report(u32 frame)
 		if (eb && ram_addr(eb)) { puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114)); }
 		puts_("\n");
 	}
-	return vbr_amiga[v & 255];
+	return vbr_get((int)(v & 255));
 }
 
 void alert_report(u32 num, u32 caller)
@@ -856,6 +897,8 @@ static void heartbeat(u32 pc, u32 ipl)
 	if (paula_under_c) { puts_(" aund "); hex(paula_under_c, 4); }
 	if (cmfaults_c) { puts_(" movem "); hex(cmfaults_c, 4); }
 	if (trfaults_c) { puts_(" traced "); hex(trfaults_c, 6); }
+	if (lowfaults_c) { puts_(" low "); hex(lowfaults_c, 6); }
+	if (rdfaults_c) { puts_(" rd "); hex(rdfaults_c, 6); }
 	if (super_probe_c) { puts_(" mmuprobe "); hex(super_probe_c, 2); }
 	{ u32 cacr; __asm__ volatile("movec %%cacr, %0" : "=d"(cacr)); puts_(" cacr "); hex(cacr, 8); }   /* tick: supervisor */
 	puts_(" adb "); hex(adb_sr_c, 6); puts_("/"); hex(adb_replies_c, 4); puts_(" st "); hex(adb_last_status, 2); hex(adb_last_state, 1);
@@ -1057,6 +1100,7 @@ void vecs_init(void)
 	joy_hook();                    /* joystick layer: lowlevel.library ReadJoyPort (adb.c) */
 	vbr_set(30, (u32)l6_handler);            /* level-6 autovector (VIA1 in GLUE A/UX mode) */
 	if (have_hw) vbr_set(25, (u32)l6_handler);   /* level 1: VIA1 if GLUE stayed in classic mode */
+	vbr_guard_low((volatile u32 *)0x00DFA000);   /* page 0 through its writable alias (chip.c) */
 	VIA1[vIER] = 0x7f;
 	VIA1[vIFR] = 0x7f;
 	VIA1[vACR] = (u8)((VIA1[vACR] & 0x1f) | 0x40);   /* T1 free-running; T2 one-shot (keeps counting) */
@@ -1169,25 +1213,6 @@ struct cev { u16 line, reg, val; };
 static struct cev ev[MAXEV];
 static u32 cop_c2;
 
-/* Copper writes to INTREQ ($09C; HRM "Copper": the copper writes registers $80 and up, and a MOVE
- * to INTREQ is how a copper list raises COPER or signals a program). The display model runs the list
- * once per frame (copper_run); these moves take effect when the beam reaches their line: in the tick
- * as the line count passes them (ci_apply). */
-#define MAXCI 16
-static u16 ci_line[MAXCI], ci_val[MAXCI];
-static int ci_n, ci_next;
-static u32 ci_lc = 1;                 /* COP1LC of the list the moves come from (1: none parsed) */
-static void ci_apply(u32 v)
-{
-	int any = 0;
-	if (!((dmacon & 0x0280) == 0x0280)) return;  /* DMAEN + COPEN */
-	while (ci_next < ci_n && ci_line[ci_next] <= v) {
-		u16 w = ci_val[ci_next++];
-		intreq = (w & 0x8000) ? (u16)(intreq | (w & 0x7FFF)) : (u16)(intreq & ~w);
-		any = 1;
-	}
-	if (any) CW(0x01E) = intreq;
-}
 static u32 copper_run(void)
 {
 	u32 pc = CRL(0x080) & 0x001FFFFE, c1 = pc, c2 = CRL(0x084) & 0x001FFFFE, n = 0, steps = 0;

@@ -30,7 +30,22 @@
  *    to the cartridge (a copy does); a new table with a handler of its own at $78 is not caught
  *    (MOVEC cannot be trapped).
  * Hooks for programs that manage vectors themselves (vecs.h): vbr_amiga (the Amiga table),
- * vbr_adopt(table), vbr_ours(slot, value). */
+ * vbr_adopt(table), vbr_ours(slot, value), vbr_get/vbr_put (slot n of the Amiga table).
+ *
+ * VBR 0 (a program running on the table at address 0 itself: WHDLoad with NoVBRMove sets VBR to 0
+ * for the installed program, and checks at every resload call that it stays 0, so it cannot be moved
+ * back): the CPU then takes every exception through page 0. The slots the cartridge needs there
+ * (access fault 2, trace 9, the Mac interrupt levels) are guarded (vbr_guard_low): page 0 is write
+ * protected (chip.c), those cells keep the cartridge's handlers, and a long a program writes into one
+ * of them goes into vbr_low, the Amiga view of the slot, for the state it was written in ([0] VBR on
+ * vbr_tab, [1] VBR at 0). A write of the cartridge's own value changes nothing: WHDLoad swaps the low
+ * chip memory between the operating system and the installed program (both directions, after
+ * loading VBR), and writes back what it read, which in guarded cells is the cartridge's handler;
+ * each state keeps its own handlers that way. Other cells of page 0 take writes as they come. A tick
+ * that finds VBR at 0 leaves it there (vecs_service1).
+ * Cost in normal use: none. Kickstart 40.063 puts the chip RAM MemHeader at $1000 and ExecBase into
+ * the $C00000 memory, so page 0 holds the vectors only; the test suite's runs (Workbench, MultiView,
+ * serial transfer, HWProbe) take one fault there, exec's clear of $0 at boot. */
 #include "vecs.h"
 
 u32 vbr_tab[1024] __attribute__((aligned(4096)));   /* 256 slots used; the whole page is write protected */
@@ -45,6 +60,58 @@ extern u8 vbr_stubs[];                  /* cart.S: 10 bytes per slot */
 static u32 stub(int n) { return (u32)vbr_stubs + 10 * (u32)n; }
 int vbr_ours(int n, u32 v) { return v == stub(n) || v == vbr_w[n]; }
 
+u8 vbr_guard[256];                      /* guarded slots of page 0 (cart.S vbr_common reads it) */
+u32 vbr_low[2][256];                    /* Amiga view of the guarded slots: [0] VBR on vbr_tab, [1] VBR 0 */
+volatile u32 *vbr_low_w;                /* writable alias of page 0 once it is guarded (chip.c) */
+static u8 low_slot[16], low_n;
+static int vbr_at0(void) { u32 v; __asm__ volatile("movec %%vbr, %0" : "=d"(v)); return v == 0; }
+
+/* slot n of the Amiga table */
+u32 vbr_get(int n)
+{
+	if (!vbr_amiga && vbr_guard[n]) return vbr_low[vbr_at0()][n];
+	return vbr_amiga[n];
+}
+void vbr_put(int n, u32 v)
+{
+	if (!vbr_amiga && vbr_guard[n]) vbr_low[vbr_at0()][n] = v;
+	else if (!vbr_amiga && vbr_low_w) vbr_low_w[n] = v;
+	else vbr_amiga[n] = v;
+}
+
+/* Guard the cartridge's slots of page 0 (after they are set in vbr_tab and the MMU is on): their
+ * cells get the cartridge's handlers, the values they held (exec's) become the Amiga view of both
+ * states. alias = writable view of page 0. */
+void vbr_guard_low(volatile u32 *alias)
+{
+	static const u8 own[] = { 2, 9, 25, 26, 27, 28, 29, 30 };
+	u32 i;
+	for (i = 0; i < sizeof own; i++) {
+		int n = own[i];
+		if (vbr_w[n] == stub(n)) continue;
+		vbr_low[0][n] = vbr_low[1][n] = alias[n];
+		vbr_guard[n] = 1;
+		low_slot[low_n++] = (u8)n;
+		alias[n] = vbr_w[n];
+	}
+	vbr_low_w = alias;
+}
+
+/* after a write into page 0 (in the cells now): guarded cells get the cartridge's handlers back, the
+ * value written goes into the Amiga view of the current state. Returns 1 when VBR is 0. */
+int vbr_low_fix(void)
+{
+	int s = vbr_at0(), i;
+	for (i = 0; i < low_n; i++) {
+		int n = low_slot[i];
+		u32 v = vbr_low_w[n];
+		if (v == vbr_w[n]) continue;
+		vbr_low_w[n] = vbr_w[n];
+		if (!vbr_ours(n, v)) vbr_low[s][n] = v;
+	}
+	return s;
+}
+
 void vbr_init(void)
 {
 	int n;
@@ -57,7 +124,7 @@ void vbr_set(int n, u32 handler) { vbr_w[n] = handler; }
 /* a long v written by a program into slot n of vbr_tab (the slot holds the cartridge's value again) */
 void vbr_wrote(int n, u32 v)
 {
-	vbr_amiga[n] = vbr_ours(n, v) ? vbr_init_tab[n] : v;
+	vbr_put(n, vbr_ours(n, v) ? vbr_init_tab[n] : v);
 }
 
 /* the table t becomes the Amiga table */
@@ -66,7 +133,7 @@ void vbr_adopt(u32 t)
 	volatile u32 *nt = (volatile u32 *)t;
 	int n;
 	for (n = 0; n < 256; n++) {
-		if (vbr_ours(n, nt[n])) nt[n] = vbr_amiga[n];
+		if (vbr_ours(n, nt[n])) nt[n] = vbr_get(n);
 		vbr_init_tab[n] = nt[n];
 	}
 	vbr_amiga = nt;

@@ -143,13 +143,45 @@ table", at address 0 as on a 68000.
   hold the cartridge's values get the previous Amiga table's handlers. This needs the new table to send
   level 6 to the cartridge (a copy of the table found does); a new table with its own handler at $78
   cannot be caught (MOVEC is not trapped).
+- VBR 0 (a program running on the table at address 0 itself, as WHDLoad's installed program does with
+  NoVBRMove): page 0 is write protected and the cartridge's slots there (access fault, trace, the Mac
+  interrupt levels) keep its handlers, so the CPU reaches the cartridge on that table too. A long a
+  program writes into such a slot becomes the Amiga table's value of the slot for the state it was
+  written in (VBR on vbr_tab, or VBR 0); writing the cartridge's own value back changes nothing (WHDLoad
+  swaps low chip memory between the operating system and the installed program and writes back what
+  it read). Other cells of page 0 take writes as they come. A tick that finds VBR 0 leaves it there.
 - Hooks for programs that manage vectors themselves (cart/vecs.h): vbr_amiga (the Amiga table),
-  vbr_adopt(table), vbr_ours(slot, value), vbr_tab.
+  vbr_adopt(table), vbr_ours(slot, value), vbr_get/vbr_put(slot), vbr_tab.
 - The interrupt and exception handlers run their C code on a 16 KB stack of their own (cart.S
   ISTACK); only the exception frame and 16 bytes of registers go on the interrupted stack.
 - Limits: a handler entered through a frame a program builds by hand for a 68000 (6 bytes, then RTE)
   fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
   installed through vbr_tab, loops.
+
+## WHDLoad
+
+`python3 -I amiga/whdload.py <hdf>` sets two options in S:WHDLoad.prefs of a volume image (WHDLoad
+18.2 reads the file at every start; tool types and CLI arguments still override it):
+
+- NoMMU: WHDLoad leaves the MMU as it finds it ("ignore MMU"). With its own translation tables
+  ("use MMU", the 68040 default) the custom-chip and CIA pages are plain memory and the write trap,
+  the blitter and every register with a meaning stop working.
+- NoVBRMove: the installed program runs with VBR 0 (see "Vector table and interrupts of programs").
+  With a vector table of WHDLoad's own, its level 5 and 6 entries pass the interrupt on to the vector
+  at $74 / $78 of the program's memory, which WHDLoad fills with $CCCCCCCC: the first Mac interrupt
+  jumped there, WHDLoad ended with an access fault (its exit code 24) and then waited at IPL 7 for a
+  display line that never came.
+
+While VBR is 0 the custom page is invalid instead of write protected, so reads trap as well: a read
+gives VPOSR/VHPOSR as the beam stands at that moment (WHDLoad's kernel waits for display lines with
+interrupts masked, when no VIA1 tick moves the counter), and the copper's writes to INTREQ up to that
+line take effect (WHDLoad restores the display through a copper list ending in MOVE $8004,INTREQ and
+waits for that bit). In the tick, copper writes to INTREQ take effect when the beam passes their line
+(COPER interrupts). A trapped read costs an access fault and a trace exception, as does a write into
+page 0 on qemu; on a 68040 the handler completes a write from the write-back buffer.
+
+Not covered: WHDLoad without these options; WHDLoad's MMU features (Snoop, memory protection,
+ChipNoCache); programs that poll the beam with interrupts masked without setting VBR 0.
 
 ## Shut Down
 

@@ -324,6 +324,34 @@ static void cia_wrote(int b, u32 a, u32 n)
 }
 static int cia_page(u32 a) { a &= 0xFFFFF000; return a == 0x00BFE000 ? 1 : a == 0x00BFD000 ? 2 : 0; }
 static int vbr_page(u32 a) { return pte_vbr && (a & 0xFFFFF000) == (u32)vbr_tab; }
+/* page 0 (vector table at address 0): write protected, guarded slots kept (vbr.c vbr_guard_low) */
+static volatile u32 *pte_low;
+static int low_page(u32 a) { return pte_low && a < 0x1000; }
+
+/* Custom page descriptors. Normally the page is resident and write protected: reads are plain RAM
+ * reads, writes trap. While a program runs on VBR 0 (WHDLoad's installed program and its kernel at
+ * IPL 7) the page is invalid, so reads trap as well: a read refreshes VPOSR/VHPOSR from the VIA
+ * clock (beam_live), since a program that polls the beam position with interrupts masked (WHDLoad
+ * waits for a display line at IPL 7 before it switches the display back) gets no VIA tick that
+ * would move it. M68040 UM 3.2.4: a page descriptor with PDT 00 is invalid. */
+#define PTE_CUS_WP  (0x00DFF000u | 4 | 1)       /* resident (PDT 01), write protected, write-through */
+#define PTE_CUS_RW  (0x00DFF000u | 1)
+#define PTE_CUS_INV (0x00DFF000u | 4)
+static int rmode, rd_tr, cus_tr;
+static u16 trace_ipl;
+static int tracing;
+static void cus_restore(void)
+{
+	*pte_custom = rmode ? PTE_CUS_INV : PTE_CUS_WP;
+	__asm__ volatile("nop\n\tpflusha" ::: "memory");
+}
+/* on = a program runs on VBR 0; called by the tick and after writes into page 0 (supervisor) */
+void custom_rmode(int on)
+{
+	if (on == rmode || !pte_custom) return;
+	rmode = on;
+	if (!tracing) cus_restore();
+}
 /* bytes [a, a + n) of vbr_tab written (in the cells now, through the alias): each long touched goes
  * to the Amiga table, the slot gets its value from snap back (vbr.c vbr_wrote) */
 static u32 vbr_snap[256];
@@ -343,6 +371,15 @@ static void do_wb(u32 a, u32 d, u32 size, int slot1, int custom_only, int skip_c
 	int custom = (a & 0xFFFFF000) == 0x00DFF000, cia = cia_page(a);
 	if (size == 3) return;                       /* line (MOVE16): not expected here */
 	if (slot1) d = wb1_align(a, d, size);
+	if (low_page(a)) {
+		u32 al = 0x00DFA000 + a;
+		if (skip_custom) return;
+		if (size == 0) *(volatile u32 *)al = d;
+		else if (size == 2) *(volatile u16 *)al = (u16)d;
+		else *(volatile u8 *)al = (u8)d;
+		custom_rmode(vbr_low_fix());
+		return;
+	}
 	if (vbr_page(a)) {
 		u32 al = 0x00DFB000 + (a & 0xFFF), n = size == 0 ? 4 : size == 1 ? 1 : 2, i;
 		if (skip_custom) return;
@@ -392,9 +429,7 @@ static int complete_wbs(u32 frame, int skip_custom)
 
 static u16 snap[256];
 static u8 replay[256];
-static int tracing;
-static u16 trace_ipl;
-u32 trfaults_c;
+u32 trfaults_c, rdfaults_c, lowfaults_c;
 /* Cells whose write matters even when it leaves the same value: they get a value no program writes
  * (*sent) before the traced instruction; a different value afterwards is a write to replay. The
  * set/clear registers use 0; the colour registers are in the list because the same 12-bit value
@@ -417,6 +452,7 @@ static int strobe(u32 off, u16 *sent)
 
 static int cia_tr;                  /* tracing a write to a CIA page: 1 CIA-A, 2 CIA-B */
 static int vbr_tr;                  /* tracing a write to the private vector table */
+static int low_tr;                  /* tracing a write to page 0 */
 static u32 cia_tr_a, cia_tr_n;
 int acc_fault_c(u32 frame)
 {
@@ -424,8 +460,37 @@ int acc_fault_c(u32 frame)
 	u32 fa = F32(0x14), i;
 	int cia;
 	if ((fv >> 12) != 7) return 0;
+	if ((ssw & 0x0500) == 0x0500 && rmode && (fa & 0xFFFFF000) == 0x00DFF000) {
+		/* a read of the custom page on VBR 0: the beam position as it is now, the page readable
+		 * for the restarted instruction (traced; trace_c makes it invalid again) */
+		rdfaults_c++;
+		beam_live();
+		*pte_custom = PTE_CUS_WP;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		rd_tr = 1;
+		if (!tracing) { trace_ipl = (u16)(F16(0) & 0x0700); F16(0) |= 0x8700; tracing = 1; }
+		return 1;
+	}
 	if (!(ssw & 0x0400) || (ssw & 0x0100)) return 0;     /* only ATC faults on writes */
 	cia = cia_page(fa);
+	if (low_page(fa)) {
+		/* a write into page 0: completed write-backs (real 68040, do_wb), or the instruction let
+		 * through once, traced (qemu, MOVEM); vbr_low_fix keeps the guarded slots */
+		lowfaults_c++;
+		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
+		if (ssw & 0x1000) complete_wbs(frame, 1);
+		/* the instruction writes page 0 itself: on VBR 0 a guarded cell (the trace vector among
+		 * them) may hold the program's value until trace_c, so the one instruction runs on vbr_tab */
+		__asm__ volatile("movec %%vbr, %0" : "=d"(i));
+		low_tr = i == 0 ? 2 : 1;
+		if (i == 0) __asm__ volatile("movec %0, %%vbr" :: "d"((u32)vbr_tab));
+		*pte_low &= ~4u;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		trace_ipl = (u16)(F16(0) & 0x0700);
+		F16(0) |= 0x8700;
+		tracing = 1;
+		return 1;
+	}
 	if (vbr_page(fa)) {
 		/* a write into the private vector table: as for a CIA page, completed write-backs (real
 		 * 68040) or the instruction let through once, traced (qemu, MOVEM); trace_c compares the
@@ -473,10 +538,10 @@ int acc_fault_c(u32 frame)
 	 * trace_c() then replays what changed through custom_write(). */
 	sent5a = CR(0x040) & 0x00FF;
 	for (i = 0; i < 256; i++) { u16 sent; snap[i] = CR(i * 2); if (strobe(i * 2, &sent)) CW(i * 2) = sent; }
-	*pte_custom &= ~4u;                          /* table page noncachable serialized: in RAM now */
+	*pte_custom = PTE_CUS_RW;                    /* table page noncachable serialized: in RAM now */
 	__asm__ volatile("nop\n\tpflusha" ::: "memory");
-	trace_ipl = (u16)(F16(0) & 0x0700);
-	F16(0) |= 0x8700;                            /* T1 + IPL 7 for the one instruction */
+	cus_tr = 1;
+	if (!tracing) { trace_ipl = (u16)(F16(0) & 0x0700); F16(0) |= 0x8700; }   /* T1 + IPL 7 for the one instruction */
 	tracing = 1;
 	return 1;
 }
@@ -487,6 +552,14 @@ int trace_c(u32 frame)
 	if (!tracing) return 0;
 	tracing = 0;
 	F16(0) = (u16)((F16(0) & 0x38ff) | trace_ipl);
+	if (low_tr) {
+		*pte_low |= 4u;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		if (low_tr == 2) __asm__ volatile("movec %0, %%vbr" :: "d"(0));
+		low_tr = 0;
+		custom_rmode(vbr_low_fix());
+		return 1;
+	}
 	if (vbr_tr) {
 		vbr_tr = 0;
 		*pte_vbr |= 4u;
@@ -502,8 +575,9 @@ int trace_c(u32 frame)
 		cia_wrote(b, cia_tr_a, cia_tr_n);
 		return 1;
 	}
-	*pte_custom |= 4u;
-	__asm__ volatile("nop\n\tpflusha" ::: "memory");
+	if (!cus_tr) { rd_tr = 0; cus_restore(); return 1; }   /* a read on VBR 0 only */
+	cus_tr = 0; rd_tr = 0;
+	cus_restore();
 	/* two passes: every strobe cell gets its value back before any replay, since a replayed
 	 * write may read other cells (an INTREQ ack reads AUDxDAT, paula.c man_take) */
 	for (i = 0; i < 256; i++) {
@@ -628,6 +702,8 @@ int mmu_enable(u32 *ck, int n)
 	*mmu_pte(0x00DFE000) = 0x00DFF000 | PG_WT;       /* writable alias of the custom page */
 	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= 4;  /* CIA pages (PG_WT above): write protected (cia_write) */
 	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= 4;
+	pte_low = mmu_pte(0); *pte_low |= 4;             /* page 0: write protected (vbr.c vbr_guard_low) */
+	*mmu_pte(0x00DFA000) = 0x00000000 | PG_CB;       /* its writable alias */
 	*mmu_pte(0x00DFD000) = 0x00BFE000 | PG_WT;       /* their writable aliases */
 	*mmu_pte(0x00DFC000) = 0x00BFD000 | PG_WT;
 	for (k = 0; k < n; k++) {
