@@ -16,7 +16,11 @@ bm_romtag:
 	.long	bm_init
 bm_romtag_end:
 bm_name:	.asciz	"bootmenu"
+#ifdef RELEASE
+bm_idstring:	.asciz	"bootmenu 40.6 (30.11.2026)\r\n"
+#else
 bm_idstring:	.asciz	"bootmenu 40.6 (30.11.2026) aos31mac68k\r\n"
+#endif
 	.even
 bm_init:
 	movem.l	%d2-%d7/%a2-%a6, -(%sp)

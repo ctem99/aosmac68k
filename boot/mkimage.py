@@ -10,7 +10,10 @@ Layout (absolute blocks):
            its last block is the boot settings block (bootcfg.h; zero = nothing saved), written only
            by "Save" in the Early Startup Control (cart/bootmenu/)
 
-usage: mkimage.py donor.img stage1.bin stage2.bin cart.bin ks.rom alloc_bytes out.hda [amiga_partition.hdf]
+usage: mkimage.py donor.img stage1.bin stage2.bin cart.bin ks.rom alloc_bytes out.hda [amiga_partition.hdf] [--release]
+
+--release (make RELEASE=1): partition and HFS volume names without working names ("AmigaOS", "AmigaOS
+Boot"); the partition types stay, macscsi.device and stage 1 look for them.
 
 With amiga_partition.hdf the image also gets an "AOS31_FFS" partition holding that AmigaDOS
 partition image byte for byte (start aligned to 2048 blocks); macscsi.device mounts it as DH0, like an
@@ -23,8 +26,11 @@ import os, struct, subprocess, sys, tempfile
 
 B = 512
 HFS_START, HFS_BLOCKS = 96, 8192          # 4 MB HFS partition
-donor, s1p, s2p, cartp, ksp, alloc_s, out = sys.argv[1:8]
-amiga = sys.argv[8] if len(sys.argv) > 8 else None
+release = '--release' in sys.argv
+argv = [a for a in sys.argv if a != '--release']
+donor, s1p, s2p, cartp, ksp, alloc_s, out = argv[1:8]
+amiga = argv[8] if len(argv) > 8 and argv[8] else None
+HFS_NAME, PAY_NAME = (b'AmigaOS', b'AmigaOS Boot') if release else (b'aos31mac68k', b'aos31mac68k payload')
 alloc = int(alloc_s, 0)
 
 def rd(p): return open(p, 'rb').read()
@@ -74,7 +80,7 @@ struct.pack_into('>IIIH', s1, 0x3F0, PAY_START, pay_blocks, file_len + 16, 0)
 with tempfile.TemporaryDirectory() as td:
     hp = os.path.join(td, 'v.hfs')
     with open(hp, 'wb') as f: f.truncate(HFS_BLOCKS * B)
-    subprocess.run(['hformat', '-l', 'aos31mac68k', hp], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['hformat', '-l', HFS_NAME.decode(), hp], check=True, stdout=subprocess.DEVNULL)
     hfs = bytearray(open(hp, 'rb').read())
 assert hfs[0x400:0x402] == b'BD', 'hformat produced no HFS MDB'
 hfs[0:1024] = s1
@@ -104,8 +110,8 @@ m = bytearray(63 * B)
 m[0:B] = entry(1, 63, b'Apple', b'Apple_partition_map', 0x37, N)
 struct.pack_into('>I', drv_entry, 4, N)
 m[B:2 * B] = drv_entry
-m[2 * B:3 * B] = entry(HFS_START, HFS_BLOCKS, b'aos31mac68k', b'Apple_HFS', 0xB7, N)
-m[3 * B:4 * B] = entry(PAY_START, pay_part, b'aos31mac68k payload', b'AOS31_Payload', 0x33, N)
+m[2 * B:3 * B] = entry(HFS_START, HFS_BLOCKS, HFS_NAME, b'Apple_HFS', 0xB7, N)
+m[3 * B:4 * B] = entry(PAY_START, pay_part, PAY_NAME, b'AOS31_Payload', 0x33, N)
 if amiga:
     m[4 * B:5 * B] = entry(AMI_START, AMI_BLOCKS, b'WB31', b'AOS31_FFS', 0x33, N)
 struct.pack_into('>I', ddm, 4, total)

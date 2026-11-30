@@ -67,7 +67,7 @@ static int ck_n, ck_over;
 /* ---- serial ---- */
 static u8 scc_dead[2], scc_to[2];
 static int quiet;          /* saved settings: debug console off (HWINFO[48] bits 0-1 = 1): stage 2 prints nothing */
-static void putc1(u32 ctl, u32 dat, char c)
+static __attribute__((unused)) void putc1(u32 ctl, u32 dat, char c)
 {
 	int n = 20000, ch = (ctl & 2) ? 0 : 1;
 	if (scc_dead[ch] || quiet) return;
@@ -76,11 +76,20 @@ static void putc1(u32 ctl, u32 dat, char c)
 	scc_to[ch] = 0;
 	LM8(dat) = (u8)c;
 }
+/* RELEASE: the console calls reduce to the evaluation of their arguments (no log text in the binary) */
+#ifdef RELEASE
+#define putc_(c) ((void)(c))
+#define puts_(s) ((void)(s))
+#define hex(v, n) ((void)(v), (void)(n))
+#define dec(v) ((void)(v))
+#define kv(k, v) ((void)(k), (void)(v))
+#else
 static void putc_(char c) { putc1(scc + 2, scc + 6, c); putc1(scc + 0, scc + 4, c); }
 static void puts_(const char *s) { while (*s) { if (*s == '\n') putc_('\r'); putc_(*s++); } }
 static void hex(u32 v, int n) { const char *h = "0123456789abcdef"; while (n--) putc_(h[(v >> (4 * n)) & 15]); }
 static void dec(u32 v) { char b[12]; int i = 0; do { b[i++] = (char)('0' + v % 10); v /= 10; } while (v); while (i--) putc_(b[i]); }
 static void kv(const char *k, u32 v) { puts_(k); hex(v, 8); }
+#endif
 
 /* Z8530 setup per channel, after Apple's Test Manager table (SuperMario OS/StartMgr/USTTestMgr.a
  * PortSetUp): x16 clock, BRG from RTxC (3.6864 MHz), TC = 115200/baud - 2 -> 10 for 9600. */
@@ -166,14 +175,24 @@ static void band(int i)
 		for (x = 0; x + 4 <= fbrow && x < (fbw * fbdepth) / 8; x += 4) LM32(fb + y * fbrow + x) = v;
 }
 
+#ifdef RELEASE
+#define halt(why) halt_(0)
+static void halt_(const char *why)
+#else
 static void halt(const char *why)
+#endif
 {
 	puts_("\n[s2] STOP: "); puts_(why); puts_("\n[s2] nothing was changed; power off to leave.\n");
 	band(20); band(21); band(22);
 	for (;;) ;
 }
 
+#ifdef RELEASE
+#define gestalt_kv(k, sel, out) gestalt_kv_(0, sel, out)
+static void gestalt_kv_(const char *k, u32 sel, u32 *out)
+#else
 static void gestalt_kv(const char *k, u32 sel, u32 *out)
+#endif
 {
 	u32 r = 0;
 	long e = mac_gestalt(sel, &r);

@@ -86,7 +86,11 @@ void dev_core_init(void)
 {
 	if (dev_is.code) return;
 	dev_is.n.type = 2;       /* NT_INTERRUPT */
+#ifdef RELEASE
+	dev_is.n.name = "Mac devices";
+#else
 	dev_is.n.name = "aos31mac68k devices";
+#endif
 	dev_is.code = dev_int;
 	ex(-162, 7, 0, 0, (u32)&dev_is);                 /* SetIntVector(INTB_AUD0) */
 	*(volatile u16 *)0x00DFF09A = 0x8080;            /* INTENA: AUD0 on */

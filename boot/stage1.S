@@ -43,6 +43,16 @@ bbPageFlags:	.short	0
 2:	.ascii	"\s"
 3:	.fill	16 - (3b - 1b), 1, 0
 	.endm
+#ifdef RELEASE
+	/* the standard names of Inside Macintosh's boot block table (bbSysName .. bbScrapName) */
+	pstr	"System"
+	pstr	"Finder"
+	pstr	"MacsBug"
+	pstr	"Disassembler"
+	pstr	"StartUpScreen"
+	pstr	"Finder"
+	pstr	"Clipboard"
+#else
 	pstr	"aos31mac68k"
 	pstr	"stage1"
 	pstr	"Kickstart 3.1"
@@ -50,6 +60,7 @@ bbPageFlags:	.short	0
 	pstr	"68040"
 	pstr	"boot blocks"
 	pstr	"v0"
+#endif
 bbCntFCBs:	.short	10
 bbCntEvts:	.short	20
 bb128K:		.long	0x00004300

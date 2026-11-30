@@ -5,10 +5,17 @@ OBJCOPY = m68k-elf-objcopy
 CFLAGS  = -mcpu=68040 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wall -Wno-array-bounds
 DONOR   = /Volumes/osport/resources/os/hddump/appleaux/AUX31/AUX31.img
 PY      = python3 -I
+# make RELEASE=1: no diagnostic log text in stage 2, the cartridge and Mac.card (-DRELEASE), neutral
+# RomTag and partition names, no RAM log (cart/bootlog.c); output in out/release/, checked by "make scan"
+RELEASE ?=
+RELFLAGS = $(if $(filter 1,$(RELEASE)),-DRELEASE)
+# release builds scan what they produce (tests/scan.py, "Trace scan" below); a hit fails the build
+SCAN     = $(if $(filter 1,$(RELEASE)),$(PY) tests/scan.py,@true)
+CFLAGS += $(RELFLAGS)
 # Output directory and chip set. "make" = $(O)/ with the AGA chip set presented (Alice/Lisa ids,
 # -DCHIPSET_AGA); "make ocs" = the same sources with the OCS chip set: a separate BlueSCSI image,
 # out/ocs/HD00_512.hda (and out/ocs/vecs.elf).
-O       ?= out
+O       ?= $(if $(filter 1,$(RELEASE)),out/release,out)
 CHIPSET ?= aga
 CHIPFLAGS = $(if $(filter ocs,$(CHIPSET)),,-DCHIPSET_AGA)
 OUT     = $(O)/HD00_512.hda
@@ -17,6 +24,7 @@ AMIGA_PART ?= $(HOME)/Documents/WınUAE/HDF/WB31-CLEAN.hdf
 SINGLE  = $(O)/HD0_512-single.hda
 
 all: $(OUT) $(O)/vecs.elf
+	$(SCAN) $(O)/stage2.bin $(O)/cart.bin $(OUT)
 
 ocs:
 	$(MAKE) O=out/ocs CHIPSET=ocs all
@@ -52,14 +60,15 @@ $(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/stage2s.o stage2.ld
 	m68k-elf-nm $(O)/stage2.elf | awk '/ _alloc_end$$/ {print "0x"$$1}' > $(O)/alloc.txt
 
 # Mac-native replacements of Kickstart modules (cart/devices/)
-DEVOBJ  = romdev.o battclock.o romtags.o audio.o serial.o parallel.o selftest.o bootmenu.o bm_tag.o
+DEVOBJ  = romdev.o battclock.o romtags.o audio.o serial.o parallel.o selftest.o bootmenu.o bm_tag.o bootlog.o
 # make DEVFLAGS=-DDEV_SELFTEST: boot-time self test of the devices (cart/devices/selftest.c)
 # make DEVFLAGS=-DDEV_SNDTEST: four boot beeps, one per sound chip set-up (selftest.c dev_sndtest);
 #   out/ must be rebuilt (make clean) when DEVFLAGS changes
 DEVFLAGS ?=
 DEVSRC  = cart/devices/romdev.c cart/devices/battclock.c cart/devices/romtags.S cart/devices/devs.h \
           cart/devices/audio.c cart/devices/serial.c cart/devices/parallel.c cart/devices/selftest.c \
-          cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_tag.S
+          cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_tag.S \
+          cart/bootlog.c
 # Early Startup Control fork (cart/bootmenu/): the 3.1 source's headers (NDK v40 include, internal/)
 OS31SRC ?= /Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1
 BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-pointer -Wno-int-conversion \
@@ -81,6 +90,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/scsi.c cart/adb.c cart/v
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/devices/selftest.c -o $(O)/selftest.o
 	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
 	$(CC) $(CFLAGS) -c cart/bootmenu/bm_tag.S -o $(O)/bm_tag.o
+	$(CC) $(CFLAGS) -fomit-frame-pointer -c cart/bootlog.c -o $(O)/bootlog.o
 	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o scsi.o adb.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 
@@ -91,16 +101,36 @@ $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o scsi.o adb.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
 $(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@
+	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL)
 
 single: $(SINGLE)
+	$(SCAN) $(SINGLE)
 $(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)"
+	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL)
 
 # Picasso96 board driver for the Mac framebuffer: $(O)/p96/Mac.card (install: p96/install.py <hdf>)
 p96:
-	$(MAKE) -C p96
+	$(MAKE) -C p96 O=$(abspath $(O))/p96 RELEASE=$(RELEASE)
+	$(SCAN) $(O)/p96/Mac.card
 .PHONY: p96
+
+# mkimage.py --release: partition names without working names
+MKREL = $(if $(filter 1,$(RELEASE)),--release)
+
+# Trace scan (tests/scan.py, word list tests/scan_words.txt, allowlist tests/scan_allow.txt): the release
+# binaries and images, raw bytes; exit 1 with context lines on a hit. "make RELEASE=1 release" builds
+# and scans; SCAN_EXTRA = more files to scan (e.g. a single image built with AMIGA_PART).
+release: all p96
+	$(MAKE) scan
+scan:
+	$(PY) tests/scan.py $(O)/stage2.bin $(O)/cart.bin $(O)/HD00_512.hda $(O)/p96/Mac.card \
+	  $(wildcard $(O)/HD0_512-single.hda) $(SCAN_EXTRA)
+.PHONY: release scan
+
+# Test suite (tests/run.py; README.md "Test suite"): make test TEST_HDF=<Workbench 3.1 + Picasso96 2.0 hdf>
+test:
+	$(PY) tests/run.py $(if $(TEST_HDF),--hdf "$(TEST_HDF)")
+.PHONY: test
 
 # bench/agatest: AGA register test (an AmigaDOS load file: copy it to a test disk, run it from a
 # CLI or S:User-Startup); position-independent code in one hunk, no relocations
@@ -131,6 +161,15 @@ out/joytest: bench/joytest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/joytest.elf out/joytest.bin
 	$(PY) bench/mkhunk.py out/joytest.bin $@
 .PHONY: joytest
+
+# bench/audtest: audio.device test tone (pitch and duration checked by tests/run.py on qemu's WAV output)
+audtest: out/audtest
+out/audtest: bench/audtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/audtest.c -o out/audtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/audtest.elf out/audtest.o
+	$(OBJCOPY) -O binary out/audtest.elf out/audtest.bin
+	$(PY) bench/mkhunk.py out/audtest.bin $@
+.PHONY: audtest
 
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot
