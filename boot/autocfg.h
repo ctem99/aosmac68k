@@ -20,8 +20,9 @@
 #define AUTO_BAUD      0x0100        /* 9600 */
 #define AUTO_PAULA     0x0200        /* the highest level within the CPU budget (auto_paula) */
 #define AUTO_CHIPRAM   0x0400        /* 2 MB: HWINFO[17] bits 24-27 = 0 (memmap.h mm_chip_bytes) */
+#define AUTO_P96MEM    0x0800        /* the video RAM only: HWINFO[17] bits 29-31 = 0 (memmap.h mm_p96_bytes) */
 #define AUTO_CPU       0x00FF0000    /* CPU Options */
-#define AUTO_ALL       (0x07FF | AUTO_CPU)
+#define AUTO_ALL       (0x0FFF | AUTO_CPU)
 
 /* HWX: handoff page $F7F900, 64 longs, handed over by stage 2 with the capability table:
  * [0] 'AOSX', [1] version 1, [2] automatic mask, [3] Paula level (PAULA_*), [4] profile in use
@@ -75,6 +76,7 @@ static __attribute__((unused)) void auto_apply(const volatile unsigned int *c, u
 	if (mask & AUTO_BAUD)      hw[48] &= ~0xFF00u;
 	if (mask & AUTO_PAULA)     x[3] = auto_paula(c);
 	if (mask & AUTO_CHIPRAM)   hw[17] &= ~0x0F000000u;
+	if (mask & AUTO_P96MEM)    hw[17] &= ~0xE0000000u;
 	x[2] = mask;
 }
 
@@ -89,6 +91,8 @@ static __attribute__((unused)) unsigned int auto_fit(const volatile unsigned int
 	if (caps_ok(c) && c[6] && ((hw[17] >> 24) & 15) == 5 && c[6] < 0x00A00000u) mask |= AUTO_CHIPRAM;
 	if (caps_ok(c) && c[6] && ((hw[17] >> 24) & 15) == 4 && c[6] < 0x00600000u) mask |= AUTO_CHIPRAM;
 	if (((hw[17] >> 24) & 15) >= 6) mask |= AUTO_CHIPRAM;
+	if ((hw[17] >> 29) >= 6 || (caps_ok(c) && c[6] && (0x00040000u << (hw[17] >> 29)) + 0x00600000u > c[6] && (hw[17] >> 29) >= 2))
+		mask |= AUTO_P96MEM;
 	return mask;
 }
 #endif

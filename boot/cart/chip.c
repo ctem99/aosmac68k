@@ -753,6 +753,40 @@ int mmu_enable(void)
 	return res != MME_OK;
 }
 
+/* Picasso96 board memory in system RAM (memmap.h MM_P96_WIN; RTGINFO[11..14], vecs.c, p96/card.c):
+ * the video RAM shows the bitmap in front, RTGINFO[13] for RTGINFO[14] bytes, by copy. Each VIA1
+ * tick of an RTG display copies the pages of that bitmap the CPU wrote since the last one: the
+ * 68040 sets M (bit 4) in a page descriptor at the first write through it (M68040 UM 3.2.3); the
+ * bits are cleared and the ATC flushed before the copy, so a write during the copy marks its page
+ * again. full: every page (a new bitmap in front, or the RTG display switched in). At most RS_MAX
+ * pages a tick; the rest follow at the next ticks. */
+#define RS_MAX 64
+#define RTGINFO ((volatile u32 *)0x00F7F100)   /* vecs.c */
+u32 rtg_copied_c;
+void rtg_shadow(int full)
+{
+	static u32 shown, pend;
+	u32 src = RTGINFO[13], n = RTGINFO[14], fbp = RTGINFO[1], a, lo = src & ~0xFFFu, hi = src + n, pg[RS_MAX], k = 0, i;
+	if (!RTGINFO[11] || !src || !n || !fbp) return;
+	if (src != shown || full) { shown = src; pend = lo; }
+	for (a = lo; a < hi && k < RS_MAX; a += 0x1000) {
+		volatile u32 *d = mm_slot(&mt, a, 0);
+		if (!d) continue;
+		if (a >= pend || (*d & 0x10)) { *d &= ~0x10u; pg[k++] = a; if (a >= pend) pend = a + 0x1000; }
+	}
+	if (pend >= hi) pend = 0xFFFFFFFFu;
+	if (!k) return;
+	__asm__ volatile("nop\n\tpflusha" ::: "memory");
+	for (i = 0; i < k; i++) {
+		u32 s = pg[i] < src ? src : pg[i], e = pg[i] + 0x1000 > hi ? hi : pg[i] + 0x1000;
+		volatile u32 *f = (volatile u32 *)(fbp + (s - src));
+		const volatile u32 *q = (const volatile u32 *)s;
+		u32 w = (e - s) >> 2;
+		while (w--) { u32 v = *q++; __asm__ volatile("" : "+d"(v)); *f++ = v; }
+	}
+	rtg_copied_c += k;
+}
+
 /* diagnostic table part (diag.h) */
 #include "diag.h"
 static const struct dx_ent dx_chip[] = {

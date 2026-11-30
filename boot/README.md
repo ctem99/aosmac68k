@@ -238,6 +238,24 @@ a saved size places the block above it at the next Mac startup. Below 2 MB chip 
 raises exec's sizing bound (coldstart.asm LOC_MEM_UPPER) and the custom chips' DMA pointers address
 the whole chip RAM (vecs.h chip_mask). Test build: `make S2FLAGS=-DMMCHIP=<bytes>`.
 
+Picasso96 Memory (cycle gadget; HWINFO[17] bits 29-31, settings block [14] bits 13-15): Automatic
+(Video RAM Only), Video RAM Only, + 1 MB, + 2 MB, + 4 MB, + 8 MB. With RAM added, the whole board
+memory (the video RAM's size plus the RAM chosen) lies in system RAM at $3E000000 (memmap.h
+MM_P96_WIN), and the video RAM only shows the bitmap in front: Mac.card's SetPanning names it
+(RTGINFO[13], [14]), and each VIA1 tick of an RTG display copies the pages of it the CPU wrote since the
+last tick, found by the 68040's modified bits in the page descriptors (cart/chip.c rtg_shadow; the
+whole bitmap when another one comes to the front or the RTG display is switched in). The chipset
+renderer then never draws over board memory, so SetSwitch keeps no save buffer. Ghosted without a
+video chip, with 24-bit addressing, and where less than 4 MB of RAM would be left. The next ColdReboot
+lays the memory out again, as for Chip RAM.
+
+Picasso96 2.0 itself keeps a bitmap off the board (in system RAM, rendered by the CPU) until it is
+displayed, and moves bitmaps onto the board and off it again by copying when the board memory runs
+short (boardinfo.h BitMapExtra, BMEF_ONBOARD). With the video RAM alone, every screen that fits goes on
+the board, at its own address; SetPanning gives that address, and the video RAM shows from its start
+only, so a second screen on the board is not shown (bench/p96swap: screens 2 and 3 show screen 1's
+picture at 64 MB in qemu; with + 2 MB all three show).
+
 24-bit addressing (HWINFO[17] bit 28, settings block [14] bit 12; set by the CPU Options page with a
 68000, 68010 or 68EC020 choice): the user-mode tables map every 16 MB of the address space onto the
 low 16 MB, so programs that keep flags in the top byte of addresses run as on those CPUs (cart/chip.c

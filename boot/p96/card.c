@@ -29,7 +29,7 @@ extern void cb_SetSwitch(void), cb_SetColorArray(void), cb_SetGC(void), cb_SetPa
 
 static struct ModeInfo mode;
 static struct LibResolution res;
-static int found, saved, clut;
+static int found, saved, clut, shadow;
 static u32 bpp, save_size;
 u32 card_formats;                        /* RGBFF_ mask of the one format: GetCompatibleFormats (card.S) */
 static u32 *save;                        /* copy of board memory while switched off */
@@ -77,9 +77,18 @@ int find_card(struct BoardInfo *bi)
 	 * from $F9000000). rtg.library 2.0 asks AllocCardMem for BytesPerRow * Height + 1 bytes for the
 	 * visible bitmap, so exactly one screen of board memory leaves Workbench black */
 	bi->MemorySize = (ri[RI_VRAMEND] > end ? ri[RI_VRAMEND] : (end + 0x7FFFF) & ~0x7FFFFu) - ri[RI_FB];
+	/* Picasso96 memory chosen on Memory Options: the board memory is in system RAM (the video RAM's
+	 * size plus the RAM chosen; boot/memmap.h MM_P96_WIN), and the video RAM shows the bitmap in
+	 * front by copy (set_panning, the cartridge's rtg_shadow). The chipset renderer does not draw
+	 * into board memory then, so SetSwitch keeps no save buffer. */
+	if (ri[RI_P96MEM] && ri[RI_P96SIZE]) {
+		shadow = 1;
+		bi->MemoryBase = (u8 *)ri[RI_P96MEM];
+		bi->MemorySize = ri[RI_P96SIZE];
+	}
 	bi->MemorySpaceBase = bi->MemoryBase;
 	bi->MemorySpaceSize = bi->MemorySize;
-	dbg("[Mac.card] FindCard: fb "); dbgx(ri[RI_FB]); dbg(" size "); dbgx(bi->MemorySize); dbg("\n");
+	dbg("[Mac.card] FindCard: fb "); dbgx(ri[RI_FB]); dbg(shadow ? " board memory in RAM " : " size "); dbgx(bi->MemorySize); dbg("\n");
 	return -1;
 }
 
@@ -196,7 +205,7 @@ int init_card(struct BoardInfo *bi)
 	/* the chipset renderer draws only the visible rows: the save buffer holds those */
 	save_size = ri[RI_ROW] * h;
 	if (save_size > bi->MemorySize) save_size = bi->MemorySize;
-	save = exec_alloc(save_size);
+	save = shadow ? 0 : exec_alloc(save_size);
 	gfx = exec_openlib("graphics.library", 39);   /* never closed: the card stays loaded */
 	dbg("[Mac.card] InitCard: "); dbg(res.Name); dbg(" depth "); dbgx(mode.Depth); dbg(" formats "); dbgx(card_formats); dbg(" flags "); dbgx(bi->Flags);
 	dbg(save ? " save buffer " : " no save buffer "); dbgx((u32)save); dbg("\n");
@@ -253,6 +262,15 @@ static void abm_install(const char *from)
 		dbg("), previous "); dbgx(abm_orig); dbg("\n");
 	}
 	exec_permit();
+}
+
+/* the bitmap in front (SetPanning): its first displayed byte and the bytes of one screen, for the
+ * cartridge's copy into the video RAM (board memory in system RAM only) */
+void set_panning(u8 *mem, u32 xoff, u32 yoff)
+{
+	if (!shadow) return;
+	RTGINFO[RI_SHOWNSIZE] = RTGINFO[RI_ROW] * RTGINFO[RI_H];
+	RTGINFO[RI_SHOWN] = (u32)mem + yoff * RTGINFO[RI_ROW] + xoff * bpp;
 }
 
 u32 set_switch(struct BoardInfo *bi, int state)

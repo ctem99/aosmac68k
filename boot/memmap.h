@@ -96,7 +96,15 @@ MM_FN u32 mm_chip_code(u32 bytes)
 /* the chip RAM sizes a Mac with ram bytes can take: chip RAM, the 1 MB block and 1 MB of fast RAM */
 MM_FN int mm_chip_fits(u32 code, u32 ram) { return !ram || mm_chip_bytes(code) + 2 * MM_BLOCK_SIZE <= ram; }
 
-enum { MMX_CHIP = 1, MMX_MIRROR, MMX_BLOCK, MMX_FAST, MMX_EXT, MMX_FB };
+/* Picasso96 board memory in system RAM (HWINFO[17] bits 29-31, settings block [14] bits 13-15;
+ * Memory Options): 0 none (the video RAM only), 1 none, 2 1 MB, 3 2 MB, 4 4 MB, 5 8 MB added to the
+ * video RAM. The board memory is then all in system RAM, at MM_P96_WIN, and the video RAM shows the
+ * bitmap in front (cart/chip.c rtg_shadow, p96/card.c). */
+#define MM_P96_SHIFT 29
+#define MM_P96_WIN   0x3E000000u
+MM_FN u32 mm_p96_bytes(u32 code) { return code >= 2 && code <= 5 ? 0x00040000u << code : 0; }
+
+enum { MMX_CHIP = 1, MMX_MIRROR, MMX_BLOCK, MMX_FAST, MMX_EXT, MMX_FB, MMX_P96 };
 struct mm_ext { u32 log, phys, len, kind; };
 #define MM_MAXX 32
 #define MM_MAGIC 0x414F534Du      /* 'AOSM' */
@@ -115,7 +123,8 @@ struct mm_rec {
 	u32 fb_lo, fb_hi;             /* a frame buffer in RAM, mapped at its own address (0: none) */
 	u32 n;                        /* extents */
 	u32 nck;                      /* physical RAM ranges below */
-	u32 res[2];
+	u32 p96;                      /* bytes of Picasso96 board memory at MM_P96_WIN (0: none) */
+	u32 res[1];
 	u32 ck[16];                   /* the Mac's physical RAM ranges: start, size (ascending) */
 	struct mm_ext x[MM_MAXX];     /* by kind, then ascending logical address */
 };
@@ -126,6 +135,7 @@ struct mm_par {
 	u32 arg;                      /* MMP_TOP: fast RAM bytes wanted; MMP_FIXED: the block's address */
 	u32 rlo, rhi;                 /* MMP_FIXED: the region */
 	u32 fb_lo, fb_hi;             /* frame buffer in RAM (0, 0: none) */
+	u32 p96;                      /* Picasso96 board memory in system RAM (bytes; 0: none) */
 };
 enum { MMP_LOW, MMP_TOP, MMP_FIXED };
 enum { MME_OK, MME_NORAM, MME_ALIAS, MME_FULL };
@@ -234,6 +244,9 @@ MM_FN int mm_layout(struct mm_rec *r, const u32 *ck, int nck, const struct mm_pa
 	for (a = chip; a < 0x00200000u; a += chip)
 		for (j = 0; j < k; j++) mm_add(r, a + r->x[j].log, r->x[j].phys, r->x[j].len, MMX_MIRROR);
 	mm_add(r, MM_BLOCK, b, MM_BLOCK_SIZE, MMX_BLOCK);
+	/* Picasso96 board memory: next above chip RAM and the block, while 1 MB of fast RAM is left */
+	r->p96 = 0;
+	if (par->p96 && mm_pool_sum(p, n) >= par->p96 + MM_BLOCK_SIZE) r->p96 = mm_take(r, p, &n, MM_P96_WIN, par->p96, MMX_P96);
 	if (par->fb_hi > par->fb_lo) mm_add(r, par->fb_lo, par->fb_lo, par->fb_hi - par->fb_lo, MMX_FB);
 	/* fast RAM: from 2 MB (or the end of chip RAM) to $A00000, exec's $C00000 memory in whole
 	 * 256 KB blocks, then 16 MB up; a frame buffer in RAM keeps its own address out of them */

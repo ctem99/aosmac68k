@@ -356,6 +356,12 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_MEM_CHIP2          "2 MB"
 #define MSG_MEM_CHIP4          "4 MB"
 #define MSG_MEM_CHIP8          "8 MB"
+#define MSG_MEM_P96            "Picasso96 Memory"
+#define MSG_MEM_P96NONE        "Video RAM Only"
+#define MSG_MEM_P96PLUS1       "+ 1 MB"
+#define MSG_MEM_P96PLUS2       "+ 2 MB"
+#define MSG_MEM_P96PLUS4       "+ 4 MB"
+#define MSG_MEM_P96PLUS8       "+ 8 MB"
 #define MSG_MEM_MB             "%ld MB"
 #define MSG_MEM_MBFRAC         "%ld.%s MB"
 #define MSG_MEM_KB             "%ld KB"
@@ -447,6 +453,7 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MEM_LIST_ID           55
 #define HW_MEMOPT_ID          56
 #define MEM_CHIPRAM_ID        57      /* 57-59, 150-159: the RAM layout's gadgets */
+#define MEM_P96_ID            58
 #define FD_USE_ID             60      /* Use, Save, Cancel: consecutive (OurButtons) */
 #define FD_SAVE_ID            61
 #define FD_CANCEL_ID          62
@@ -1416,6 +1423,11 @@ static STRPTR         chipRamLabels[] = { MSG_MEM_CHIP512, MSG_MEM_CHIP1, MSG_ME
 static const ULONG    chipRamSize[] = { 0x00080000, 0x00100000, 0x00200000, 0x00400000, 0x00800000 };
 static STRPTR         chipRamAuto[7];
 static char           chipRamText[AUTO_TEXT];
+/* Picasso96 Memory: HWINFO[17] bits 29-31 (boot/memmap.h mm_p96_bytes: 0, 1 the video RAM only,
+ * 2 + 1 MB .. 5 + 8 MB of system RAM as board memory), laid out by the next ColdReboot */
+static STRPTR         p96MemLabels[] = { MSG_MEM_P96NONE, MSG_MEM_P96PLUS1, MSG_MEM_P96PLUS2, MSG_MEM_P96PLUS4, MSG_MEM_P96PLUS8, NULL };
+static STRPTR         p96MemAuto[7];
+static char           p96MemText[AUTO_TEXT];
 
 static VOID MemSize(char *out, ULONG b)     /* "57.75 MB", "512 KB" */
 {
@@ -1491,7 +1503,7 @@ ULONG  plo[MEM_LINES], phi[MEM_LINES], t, total = 0, i, j, k, n = 0;
 STRPTR pname[MEM_LINES], tn;
 char   a[24], s[16], name[16];
 static STRPTR memName[] = { MSG_MEM_RESERVED, MSG_MEM_CHIP, MSG_MEM_FAST, MSG_MEM_NOTUSED, MSG_MEM_EXTENSION,
-                            MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART, MSG_MEM_FB, MSG_MEM_NOTMAPPED };
+                            MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART, MSG_MEM_FB, MSG_MEM_NOTMAPPED, MSG_MEM_P96 };
 
 #define PART(l, h, nm) do { if ((h) > (l) && n < MEM_LINES) { plo[n] = (l); phi[n] = (h); pname[n] = (nm); n++; } } while (0)
     NewList((struct List *)&memList);
@@ -1509,7 +1521,7 @@ static STRPTR memName[] = { MSG_MEM_RESERVED, MSG_MEM_CHIP, MSG_MEM_FAST, MSG_ME
      * add_fast_ram): chip RAM, the block (extension, MMU tables, handoff block, Kickstart), fast
      * RAM in use and not used, a frame buffer in RAM, RAM not mapped */
     for (i = 0; i < m->part_n && i < 32; i++)
-        PART(m->part_lo[i], m->part_hi[i], memName[m->part_kind[i] < 10 ? m->part_kind[i] : 0]);
+        PART(m->part_lo[i], m->part_hi[i], memName[m->part_kind[i] < 11 ? m->part_kind[i] : 0]);
     for (i = 1; i < n; i++)                  /* by address */
         for (j = i; j > 0 && plo[j - 1] > plo[j]; j--)
         {
@@ -2543,6 +2555,25 @@ ULONG act;
                                           GTCY_Active,     cact,
                                           TAG_DONE);
         GhostEntries(gd,ourGad[2],CYCLE_KIND,&ng,chipRamAuto,0,ghost,cact);
+
+        /* Picasso96 Memory: without a video chip, with 24-bit addressing (its user mode cannot reach
+         * the board memory at $3E000000), or more than leaves 4 MB of the RAM: ghosted */
+        code = HWINFO[17] >> 29;
+        ghost = 0;
+        for (i = 1; i < 5; i++)
+            if (!capVideo() || (HWINFO[17] & 0x10000000) || (total && (0x00080000UL << i) + 0x00400000 > total))
+                ghost |= 1 << (i + 1);
+        AutoLabels(p96MemAuto,p96MemLabels,MSG_MEM_P96NONE,p96MemText);
+        cact = AutoActive(AUTO_P96MEM,code >= 2 && code <= 5 ? code - 1 : 0);
+        ng.ng_LeftEdge   = 440;
+        ng.ng_Width      = 190;
+        ng.ng_GadgetText = MSG_MEM_P96;
+        ng.ng_GadgetID   = MEM_P96_ID;
+        ourGad[3] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                          GTCY_Labels,     p96MemAuto,
+                                          GTCY_Active,     cact,
+                                          TAG_DONE);
+        GhostEntries(gd,ourGad[3],CYCLE_KIND,&ng,p96MemAuto,0,ghost,cact);
     }
     CompletePage(gd);
 }
@@ -2566,6 +2597,10 @@ LONG  l;
     GT_GetGadgetAttrs(ourGad[2],window,NULL,GTCY_Active,&c,TAG_DONE);
     if ((l = AutoTake(AUTO_CHIPRAM,c)) >= 0)
         HWINFO[17] = (HWINFO[17] & ~0x0F000000) | ((ULONG)(l + 1) << 24);
+    c = 0;
+    GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&c,TAG_DONE);
+    if ((l = AutoTake(AUTO_P96MEM,c)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0xE0000000) | ((ULONG)(l + 1) << 29);
     HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
     AutoResolve();
 }
@@ -2605,7 +2640,8 @@ struct PickRec   *pr;
     b[13] = ~s2;
     b[14] = ((HWINFO[17] >> 20) & 7) << 4    /* machine settings: floppy drives, chip RAM size */
           | ((HWINFO[17] >> 24) & 15) << 8          /* 24-bit addressing (CPU Options) */
-          | ((HWINFO[17] >> 28) & 1) << 12;
+          | ((HWINFO[17] >> 28) & 1) << 12          /* Picasso96 memory */
+          | ((HWINFO[17] >> 29) & 7) << 13;
     for (s2 = 0, i = 0; i < 15; i++)
         s2 += b[i];
     b[15] = ~s2;

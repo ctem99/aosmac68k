@@ -13,6 +13,7 @@
 #define MREC ((struct mm_rec *)MM_REC_ADDR)
 extern u32 mmu_mapped[];              /* chip.c */
 extern int mmu_a24;                   /* chip.c: 24-bit addressing in user mode */
+void rtg_shadow(int full);            /* chip.c */
 extern void mmu_boot(u32 root);       /* cart.S */
 extern struct dx_tab dx_tab;
 void crash_exc(u32 frame, u32 vec), crash_alert(u32 num, u32 caller), crash_tick(void);   /* crash.c */
@@ -829,7 +830,7 @@ static void kernel_layout(void)
 		p += size;
 	}
 	par.chip = 0x00200000u; par.place = MMP_FIXED; par.arg = MM_BLOCK; par.rlo = 0; par.rhi = 0xFFFFFFFFu;
-	par.fb_lo = par.fb_hi = 0;
+	par.fb_lo = par.fb_hi = 0; par.p96 = 0;
 	if (mm_layout(MREC, c, n, &par)) { puts_("[vecs] no memory layout for this RAM\n"); return; }
 	for (i = MM_CUSTOM_CELLS; i < MM_BOOT_TAB; i += 4) *(volatile u32 *)i = 0;
 	MREC->boot_root = MM_BOOT_TAB;
@@ -838,20 +839,22 @@ static void kernel_layout(void)
 	mmu_boot(MM_BOOT_TAB);
 }
 
-/* A ColdReboot after the chip RAM size changed (Memory Options, HWINFO[17] bits 24-27): the same
+/* A ColdReboot after the chip RAM size or the Picasso96 memory changed (Memory Options, HWINFO[17]
+ * bits 24-27, 29-31): the same
  * RAM laid out again around the block where it is (memmap.h MMP_FIXED). The new boot tables are
  * first built in the full tables' area, which nothing uses before resident init, and switched to;
  * then in their own area, and switched to again: the tables in use are never written. Fast RAM moves,
  * so floppy images kept across the ColdReboot are not kept (they come back from their SCSI disks). */
 static struct mm_rec relaid;
-static void relayout(u32 chip)
+static void relayout(u32 chip, u32 p96)
 {
 	struct mm_rec *r = MREC;
 	struct mm_par par;
 	struct mm_tab t;
 	u32 i;
-	if (chip == r->chip) return;
-	par.chip = chip; par.place = MMP_FIXED; par.arg = r->block; par.rlo = r->rlo; par.rhi = r->rhi;
+	if (p96) p96 += HWINFO[1] >= 4 && HWINFO[43] > HWINFO[3] ? HWINFO[43] - HWINFO[3] : MM_BLOCK_SIZE;   /* with the video RAM's share */
+	if (chip == r->chip && p96 == r->p96) return;
+	par.chip = chip; par.p96 = p96; par.place = MMP_FIXED; par.arg = r->block; par.rlo = r->rlo; par.rhi = r->rhi;
 	par.fb_lo = r->fb_lo; par.fb_hi = r->fb_hi;
 	if (mm_layout(&relaid, r->ck, (int)r->nck, &par)) { puts_("[vecs] chip RAM size does not fit this RAM: layout kept\n"); return; }
 	relaid.boot_root = MM_BPHYS(&relaid, MM_FULL_TAB);
@@ -868,7 +871,8 @@ static void relayout(u32 chip)
 	}
 	mmu_boot(r->boot_root);
 	*(volatile u32 *)0x00F7F400 = 0;                 /* floppy/drive.c FDINFO: no kept images */
-	puts_("[vecs] chip RAM "); dec_(chip >> 10); puts_(" KB: memory laid out again\n");
+	if (!r->p96) HWINFO[17] &= ~0xE0000000u;          /* no Picasso96 memory laid out: the setting with it */
+	puts_("[vecs] chip RAM "); dec_(chip >> 10); puts_(" KB, Picasso96 memory "); dec_(relaid.p96 >> 10); puts_(" KB: memory laid out again\n");
 }
 
 /* exec's cold start sizes chip RAM up to LOC_MEM_UPPER, 2 MB (coldstart.asm 862-879: a 16 KB step,
@@ -941,7 +945,7 @@ void vecs_early(void)
 		 * handlers). After a crash that wrote over low memory or that RAM, each such fault went
 		 * through garbage: a reboot loop, or a double fault that halts the CPU. */
 		if (MREC->magic != MM_MAGIC) kernel_layout();
-		else if (have_hw) relayout(mm_chip_bytes((HWINFO[17] >> MM_CHIP_SHIFT) & 15));
+		else if (have_hw) relayout(mm_chip_bytes((HWINFO[17] >> MM_CHIP_SHIFT) & 15), mm_p96_bytes(HWINFO[17] >> MM_P96_SHIFT));
 		if (!patch_locmem(MREC->chip)) puts_("[vecs] chip RAM sizing not found\n");
 		/* and the VIAs quiet, as the loader hands them over: else the cartridge's VIA1 tick (level 6)
 		 * keeps interrupting exec's own level-6 handler, which cannot clear it, before vecs_init */
@@ -1143,7 +1147,7 @@ static void add_mem(u32 lo, u32 size)
  * physical RAM by address (part_lo, part_hi, part_kind MI_*). */
 #define MI_MAX 16
 #define MI_PARTS 32
-enum { MI_CHIP = 1, MI_FAST, MI_NOTUSED, MI_EXTENSION, MI_MMU, MI_HANDOFF, MI_KICKSTART, MI_FB, MI_NOTMAPPED };
+enum { MI_CHIP = 1, MI_FAST, MI_NOTUSED, MI_EXTENSION, MI_MMU, MI_HANDOFF, MI_KICKSTART, MI_FB, MI_NOTMAPPED, MI_P96 };
 struct mem_info {
 	u32 ram_n, ram_lo[MAXCK], ram_sz[MAXCK], ram_map[MAXCK];
 	u32 fb_lo, fb_hi;
@@ -1255,6 +1259,7 @@ static void add_fast_ram(void)
 	for (i = 0; i < r->n; i++)
 		if (r->x[i].kind == MMX_CHIP) mi_part(r->x[i].phys, r->x[i].phys + r->x[i].len, MI_CHIP);
 		else if (r->x[i].kind == MMX_FB) mi_part(r->x[i].phys, r->x[i].phys + r->x[i].len, MI_FB);
+		else if (r->x[i].kind == MMX_P96) mi_part(r->x[i].phys, r->x[i].phys + mmu_mapped[i], MI_P96);
 	mi_part(b, MM_BPHYS(r, MM_BOOT_TAB), MI_EXTENSION);
 	mi_part(MM_BPHYS(r, MM_BOOT_TAB), MM_BPHYS(r, MM_HANDOFF), MI_MMU);
 	mi_part(MM_BPHYS(r, MM_HANDOFF), MM_BPHYS(r, MM_KS), MI_HANDOFF);
@@ -1347,6 +1352,12 @@ void vecs_init(void)
 	RTGINFO[8] = (u32)puts_; RTGINFO[9] = (u32)hex;
 #endif
 	RTGINFO[10] = have_hw && HWINFO[1] >= 4 ? HWINFO[43] : 0;
+	/* Picasso96 board memory in system RAM (memmap.h MM_P96_WIN; not with 24-bit addressing, whose
+	 * user mode cannot reach it): [11] its address, [12] its size; Mac.card then sets [13] to the
+	 * bitmap in front and [14] to its bytes, which chip.c rtg_shadow copies into the video RAM */
+	RTGINFO[11] = MREC->p96 && !(HWINFO[17] & MM_A24 && have_hw) ? MM_P96_WIN : 0;
+	RTGINFO[12] = RTGINFO[11] ? MREC->p96 : 0;
+	RTGINFO[13] = 0; RTGINFO[14] = 0;
 	dx_fill();
 	RTGINFO[DX_SLOT] = (u32)&dx_tab;      /* diagnostic table (diag.h) */
 	RTGINFO[0] = rtg_off ? 0 : RTG_MAGIC;   /* boot settings "P96 off": Mac.card's FindCard finds no card */
@@ -1817,7 +1828,7 @@ void vecs_render(void)
 	 * when it is switched back out, force one full redraw (background fill and CLUT included). */
 	{
 		static u32 rtg_was;
-		if (RTGINFO[6]) { rtg_was = 1; return; }
+		if (RTGINFO[6]) { rtg_shadow(!rtg_was); rtg_was = 1; return; }
 		if (rtg_was) { rtg_was = 0; last_sig = 0; lastbg = 0xffffffff; clut_valid = 0; }   /* new signature -> full redraw */
 	}
 

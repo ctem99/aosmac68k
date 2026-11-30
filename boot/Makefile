@@ -307,6 +307,16 @@ out/fdtest: bench/fdtest.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/fdtest.bin $@
 .PHONY: fdtest
 
+# bench/p96swap: Picasso96 screens beyond the board memory (run it from S:User-Startup)
+p96swap: out/p96swap
+out/p96swap: bench/p96swap.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/p96swap.c -o out/p96swap.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/p96swap.elf out/p96swap.o
+	$(CHKAI) out/p96swap.elf
+	$(OBJCOPY) -O binary out/p96swap.elf out/p96swap.bin
+	$(PY) bench/mkhunk.py out/p96swap.bin $@
+.PHONY: p96swap
+
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot
 out/reboot: bench/reboot.c bench/mkhunk.py stage2.ld | out

@@ -75,6 +75,7 @@ static u32 fb, fbrow, fbw, fbh, fbdepth;
 static u32 tc, pgmask;
 static u32 hwinfo[64];
 static struct mm_rec mrec[1];      /* the memory layout (memmap.h) */
+static u32 p96_vram;               /* video RAM from the frame buffer on (vid_setup) */
 static u32 handoff[12];
 static u32 caps[2 * CAPS_LONGS];   /* the capability table, then HWX (autocfg.h): $F7F800-$F7F9FF */
 static u32 meas[3];                /* CAPS_M0..: CPU index, RAM read KB/s, video RAM read and write KB/s */
@@ -428,6 +429,12 @@ static int mem_layout(struct cfg *c, int final)
 	par.place = MMP_TOP; par.arg = MMTOP;
 #endif
 	par.fb_lo = par.fb_hi = 0;
+#ifdef MMP96
+	/* test builds (make S2FLAGS=-DMMP96=n): Picasso96 Memory setting n (memmap.h mm_p96_bytes) */
+	c->mach = (c->mach & ~0xE000u) | ((MMP96) << 13); c->autom &= ~AUTO_P96MEM;
+#endif
+	par.p96 = mm_p96_bytes(c->autom & AUTO_P96MEM ? 0 : (c->mach >> 13) & 7);
+	if (par.p96) par.p96 += p96_vram ? p96_vram : MM_BLOCK_SIZE;   /* the video RAM's share too */
 	for (i = 0; i < (u32)ck_n && fb < MM_IO; i++)
 		if (fb - ck[2 * i] < ck[2 * i + 1]) { par.fb_lo = fb & ~0xFFFu; par.fb_hi = (fb + fsz + 0xFFFu) & ~0xFFFu; }
 	e = mm_layout(mrec, ck, ck_n, &par);
@@ -602,6 +609,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	}
 	measure(base, fb, fbrow * fbh);
 	fb = phys(fb);
+	p96_vram = vram_rel;
 	if (mem_layout(&cfg, 1)) halt("RAM too small for chip RAM and the 1 MB block (memmap.h)");
 	band(1);
 
@@ -683,6 +691,7 @@ void stage2_main(u32 base, u32 scsi_id)
 		/* the chip RAM size the layout has (memmap.h): a ColdReboot lays out again when it differs */
 		if (mm_chip_bytes((hwinfo[17] >> MM_CHIP_SHIFT) & 15) != mrec->chip)
 			hwinfo[17] = (hwinfo[17] & ~0x0F000000u) | (mm_chip_code(mrec->chip) << MM_CHIP_SHIFT);
+		if (!mrec->p96) hwinfo[17] &= ~0xE0000000u;   /* no board memory in RAM laid out */
 #ifdef MMA24
 		hwinfo[17] |= MM_A24;             /* test builds (make S2FLAGS=-DMMA24): 24-bit addressing on */
 #endif
