@@ -4,7 +4,11 @@
  * Paula underneath: the four channels are mixed in software (8-bit signed samples, rate =
  * 3546895 / period, PAL) into the two ASC FIFOs (A = left: channels 0 and 3, B = right: 1 and 2)
  * at 22254.5 Hz. Sample data may be anywhere in memory (no Chip RAM needed).
- * The mixer runs from the VIA tick (romdev.c dev_tick) and keeps FIFO A about half full.
+ * The mixer runs from the VIA tick (romdev.c dev_tick) and keeps FIFO A about half full. It also
+ * renders Paula's own channels (cart/paula.c: programs that program AUDxLC/LEN/PER/VOL/DAT and DMACON
+ * directly) into the same stream: per side the two audio.device channels plus the two Paula channels
+ * (left 0 and 3, right 1 and 2), each at volume 64 half the 8-bit range as on the Amiga, the sum
+ * clipped. While only Paula plays, the mixer runs as it does for audio.device.
  * ASC: qemu hw/audio/asc.c (registers at +$800: 1 MODE (1 = FIFO), 3 FIFOMODE ($80 = clear),
  * 4 FIFOIRQ status: bit 0 = FIFO A less than half full, cleared by reading; FIFO A +$000, B +$400).
  *
@@ -129,10 +133,14 @@ static void mix(int n)           /* n <= CHUNK stereo samples into the FIFOs */
 			if (p->idx >= p->len) cycle_end(p);
 		}
 	}
+	paula_render(acc[0], acc[1], n);
 	if (!asc_dead)
 		for (i = 0; i < n; i++) {
-			ASC[0x000] = (u8)((acc[0][i] >> 7) + 128);
-			ASC[0x400] = (u8)((acc[1][i] >> 7) + 128);
+			s16 a = (s16)(acc[0][i] >> 7), b = (s16)(acc[1][i] >> 7);
+			if (a > 127) a = 127; else if (a < -128) a = -128;
+			if (b > 127) b = 127; else if (b < -128) b = -128;
+			ASC[0x000] = (u8)(a + 128);
+			ASC[0x400] = (u8)(b + 128);
 		}
 	maud_samples_c += (u32)n;
 }
@@ -150,6 +158,7 @@ void macaudio_tick(u32 d)
 	int c, act = 0;
 	if (!asc_up) return;
 	for (c = 0; c < 4; c++) if (ch[c].cur && !ch[c].stopped) act = 1;
+	if (paula_busy()) act = 1;
 	if (act) tail = 800;                     /* then ~0.2 s of silence, and the chip is switched off again */
 	else if (!tail) return;
 	else if (!--tail) {                      /* Batman: FIFO mode stays on (ROM state), the FIFO runs empty */
@@ -409,6 +418,7 @@ u32 macaudio_init(void)
 	 * the period is 428, volume 0: never step 0, which would play the write forever. */
 	{ int c; for (c = 0; c < 4; c++) setpervol(&ch[c], 428, 0); }
 	asc_up = 1;
+	paula_mixer = 1;                 /* Paula's channels are rendered by mix() from here on */
 	base = dev_add(macaudio_vectors, aud_name, aud_id, 36);
 	puts_("[dev] audio.device 40.1 native on the Mac sound chip, version reg "); hex(ASC[0x800], 2);
 	puts_(", 4 channels mixed to FIFO A/B at 22254 Hz\n");
