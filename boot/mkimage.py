@@ -5,7 +5,9 @@ Layout (absolute blocks):
   0        DDM (from the donor disk, sbBlkCount updated)
   1..63    partition map: Apple_partition_map, Apple_Driver (donor), Apple_HFS, payload
   64..95   driver partition, copied verbatim from the donor (A/UX 3.1 disk: "Macintosh" Apple_Driver)
-  96..     Apple_HFS "aos31mac68k" (hformat'ed, boot blocks = stage1.bin)
+  96..     Apple_HFS "aos31mac68k" (hformat'ed, boot blocks = stage1.bin; the invisible file "Loader" is a
+           copy of stage 2 alone, read by stage 1 through the boot drive's driver when the SCSI Manager
+           read of the payload fails)
   ...      "aos31mac68k payload" (stage2 + cartridge + Kickstart), read by stage 1 with SCSI READ(10);
            then the Early Startup Control module (--menu); its last eleven blocks are 8 profile blocks
            (zero = empty; written by the Early Startup Control's Profiles page), the module table,
@@ -69,7 +71,10 @@ ks_off = len(payload)
 payload += ks
 file_len = len(payload)
 PROFILE_ROOM = 0x18000      # after the payload: buffers of the Mac profile (s2prof.c), part of stage 1's allocation
+s2_len = (len(s2) + B - 1) // B * B                       # the stage 2 copy on the HFS volume, whole blocks
+alloc2 = cart_off + 16 + PROFILE_ROOM                     # stage 2 alone (stage1.S fallback): its bss and the profile buffers
 struct.pack_into('>IIIIII', payload, 8, file_len + 16 + PROFILE_ROOM, cart_off, len(cart), ks_off, len(ks), file_len)
+struct.pack_into('>II', payload, 36, s2_len, alloc2)
 
 
 pay_blocks = (file_len + B - 1) // B
@@ -101,8 +106,6 @@ if amiga:
     AMI_BLOCKS = asz // B
     total = AMI_START + AMI_BLOCKS
 
-# stage 1 parameters
-struct.pack_into('>IIIH', s1, 0x3F0, PAY_START, pay_blocks, file_len + 16, 0)
 
 # HFS volume with the reserved report files (report.h, README.md "Machine reports"). hfsutils keeps
 # its mount state in $HOME/.hcwd: HOME is the temporary directory, so parallel builds do not share it.
@@ -176,9 +179,18 @@ with tempfile.TemporaryDirectory() as td:
         with open(lp, 'wb') as f: f.write(text_file(size, slots, top) if top is not None else bytes(size))
         hfsu('hcopy', '-r', lp, ':' + name)
         if top is not None: hfsu('hattrib', '-t', 'TEXT', '-c', 'ttxt', ':' + name)
+    lp = os.path.join(td, 'loader')
+    with open(lp, 'wb') as f: f.write(bytes(payload[:len(s2)]) + bytes(s2_len - len(s2)))
+    hfsu('hcopy', '-r', lp, ':Loader')
+    hfsu('hattrib', '+i', ':Loader')
     hfsu('humount')
     hfs = bytearray(open(hp, 'rb').read())
 assert hfs[0x400:0x402] == b'BD', 'hformat produced no HFS MDB'
+st, cnt = hfs_extent(hfs, 'Loader')
+assert cnt * B == s2_len and hfs[st * B:st * B + len(s2)] == payload[:len(s2)], 'Loader: not one extent'
+# stage 1 parameters (stage1.S, from $3E4): stage 2 copy offset and length, fallback allocation, payload LBA,
+# blocks, allocation, fallback SCSI ID
+struct.pack_into('>IIIIIIH', s1, 0x3E4, st * B, s2_len, alloc2, PAY_START, pay_blocks, file_len + 16, 0)
 hfs[0:1024] = s1
 rpt = bytearray(B)
 struct.pack_into('>8I', rpt, 0, 0x52505454, 1, len(REPORTS), 1 if '--profile-always' in sys.argv else 0, HFS_START, HFS_BLOCKS, 0, 0)

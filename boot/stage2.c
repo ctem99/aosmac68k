@@ -1,5 +1,6 @@
 /* aos31mac68k stage 2 loader (D4: Mac-side loader, A/UX-Startup style but from boot blocks).
- * Runs with the Mac ROM alive (boot-block environment, supervisor, 32-bit mode). It:
+ * Runs with the Mac ROM alive (boot-block environment, supervisor, 32-bit mode), after gate.c has
+ * found a machine of the supported family (stage2.S entry). It:
  *  1. sets up the SCC (both ports, 57600 8N1) and prints what it finds;
  *  2. reads machine facts: low memory (SysEqu.a), Gestalt, the main screen's GDevice/PixMap;
  *  3. checks the takeover preconditions with PTESTR (identity-mapped code, payload and stack);
@@ -56,6 +57,14 @@ extern long mac_slot(u32 selector, void *spb);
 extern void mac_hidecursor(void);
 extern void mac_restart(void) __attribute__((noreturn));
 extern void takeover(void *h) __attribute__((noreturn));
+/* gate.c: the message on the screen, then back to the ROM (the Mac starts from its next disk) */
+extern void gate_stop(const char *l1) __attribute__((noreturn));
+
+/* screen strings (LANGUAGE.md LR-10) */
+#define S_PAYLOAD "Not started: Kickstart (startup partition damaged)."
+#define S_RAM     "Not started: Kickstart (at least 16 MB of RAM needed)."
+#define S_MAP     "Not started: Kickstart (memory map not supported)."
+#define S_CPU     "Not started: Kickstart (68040 needed)."
 /* Mac profile (s2prof.c, level 1 of the machine reports); s2_log: its progress on the console */
 void s2_log(const char *s);
 extern long mac_profile(int always, u32 scsi_id, u32 *bytes, u8 *buf, u32 room);
@@ -130,6 +139,9 @@ static void measure(u32 buf, u32 vram, u32 vlen)
 	meas[2] = n * (vlen >> 10) * 10;
 }
 
+/* the Mac profile's progress (s2prof.c, 68000 code): called only after stage2_main set s2_console, so
+ * never on a machine the gate (gate.c) turned away */
+int s2_console;
 void s2_log(const char *s) { puts_("[s2] Mac profile: "); puts_(s); puts_("\n"); }
 
 /* Z8530 setup per channel, after Apple's Test Manager table (SuperMario OS/StartMgr/USTTestMgr.a
@@ -351,16 +363,18 @@ static u32 vid_setup(s16 refnum, struct cfg *c, int saved, u32 scsi_id, u32 lba,
 	return DM(fbw, fbh, fbdepth);
 }
 
+/* a precondition failed: nothing of the takeover was done; the message, then the Mac starts from its
+ * next startup disk (gate.c gate_stop, ApplScratch status 8) */
 #ifdef RELEASE
-#define halt(why) halt_(0)
-static void halt_(const char *why)
+#define halt(why, scr) halt_(0, scr)
+static void __attribute__((noreturn)) halt_(const char *why, const char *scr)
 #else
-static void halt(const char *why)
+static void __attribute__((noreturn)) halt(const char *why, const char *scr)
 #endif
 {
-	puts_("\n[s2] STOP: "); puts_(why); puts_("\n[s2] nothing was changed; power off to leave.\n");
-	band(20); band(21); band(22);
-	for (;;) ;
+	puts_("\n[s2] STOP: "); puts_(why); puts_("\n[s2] nothing was changed; the Mac starts from its next disk.\n");
+	LM32(0xA78) = 0x53320008;
+	gate_stop(scr);
 }
 
 #ifdef RELEASE
@@ -416,6 +430,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	u32 auto_disp = 0;
 	struct cfg cfg;
 
+	s2_console = 1;
 	if ((via1 >> 24) != 0x50) via1 = 0x50F00000;
 	if ((via2 >> 24) != 0x50) via2 = 0x50F02000;
 	scc = (sccrd >> 24) == 0x50 ? sccrd : 0x50F0C020;
@@ -485,12 +500,12 @@ void stage2_main(u32 base, u32 scsi_id)
 	for (i = 0; i < 0x01000000; i += 0x00200000) { puts_(" "); hex(phys(i + 0x1000), 8); }
 	kv(" ", phys(0x00FFF000)); puts_("\n");
 
-	if (cpu != 4) halt("not a 68040 (CPUFlag != 4)");
-	if (h->ks_len != 0x80000 || !h->cart_len) halt("payload header is wrong");
-	if ((ram ? ram : LM32(0x108)) < 0x01000000) halt("needs at least 16 MB of RAM (Kickstart lives at $F80000)");
-	if (base + h->alloc > 0x00A00000) halt("payload buffer is above $A00000 (would be overwritten)");
+	if (cpu != 4) halt("not a 68040 (CPUFlag != 4)", S_CPU);
+	if (h->ks_len != 0x80000 || !h->cart_len) halt("payload header is wrong", S_PAYLOAD);
+	if ((ram ? ram : LM32(0x108)) < 0x01000000) halt("needs at least 16 MB of RAM (Kickstart lives at $F80000)", S_RAM);
+	if (base + h->alloc > 0x00A00000) halt("payload buffer is above $A00000 (would be overwritten)", S_MAP);
 	ok = identity(base, h->alloc) && identity((u32)stack_area, sizeof stack_area) && identity((u32)handoff, sizeof handoff);
-	if (!ok) halt("loader memory is not identity mapped; cannot switch the MMU off here");
+	if (!ok) halt("loader memory is not identity mapped; cannot switch the MMU off here", S_MAP);
 	{
 		u32 lsize = lram > LM32(0x108) ? lram : LM32(0x108), tot = 0;
 		if (lsize > 0x40000000) lsize = 0x40000000;
@@ -515,7 +530,7 @@ void stage2_main(u32 base, u32 scsi_id)
 		puts_(", total "); dec(tot >> 10); puts_(" KB\n");
 		if (ck_over) { puts_("[s2] WARNING: more than 8 RAM chunks, "); dec((u32)ck_over); puts_(" not handed over\n"); }
 		if (!ck_n || ck[0] != 0 || ck[1] < 0x01000000)
-			halt("physical RAM does not cover $000000-$FFFFFF (cartridge and Kickstart live there)");
+			halt("physical RAM does not cover $000000-$FFFFFF (cartridge and Kickstart live there)", S_RAM);
 	}
 	/* video mode after the checks: a halt above leaves the Mac as it was */
 	{
@@ -623,6 +638,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	puts_("[s2] takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches+MMU off,\n");
 	puts_("[s2]   cart -> $F00000, Kickstart 40.063 -> $F80000, jump $F800D2. Next lines come from the cartridge.\n");
 	band(2);
+	LM32(0xA78) = 0x53320009;                /* ApplScratch status (gate.c): takeover */
 	if (cfg_button()) hwinfo[22] |= 2;       /* Mac mouse button down at takeover: the cartridge starts with it down */
 	caps[CAPS_LONGS + 5] = (u32)cfg_numkey(); /* HWX[5]: a number key held at takeover chooses that profile (the cartridge's stub) */
 	if (caps[CAPS_LONGS + 5]) { puts_("[s2] number key held: profile "); dec(caps[CAPS_LONGS + 5]); puts_("\n"); }

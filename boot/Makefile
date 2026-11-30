@@ -59,14 +59,26 @@ $(O)/bootcfg.o: bootcfg.c bootcfg.h autocfg.h | $(O)
 	$(CC) $(CFLAGS) -mpcrel -c bootcfg.c -o $@
 $(O)/stage2s.o: stage2.S | $(O)
 	$(CC) $(CFLAGS) -c stage2.S -o $@
+# 68000 code of the loader: everything that runs before the machine is known to be supported (gate.c,
+# the machine gate; s2prof.c, the Mac profile, which also runs on machines that are not supported;
+# divmul.c, their 32-bit multiply and divide). -mcpu=68000 after CFLAGS' -mcpu=68040: the last one counts.
+M68000  = -mcpu=68000
+# the message font: Kickstart's topaz 8 (fontgen.py)
+$(O)/gatefont.h: fontgen.py cart/ks.rom | $(O)
+	$(PY) fontgen.py cart/ks.rom $@
+$(O)/gate.o: gate.c $(O)/gatefont.h | $(O)
+	$(CC) $(CFLAGS) $(M68000) -Os -mpcrel -I$(O) -c gate.c -o $@
+$(O)/divmul.o: divmul.c | $(O)
+	$(CC) $(CFLAGS) $(M68000) -O2 -mpcrel -c divmul.c -o $@
 # Mac profile (s2prof.c, report.h): level 1 of the machine reports
 $(O)/s2prof.o: s2prof.c report.h caps.h | $(O)
-	$(CC) $(CFLAGS) -Os -mpcrel -c s2prof.c -o $@
+	$(CC) $(CFLAGS) $(M68000) -Os -mpcrel -c s2prof.c -o $@
 
 # PIC check: link at 0 and at 0x10000; the binaries must be identical
-$(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/s2prof.o $(O)/stage2s.o stage2.ld
-	cd $(O) && $(LD) --defsym BASE=0 -T $(CURDIR)/stage2.ld -o stage2.elf stage2s.o stage2.o bootcfg.o s2prof.o && \
-	  $(LD) --defsym BASE=0x10000 -T $(CURDIR)/stage2.ld -o stage2b.elf stage2s.o stage2.o bootcfg.o s2prof.o
+S2OBJ = stage2s.o gate.o s2prof.o divmul.o stage2.o bootcfg.o
+$(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/s2prof.o $(O)/stage2s.o $(O)/gate.o $(O)/divmul.o stage2.ld
+	cd $(O) && $(LD) --defsym BASE=0 -T $(CURDIR)/stage2.ld -o stage2.elf $(S2OBJ) && \
+	  $(LD) --defsym BASE=0x10000 -T $(CURDIR)/stage2.ld -o stage2b.elf $(S2OBJ)
 	$(CHKAI) $(O)/stage2.elf
 	$(OBJCOPY) -O binary $(O)/stage2.elf $@
 	$(OBJCOPY) -O binary $(O)/stage2b.elf $(O)/stage2b.bin

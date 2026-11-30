@@ -6,8 +6,9 @@ exec (DESIGN.md D3, D4).
 
 | Step | What runs | Source |
 |---|---|---|
-| ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition | Mac ROM (SuperMario StartBoot.a) |
-| stage 1 | Boot blocks: 32-bit mode check, NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method) | stage1.S |
+| ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition; when they return, goes on to the next startup device | Mac ROM (SuperMario StartBoot.a) |
+| stage 1 | Boot blocks: NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method); when that fails, stage 2 alone from the invisible file "Loader" of the HFS volume through the boot drive's driver; JSR to stage 2, return to the ROM when it returns | stage1.S |
+| gate | 68000 code, first in stage 2: the model (Gestalt or the ROM checksum), CPU, MMU and ROM checksum from low memory, the ROM header and Gestalt. Supported family: 32-bit addressing set (PRAM, restart) when needed, then stage 2 goes on. Any other Mac or emulator: message on the screen, Mac profile when asked, return to the ROM ("Other Macs") | gate.c, stage2.S |
 | stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy, jump $F800D2 | stage2.c, stage2.S |
 | trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see "Floppy drives") | cart/floppy/ |
 | macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
@@ -25,17 +26,46 @@ exec (DESIGN.md D3, D4).
 
 ## Use
 
-- Requirements: a 68040 Mac with at least 16 MB of RAM (Kickstart sits at $F80000).
+- Requirements: a Quadra 800, Quadra 610 or 650, or Centris 610 or 650 (Gestalt machine types 35, 53, 36, 52,
+  30), at least 16 MB of RAM (Kickstart sits at $F80000). Every other Mac stops cleanly ("Other Macs").
 - File name: HD00_512.hda = SCSI ID 0, LUN 0, 512-byte sectors (BlueSCSI naming).
 - Leave the floppy drive empty.
-- If the Mac is in 24-bit mode, stage 1 sets 32-bit addressing in PRAM ($8A |= 5, as EMILE does)
-  and restarts once.
+- If the Mac is in 24-bit mode, the gate sets 32-bit addressing in PRAM ($8A |= 5, as EMILE does)
+  and restarts once (ROMBase+$90); only on the supported family.
 - Serial: 9600 8N1, the same text on both mini-DIN-8 ports (modem = SCC A, printer = SCC B).
 - Screen: stage 2 paints black bands near the top as it progresses (1: screen found, 2: checks
-  passed, 3: takeover; a fourth band below them: Mac profile written, "Machine reports"). Three bands
-  lower down mean it stopped before the takeover; serial says why.
-- SysError IDs from stage 1: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read,
-  105 SCSI status, 106 payload magic.
+  passed, 3: takeover; a fourth band below them: Mac profile written, "Machine reports"). A failed
+  precondition (less than 16 MB of RAM, a memory map without identity-mapped RAM, a damaged payload)
+  shows a message box ("Not started: Kickstart (...)"); the Mac then starts from its next disk and
+  serial says why.
+
+## Other Macs
+
+The disk is safe on every 68k Mac and emulator that starts from it. The gate (gate.c) runs before any
+68020 instruction and before any hardware access: it reads low memory, the ROM and Gestalt (only where
+the ROM has the trap), and writes RAM and the frame buffer the ROM set up. On a machine outside the
+supported family it draws, in Kickstart's topaz 8 (fontgen.py), a box in the middle of the screen:
+
+    Macintosh IIci is not supported yet.
+    Startup continues with the next disk.
+
+A third line, "The ROM differs from its checksum.", appears where the ROM in memory does not match its
+checksum (an emulator that patches the ROM). With P held at the Mac startup or the report table's flag
+set, the Mac profile is written first ("Machine reports"; 68000 code as well). After 5 s of the message
+the boot blocks return to the ROM, which gives up this disk (no System file on its HFS volume) and starts from the next startup
+device, as with a disk that does not start.
+
+- Model name: Gestalt machine type (gate.c table), or the ROM checksum on ROMs without Gestalt
+  (Plus, SE, Classic, II, IIx/IIcx/SE/30, Portable).
+- Stage 1 fallback: when the SCSI Manager read of the payload fails (an emulator without SCSI, a disk
+  on another bus), stage 1 reads only stage 2 from "Loader" through the boot drive's driver; on the
+  supported family the gate then shows "Not read: Kickstart (SCSI Manager error n)." with n: 101
+  NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read, 105 SCSI status, 106 payload magic.
+- Status for test beds: ApplScratch $A78 holds 'S1' and stage 1's error, then 'S2' and the gate's
+  status (1 identified, 2 supported, 3 restart for 32-bit addressing, 4 message, 5 Kickstart not read,
+  6 returned, 7 returned with the Mac profile, 8 precondition failed, 9 takeover); $A7C the Gestalt
+  machine type ($FFFFFFFF without Gestalt), $A80 CPUFlag and the ROM version word.
+- Results per model: tests/models.py ("Test suite") and analysis/machines.md section 6.4.
 
 ## Keyboard and mouse (ADB)
 
@@ -603,6 +633,16 @@ tested in its own copy of boot/ (out/layout/<layout>/); out/layout/summary.txt h
 addresses of cart_data, vbr_tab, istack and cart_bss_end per layout. A result that differs between layouts
 points at a memory fault (a variable on a write-protected page, a stack running into its neighbour, a read
 of memory never written) rather than at timing.
+
+Model test bed: `python3 -I tests/models.py [--sys <Mac OS disk>] [--hdf <hdf>] [--db]` boots the image on every
+68k Mac ROM in qemu's q800 machine and on every 68k Mac set of MAME 0.289 (tests/models_mame.lua reads
+the status long and takes the screens), three at a time in visible windows, with the report table's
+flag set (Mac profile at every start). It records how far each run gets (ROM, stage 1, stage 2,
+message, returned to the ROM, takeover, Kickstart, Workbench), a screen per status change, the Mac
+profile, and whether the Mac OS disk at the next SCSI ID starts after the return. Output:
+out/models/summary.md, out/models/sheet.png and out/models/<run>/; --db writes the Mac profiles to
+analysis/machines-db/ as emulated data. MAME ROM sets: MAME_ROMPATH (the non-merged sets of the Mac
+drivers, device ROMs included).
 
 Build checks: net/chkautoinc.py checks every compiled binary (cartridge, stage 2, Mac.card, the net and bench
 programs) for the m68k-elf-gcc 16.2 -O2 auto-increment miscompile, in the functions of its symbol table only.
