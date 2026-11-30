@@ -306,11 +306,15 @@ static u32 tod_inc(volatile u8 *lo, volatile u8 *mid, volatile u8 *hi, u32 n)
  * clear it (TOD_Int, TODIncSTTOD). Before, the TOD counted frames (50.215 Hz here: the system time
  * ran 0.43 % fast, 15.5 s an hour) and no alarm was ever raised: the count kept growing, and past
  * 3276800 ticks (18 hours) Tics2Time's divu.w by 50 overflows, so the system time read garbage.
- * The alarm value cannot be seen here (the CIA page is plain RAM: the alarm and the counter share
- * the cells, written in one go with CRB bit 7 set and cleared), so it is the one Kickstart's
- * timer.device writes. */
+ * The alarm and the counter share the register addresses (8520 data sheet: a TOD write with CRB
+ * bit 7 ALARM set goes to the alarm): every CIA write traps (cia_write), so such a write sets
+ * tod_alarm and the cells get the counter back (tod_cnt). Before, the cells took the alarm value
+ * as the count: a program that wrote an alarm (WHDLoad restoring the CIA state when it gives the
+ * machine back to the operating system) moved the count past timer.device's alarm, which then never
+ * came, and timer.device stopped with Alert $15000002 (AN_TMBadSupply). The reset alarm is the one
+ * Kickstart's timer.device writes. */
 #define TODA_ALARM 0x001000
-static u32 toda_acc;
+static u32 toda_acc, tod_cnt[2], tod_alarm[2] = { TODA_ALARM, 0xFFFFFFFF };
 
 /* ICR heuristic (v0, until the D2 MMU trap): the ICR cell holds what we last wrote (flags, plus
  * bit 7 when an enabled flag is pending). A different value means software wrote a mask command
@@ -340,6 +344,14 @@ void cia_write(int b, u32 reg, u8 v)
 	case 5: timer_write(&c[0x400], &c[0x500], &c[0xE00], ta, 1, v); break;
 	case 6: timer_write(&c[0x600], &c[0x700], &c[0xF00], tb, 0, v); break;
 	case 7: timer_write(&c[0x600], &c[0x700], &c[0xF00], tb, 1, v); break;
+	case 8: case 9: case 10: {
+		u32 sh = (reg - 8) * 8;
+		if (c[0xF00] & 0x80) {                   /* CRB ALARM: the alarm, the counter goes on */
+			tod_alarm[b] = (tod_alarm[b] & ~(0xFFu << sh) & 0xFFFFFF) | ((u32)v << sh);
+			c[reg * 0x100] = (u8)(tod_cnt[b] >> sh);
+		} else tod_cnt[b] = (tod_cnt[b] & ~(0xFFu << sh)) | ((u32)v << sh);
+		break;
+	}
 	case 13:
 		if (v & 0x80) *mask |= (u8)(v & 0x1f); else *mask &= (u8)~(v & 0x1f);
 		c[0xD00] = b ? lastw_b : lastw_a;        /* reads give the interrupt flags, not the mask */
@@ -511,11 +523,12 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
 		tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
 		tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
-		tod_inc(&CIAB(8), &CIAB(9), &CIAB(0xA), lines);   /* CIA-B TOD counts HSYNC */
+		tod_cnt[1] = tod_inc(&CIAB(8), &CIAB(9), &CIAB(0xA), lines);   /* CIA-B TOD counts HSYNC */
 		toda_acc += d * 5;                                   /* 783360 / 50 = 78336 / 5 VIA clocks per tick */
 		while (toda_acc >= 78336) {
 			toda_acc -= 78336;
-			if (tod_inc(&CIAA(8), &CIAA(9), &CIAA(0xA), 1) == TODA_ALARM) pend_a |= 0x04;   /* ICR ALRM */
+			tod_cnt[0] = tod_inc(&CIAA(8), &CIAA(9), &CIAA(0xA), 1);
+			if (tod_cnt[0] == tod_alarm[0]) pend_a |= 0x04;   /* ICR ALRM */
 		}
 		audio_tick(d);                                       /* Paula (paula.c): manual-mode words on the wall clock */
 		if (dev_tick) dev_tick(d);                           /* Mac-native devices (cart/devices/): periodic work, IPL 6 */
