@@ -73,6 +73,40 @@ volumes; a CD filesystem does that.
 - qemu: `-device scsi-cd,scsi-id=3,drive=cd0 -drive if=none,id=cd0,file=<iso>,media=cdrom,readonly=on`;
   monitor `eject -f cd0`, `change cd0 <iso> raw`.
 
+## CD32 programs
+
+`make cd32` builds out/cd32/cd.device, out/cd32/freeanim.library and out/cdtest; `python3 -I cd32/install.py <hdf>`
+(after cdfs/install.py) puts them on a Workbench volume image as DEVS:cd.device, LIBS:freeanim.library and
+C:cdtest and reports LIBS:lowlevel.library and LIBS:nonvolatile.library (both on the Workbench 3.1 disks).
+A CD32 disc in the first CD-ROM drive then runs from CD0:: its S:Startup-Sequence executed from a Shell, or
+its program started directly with the assigns that script makes. The CD32 boot itself (the disc started at
+power-on, the CD32 boot animation) is not covered.
+
+- cd.device: the commands of devices/cd.h (CD32 cd.device V40) on macscsi.device unit 7, carried out by a
+  device task. CD_READ at any byte offset (whole sectors straight into the buffer, the rest through a
+  16-sector read-ahead); CD_READXL (each CDXL node filled in turn, its IntCode called with a1 = IntData and
+  a2 = the node, paced at the CD_CONFIG XL speed, 75 or 150 sectors per second); CD_INFO; CD_CONFIG;
+  CD_TOCLSN and CD_TOCMSF (READ TOC); CD_PLAYTRACK, CD_PLAYMSF and CD_PLAYLSN (PLAY AUDIO(12) to the drive's
+  analogue output); CD_PAUSE; CD_QCODELSN and CD_QCODEMSF (READ SUB-CHANNEL); CD_CHANGENUM and
+  CD_CHANGESTATE (macscsi.device's); CD_GETGEOMETRY; CD_GETNUMTRACKS. A drive that refuses PLAY AUDIO gets a
+  timed play: the request completes after the tracks' length, and CD_QCODE reports the position from the
+  elapsed time, without sound. CD_ATTENUATE, CD_SEARCH, CD_MOTOR, CD_SEEK and CD_EJECT are accepted
+  without effect; CD_ADDCHANGEINT and CD_ADDFRAMEINT are held until removed and never called.
+  `make -C cd32 CDDEBUG=1 O=../out/cd32dbg`: every command (CD_READ: the first 16) on the serial console.
+- freeanim.library 40.1: the CD32 library a program opens to release the boot animation's memory; no
+  functions.
+- bench/cdtest: CD_INFO, the TOC, CD_READ of the primary volume descriptor and of 100 bytes at an odd
+  offset, CD_READXL over three nodes, CD_PLAYTRACK with CD_QCODELSN, CD_PAUSE and AbortIO, on the console.
+- qemu's scsi-cd serves one data track (an ISO image): CD audio tracks are on a BlueSCSI "CD3 <name>.cue"
+  image or a real disc only.
+- Akiko trace (test builds): `make AKIKO=1 O=out/akiko1` (no Akiko: the ID reads 0) or
+  `make AKIKO=2 O=out/akiko2` (ID $C0CACAFE, the chunky-to-planar register at $B80038, NVRAM I2C lines
+  reading high, CD registers without interrupts) make the page $B80000 invalid: every access by a program
+  is logged ("[akiko] read/write", then counts per register) and carried out once on the page made valid,
+  traced (cart/akiko.c).
+- Not covered: Akiko in normal builds; the CD32 controller's serial protocol (programs that clock the pad
+  through CIA-A PRA bit 7 and POTGO, WHDLoad CD32 installs among them); CD audio as digital samples.
+
 ## Mac HFS volumes
 
 macscsi.device scans the partition maps at boot: every Apple_HFS partition with an HFS master directory
