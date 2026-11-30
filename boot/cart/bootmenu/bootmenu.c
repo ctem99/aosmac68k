@@ -83,9 +83,11 @@ static const struct bm_calls *bmc;
 #ifdef RELEASE
 #define puts_(s) ((void)(s))
 #define dec_(v) ((void)(v))
+#define LOGF(...) ((void)0)
 #else
 #define puts_(s)                  bmc->puts(s)
 #define dec_(v)                   bmc->dec(v)
+#define LOGF(...)                 do { char _l[80]; sprintf(_l,__VA_ARGS__); puts_(_l); } while (0)   /* a formatted log line */
 #endif
 
 
@@ -372,6 +374,9 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_MEM_FB             "Frame Buffer"
 #define MSG_MEM_NOTMAPPED      "Not Mapped"
 #define MSG_HW_P96             "Picasso96"
+#define MSG_HW_PAULA           "Paula"
+#define MSG_HW_MINIMUM         "Minimum"
+#define MSG_HW_STANDARD        "Standard"
 #define MSG_HW_DISPLAY         "Display Mode"
 #define MSG_HW_MACMODE         "Mac Default"
 #define MSG_HW_DISPLAY_INFO    "(Display Mode: used at the next Mac startup after Save)"
@@ -482,6 +487,7 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define PROF_DEFAULT_ID       107
 #define PROF_CANCEL_ID        108
 #define MAIN_PROF_ID          109     /* Profiles... */
+#define HW_PAULA_ID           110     /* Hardware Options: Paula */
 
 
 /*****************************************************************************/
@@ -1278,7 +1284,9 @@ ULONG            i;
 
 static STRPTR chipLabels[]    = { MSG_HW_ORIGINAL, MSG_HW_ECS, MSG_HW_AGA, NULL };
 static STRPTR chipAuto[5], p96Auto[4], drivesAuto[6], layerAuto[4], layoutAuto[5], consoleAuto[4], baudAuto[14];
-static char   autoText[8][AUTO_TEXT], serAutoText[AUTO_TEXT];
+static char   autoText[9][AUTO_TEXT], serAutoText[AUTO_TEXT];
+static STRPTR paulaLabels[]   = { MSG_DISABLED, MSG_HW_MINIMUM, MSG_HW_STANDARD, MSG_HW_MAXIMUM, NULL };
+static STRPTR paulaAuto[6];
 static STRPTR enableLabels[]  = { MSG_ENABLED, MSG_DISABLED, NULL };
 static STRPTR layerLabels[]   = { MSG_DISABLED, MSG_ENABLED, NULL };
 static STRPTR layoutLabels[]  = { MSG_JOY_1BUTTON, MSG_JOY_2BUTTONS, MSG_JOY_CD32, NULL };
@@ -1288,7 +1296,7 @@ static STRPTR joyFunctions[11] = { "Up", "Down", "Left", "Right", "Red", "Blue",
 static const UBYTE keysKeypad[11] = { 0x5B, 0x57, 0x56, 0x58, 0x31, 0x52, 0x4C, 0x41, 0x23, 0x45, 0x4E };   /* raw ADB codes */
 static const UBYTE keysCursor[11] = { 0x3E, 0x3D, 0x3B, 0x3C, 0x31, 0x7C, 0x4C, 0x41, 0x23, 0x45, 0x4E };
 
-static struct Gadget *ourGad[4];
+static struct Gadget *ourGad[5];
 static STRPTR         dmLabels[DM_MAX + 3];
 static ULONG          dmModes[DM_MAX + 2];
 static char           dmText[DM_MAX][24];
@@ -1425,7 +1433,7 @@ struct mem_info
 #define MEM_LINES 72
 #define MEM_TIER_MIN 0x00100000
 static BOOL           hwKept;               /* Hardware Options choices kept over Memory Options */
-static ULONG          hwKeep[3];
+static ULONG          hwKeep[4];
 static struct MinList memList;
 static struct Node    memNodes[MEM_LINES];
 static char           memText[MEM_LINES][52];
@@ -1720,14 +1728,14 @@ static VOID OurButtons(struct GlobalData *gd, struct NewGadget *ng, UWORD useID)
 static VOID HwPage(struct GlobalData *gd)
 {
 struct NewGadget ng;
-ULONG dact, pact;
+ULONG dact, pact, lact, lghost;
 char  sum[AUTO_TEXT];
 
     dact = hwDisplay();
     PreparePage(gd,&ng,MSG_HW_TITLE);
     OurButtons(gd,&ng,HW_USE_ID);
 
-    ng.ng_TopEdge    = 75;
+    ng.ng_TopEdge    = 44;
     ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
     ng.ng_LeftEdge   = 30;
     ng.ng_GadgetText = MSG_HW_CHIPSET;
@@ -1740,20 +1748,24 @@ char  sum[AUTO_TEXT];
                                       GTMX_Active,     hwKept ? hwKeep[0] : AutoActive(AUTO_CHIPSET,hwChip()),
                                       TAG_DONE);
 
-    /* Memory: the setting in effect and the button of its page (Memory Options) */
-    PutText(gd,MSG_HW_MEMORY,208,69,-1,2);
+    /* Memory: the setting in effect and the button of its page (Memory Options); Floppy Options */
+    PutText(gd,MSG_HW_MEMORY,208,37,-1,2);
     MemSummary(sum);
-    PutText(gd,sum,208,85,-1,1);
+    PutText(gd,sum,208,52,-1,1);
     ng.ng_Flags      = 0;
     ng.ng_LeftEdge   = 200;
-    ng.ng_TopEdge    = 93;
+    ng.ng_TopEdge    = 61;
     ng.ng_Width      = 150;
     ng.ng_GadgetText = MSG_HW_MEMOPT;
     ng.ng_GadgetID   = HW_MEMOPT_ID;
     ourGad[1] = NULL;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+    ng.ng_TopEdge    = 80;
+    ng.ng_GadgetText = MSG_HW_FLOPPY;
+    ng.ng_GadgetID   = FD_HW_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
     ng.ng_Width      = 87;
-    ng.ng_TopEdge    = 75;
+    ng.ng_TopEdge    = 44;
     ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
 
     ng.ng_LeftEdge   = 380;
@@ -1771,8 +1783,25 @@ char  sum[AUTO_TEXT];
                                       TAG_DONE);
     GhostEntries(gd,ourGad[2],MX_KIND,&ng,p96Auto,5,capVideo() ? 0 : 2,pact);
 
+    /* Paula (cart/paula.c levels; autocfg.h): the levels the sound chip or the CPU cannot take ghosted */
+    ng.ng_TopEdge    = 92;
+    ng.ng_GadgetText = MSG_HW_PAULA;
+    ng.ng_GadgetID   = HW_PAULA_ID;
+    lghost = paula_ghost((const volatile unsigned int *)Caps()) << 1;
+    lact   = hwKept ? hwKeep[3] : AutoActive(AUTO_PAULA,hwxValid() && HWX[3] < PAULA_LEVELS ? HWX[3] : PAULA_MINIMUM);
+    if (lghost & (1 << lact))
+        lact = 0;                               /* a level this machine cannot take: Automatic */
+    AutoLabels(paulaAuto,paulaLabels,paulaLabels[auto_paula((const volatile unsigned int *)Caps())],autoText[8]);
+    ourGad[4] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
+                                      GTMX_Labels,     paulaAuto,
+                                      GTMX_TitlePlace, PLACETEXT_ABOVE,
+                                      GTMX_Spacing,    4,
+                                      GTMX_Active,     lact,
+                                      TAG_DONE);
+    GhostEntries(gd,ourGad[4],MX_KIND,&ng,paulaAuto,4,lghost,lact);
+
     ng.ng_LeftEdge   = 260;
-    ng.ng_TopEdge    = 137;
+    ng.ng_TopEdge    = 157;
     ng.ng_Width      = 240;
     ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
     ng.ng_GadgetText = MSG_HW_DISPLAY;
@@ -1781,17 +1810,10 @@ char  sum[AUTO_TEXT];
                                       GTCY_Labels,     dmLabels,
                                       GTCY_Active,     hwKept ? hwKeep[2] : dact,
                                       TAG_DONE);
-    ng.ng_LeftEdge   = 120;
-    ng.ng_TopEdge    = 153;
-    ng.ng_Width      = 190;
-    ng.ng_Flags      = 0;
-    ng.ng_GadgetText = MSG_HW_FLOPPY;
-    ng.ng_GadgetID   = FD_HW_ID;
-    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
     PutText(gd,MSG_HW_DISPLAY_INFO,0,174,WIDTH,1);
     hwKept = FALSE;
 
-    DrawBevelBox(&screen->RastPort,20,52,600,75,
+    DrawBevelBox(&screen->RastPort,20,30,600,123,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
                                     GTBB_FrameType, BBFT_RIDGE,
@@ -2298,9 +2320,12 @@ ULONG u;
 
 static VOID HwUse(struct GlobalData *gd)
 {
-ULONG c = 0, p = 0, d = 0;
+ULONG c = 0, p = 0, d = 0, a = 0;
 LONG  v;
 
+    GT_GetGadgetAttrs(ourGad[4],window,NULL,GTMX_Active,&a,TAG_DONE);
+    if ((v = AutoTake(AUTO_PAULA,a)) >= 0)
+        HWX[3] = v;
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[2],window,NULL,GTMX_Active,&p,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&d,TAG_DONE);
@@ -2321,6 +2346,7 @@ static VOID HwKeep(struct GlobalData *gd)
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&hwKeep[0],TAG_DONE);
     GT_GetGadgetAttrs(ourGad[2],window,NULL,GTMX_Active,&hwKeep[1],TAG_DONE);
     GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&hwKeep[2],TAG_DONE);
+    GT_GetGadgetAttrs(ourGad[4],window,NULL,GTMX_Active,&hwKeep[3],TAG_DONE);
     hwKept = TRUE;
 }
 
@@ -2822,7 +2848,6 @@ static VOID ProfAction(struct GlobalData *gd, ULONG id)
 ULONG *b, n = profSel, i;
 LONG   err = 0;
 STRPTR name = ((struct StringInfo *)profGad[1]->SpecialInfo)->Buffer;
-char   line[48];
 
     ProfMessage(gd,NULL);
     if (!(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
@@ -2846,8 +2871,7 @@ char   line[48];
                                   ((UBYTE *)b)[PROF_NAME + i] = name[i];
                               if (!(err = bmc->disk_io(1,ProfLba(n),1,b)))
                               {
-                                  sprintf(line,"[bootmenu] profile %ld saved: %s\n",n,name);
-                                  puts_(line);
+                                  LOGF("[bootmenu] profile %ld saved: %s\n",n,name);
                                   profSel = n;
                               }
                               break;
@@ -2859,8 +2883,7 @@ char   line[48];
                                   ((UBYTE *)b)[PROF_NAME + i] = name[i];
                               if (!(err = bmc->disk_io(1,ProfLba(n),1,b)))
                               {
-                                  sprintf(line,"[bootmenu] profile %ld renamed: %s\n",n,name);
-                                  puts_(line);
+                                  LOGF("[bootmenu] profile %ld renamed: %s\n",n,name);
                               }
                               break;
 
@@ -2868,8 +2891,7 @@ char   line[48];
                                   break;
                               if (!(err = bmc->disk_io(1,ProfLba(n),1,b)))     /* zeros: an empty slot */
                               {
-                                  sprintf(line,"[bootmenu] profile %ld deleted\n",n);
-                                  puts_(line);
+                                  LOGF("[bootmenu] profile %ld deleted\n",n);
                                   if (hwxValid() && HWX[4] == n)
                                       HWX[4] = 0;
                                   profSel = 0;
@@ -2890,8 +2912,7 @@ char   line[48];
                               b[51] = n; b[52] = ~n;
                               if (!(err = SettingsIO(gd,CMD_WRITE,b)))
                               {
-                                  sprintf(line,"[bootmenu] default: profile %ld\n",n);
-                                  puts_(line);
+                                  LOGF("[bootmenu] default: profile %ld\n",n);
                               }
                               break;
     }
@@ -2909,7 +2930,6 @@ char   line[48];
 static VOID ProfUse(struct GlobalData *gd)
 {
 ULONG *b, n = profSel;
-char   line[48];
 
     if (n && (b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
     {
@@ -2919,8 +2939,7 @@ char   line[48];
     }
     else if (!n)
         ProfileApply(NULL,0);
-    sprintf(line,"[bootmenu] profile %ld in use\n",n);
-    puts_(line);
+    LOGF("[bootmenu] profile %ld in use\n",n);
 }
 
 /* a number key n held at startup (stage 2 or the stub: HWX[5]): profile n in effect, then
@@ -2930,7 +2949,6 @@ static VOID ProfileKey(ULONG n)
 struct GlobalData  global;
 struct GlobalData *gd = &global;
 ULONG             *b;
-char               line[64];
 
     memset(gd,0,sizeof(global));
     SysBase = (*((struct ExecBase **) 4));
@@ -2939,12 +2957,10 @@ char               line[64];
     if (!bmc->disk_io(0,ProfLba(n),1,b) && ProfValid(b))
     {
         ProfileApply(b,n);
-        sprintf(line,"[bootmenu] profile %ld: %s (number key), ColdReboot\n",n,(UBYTE *)b + PROF_NAME);
-        puts_(line);
+        LOGF("[bootmenu] profile %ld: %s (number key), ColdReboot\n",n,(UBYTE *)b + PROF_NAME);
         ColdReboot();
     }
-    sprintf(line,"[bootmenu] Not found: profile %ld (empty slot)\n",n);
-    puts_(line);
+    LOGF("[bootmenu] Not found: profile %ld (empty slot)\n",n);
     FreeMem(b,512);
 }
 

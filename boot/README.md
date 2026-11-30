@@ -101,7 +101,7 @@ inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images w
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
 button state over in HWINFO[22]): the fork of Kickstart 3.1's Early Startup Control (cart/bootmenu/,
 built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module) opens. Its own pages are unchanged; added: Hardware Options (Chip Set OCS/ECS/AGA, Memory: the
-setting in effect and Memory Options..., Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
+setting in effect and Memory Options..., Floppy Options..., Picasso96 Enabled/Disabled, Paula (see "Paula levels"), Display Mode: Mac Default or one of the Mac
 video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory Options
 (reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
@@ -215,6 +215,36 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
 
 Main page: Kickstart's entries and Hardware Diagnostic... on the left, the port's settings pages and
 Profiles... on the right, Optimal Settings below them; row 124 is free in both columns.
+
+### Paula levels
+
+Early Startup Control ▸ Hardware Options ▸ Paula (cart/paula.c, cart/devices/audio.c; HWX[3]; settings
+block v4 [49]): Disabled, Minimum, Standard, Maximum, with Automatic first.
+
+| Level | Output |
+|---|---|
+| Disabled | the channels run (DMA, interrupts, audio.device) and add nothing to the output |
+| Minimum | 22254.5 Hz, the Paula sample current at each output sample, summed and cut to 8 bits |
+| Standard | DMA channels interpolated linearly between a sample and the next (manual-mode words unchanged), the 8-bit sample times 6-bit volume kept at full precision in the mix, then a triangular dither of one LSB to the sound chip's 8 bits |
+| Maximum | Standard, then the Amiga's output filters on Paula's mix: the A500's fixed low-pass (one pole, 4.9 kHz) and the LED filter (two-pole Butterworth, 3.3 kHz) while CIA-A PRA /LED is 0 |
+
+- 16-bit output: every sound chip audio.c drives (ASC, EASC; the capability table's sound output
+  bits are 8 on all of them) has 8-bit FIFOs, so Standard and Maximum always dither to 8 bits. A
+  16-bit path needs a driver for a 16-bit sound chip (AV Macs: roadmap 3.3, AHI).
+- Ghosting (autocfg.h paula_ghost): without a sound chip every level but Disabled; otherwise a level
+  whose cost exceeds half the CPU (CPU index from stage 2). Automatic takes the highest level that
+  costs at most 20 % (auto_paula).
+- Cost: audio.c counts the VIA clocks spent in paula_render (and paula_filter) while a channel plays
+  and logs it after each stretch of at least 2 s (`[paula] level <name>: <n> per mille of the CPU over
+  <samples> samples`), on qemu and on the Mac. On qemu (test "paula", bench/paulatest): Disabled 4-5,
+  Minimum 5-7, Standard 4-7, Maximum 7-10 per mille of qemu's CPU, whose CPU index (about 4000) makes
+  them unusable as 25 MHz figures. The cost table (autocfg.h paula_cost: 50, 60, 85 per mille of a 25 MHz
+  68040) takes paula.c's estimate for Minimum and the measured ratios for the others; on a Quadra 800
+  every level is within the Automatic budget, so Automatic resolves to Maximum. A measurement on the Mac
+  is part of the real-hardware campaign.
+- Test "paula": one boot per level; qemu's WAV output of paulatest's segment A (554.2 Hz) is silent
+  on the left at Disabled, at 554.3 Hz otherwise, and the high-frequency ratio (first-difference energy
+  against a pure sine's) falls Minimum 1.20, Standard 1.03, Maximum 1.01.
 
 ### Profiles
 
@@ -506,9 +536,10 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
-| ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
+| ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip, no sound chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Automatic (Disabled) chosen, the Paula levels but Disabled ghosted, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
 | auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 | profiles | Mac ROM | Joystick Options Layer Enabled, Use; Profiles...: Save As "game" and "gamex", Delete profile 2, Rename profile 1 to "games"; Optimal Settings, Boot: layer off; a new qemu run on the same disk with key 1 held through the countdown: profile 1 in effect without the menu, layer on |
+| paula | Mac ROM | one boot per Paula level (settings block written by the test): bench/paulatest with the WAV capture; Disabled silent on the left, Minimum/Standard/Maximum at 554.2 Hz (2 %) with the high-frequency ratio falling from level to level; each level's CPU cost from the cartridge log |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
