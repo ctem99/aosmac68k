@@ -44,7 +44,11 @@
  * bits 20-22; bits 8-11 chip RAM size, as HWINFO[17] bits 24-27; bit 12 24-bit addressing, as HWINFO[17]
  * bit 28; bits 13-15 Picasso96 board memory, as HWINFO[17] bits 29-31; other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64; from byte 256 the
  * Early Startup Control's file picker search choices ('PICK', cart/bootmenu/bootmenu.c PickRecord;
- * their own sum; also kept in the handoff page at $F7F700). Anything else in that block (an image built before
+ * their own sum; also kept in the handoff page at $F7F700); from version 4 also [51] the profile it
+ * was set from (Set As Default: 0 Automatic, 1-8 a profile; $FF none) and [52] ~[51].
+ * Profiles: 8 blocks before the module table, profile n (1-8) at the settings block's LBA - 2 - n,
+ * each a settings block of version 4 with the profile's name at byte 128 (NUL-terminated, at most 31
+ * characters); a block without 'AOSC' is an empty slot. Anything else in that block (an image built before
  * the block existed: zeros) means "not saved". */
 #ifndef BOOTCFG_H
 #define BOOTCFG_H
@@ -76,6 +80,7 @@ struct cfg {
 void cfg_defaults(struct cfg *c, u32 def_chipset);
 int  cfg_load(u32 scsi_id, u32 lba, struct cfg *c);      /* 1 = a valid saved block, 0 = none, < 0 = read error */
 int  cfg_button(void);                                    /* Mac mouse button down (MBState) */
+int  cfg_numkey(void);                                    /* number key 1-8 held (KeyMap), else 0 */
 void cfg_hwinfo(const struct cfg *c, int src, u32 *hw);   /* fill HWINFO[17..21], [41] and [48] */
 int  cfg_mark(u32 scsi_id, u32 lba, u32 disp_try);         /* rewrite block [12]: 0 = written */
 #endif

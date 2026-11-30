@@ -14,6 +14,16 @@ static const u8 keys_keypad[11] = { 0x5B, 0x57, 0x56, 0x58, 0x31, 0x52, 0x4C, 0x
 
 int cfg_button(void) { return !(MBSTATE & 0x80); }
 
+/* a number key 1-8 held (KeyMap $174: ADB key code n is bit n & 7 of byte n >> 3, Inside Macintosh:
+ * Toolbox Essentials, GetKeys; codes $12 $13 $14 $15 $17 $16 $1A $1C for 1-8): its number, else 0 */
+int cfg_numkey(void)
+{
+	static const u8 code[8] = { 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C };
+	int i;
+	for (i = 0; i < 8; i++) if (*(volatile u8 *)(0x174 + (code[i] >> 3)) & (1 << (code[i] & 7))) return i + 1;
+	return 0;
+}
+
 void cfg_defaults(struct cfg *c, u32 def_chipset)
 {
 	int i;

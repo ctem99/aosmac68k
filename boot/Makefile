@@ -17,6 +17,10 @@ SCAN     = $(if $(filter 1,$(RELEASE)),$(PY) tests/scan.py,@true)
 CFLAGS += $(RELFLAGS)
 # make KEYLOG=1 O=out/keylog: test build that logs every ADB key and mouse-button change (cart/adb.c)
 CFLAGS += $(if $(filter 1,$(KEYLOG)),-DKEYLOG)
+# make AKIKO=1 O=out/akiko1 (no Akiko) or AKIKO=2 O=out/akiko2 (Akiko ID and C2P): test build that traces
+# every access to the CD32 Akiko registers at $B80000 on the console (cart/akiko.c)
+AKIKO ?=
+CFLAGS += $(if $(AKIKO),-DAKIKO=$(AKIKO))
 # Output directory and chip set. "make" = $(O)/ with the AGA chip set presented (Alice/Lisa ids,
 # -DCHIPSET_AGA); "make ocs" = the same sources with the OCS chip set: a separate BlueSCSI image,
 # out/ocs/HD00_512.hda (and out/ocs/vecs.elf).
@@ -91,7 +95,7 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/crash.c cart/diagrun.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
@@ -100,6 +104,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) -c cart/scsi.c -o $(O)/scsi.o
 	$(CC) $(CFLAGS) -c cart/adb.c -o $(O)/adb.o
 	$(CC) $(CFLAGS) -c cart/vbr.c -o $(O)/vbr.o
+	$(CC) $(CFLAGS) -c cart/akiko.c -o $(O)/akiko.o
 	$(CC) $(CFLAGS) -Os -c cart/crash.c -o $(O)/crash.o
 	$(CC) $(CFLAGS) -Os -c cart/diagrun.c -o $(O)/diagrun.o
 	$(CC) $(CFLAGS) -c cart/devices/romdev.c -o $(O)/romdev.o
@@ -117,7 +122,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/trackdisk.c -o $(O)/fd_td.o
 	$(CC) $(CFLAGS) -c cart/floppy/adffile.c -o $(O)/fd_adf.o
 	$(CC) $(CFLAGS) -c cart/floppy/fd_tag.S -o $(O)/fd_tag.o
-	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o akiko.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) $(O)/cart.elf
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 
@@ -136,7 +141,7 @@ $(O)/bootmenu.mod: $(BMSRC) | $(O)
 $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cp cart/ks.rom $(O)/ks.rom
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
-	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o akiko.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
 $(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py
 	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod
@@ -263,6 +268,18 @@ out/audtest: bench/audtest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/audtest.elf out/audtest.bin
 	$(PY) bench/mkhunk.py out/audtest.bin $@
 .PHONY: audtest
+
+# CD32 parts (cd32/): freeanim.library and cd.device for macscsi.device CD-ROM drives, out/cd32/;
+# bench/cdtest checks cd.device (install: python3 -I cd32/install.py <hdf>)
+cd32: out/cdtest
+	$(MAKE) -C cd32 O=$(abspath $(O))/cd32
+out/cdtest: bench/cdtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -fno-auto-inc-dec -c bench/cdtest.c -o out/cdtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/cdtest.elf out/cdtest.o
+	$(CHKAI) out/cdtest.elf
+	$(OBJCOPY) -O binary out/cdtest.elf out/cdtest.bin
+	$(PY) bench/mkhunk.py out/cdtest.bin $@
+.PHONY: cd32
 
 # amiga/shutdown.c: the ShutDown command (flush and inhibit every disk filesystem, switch the Mac off
 # through VIA2; same one-hunk build as agatest). amiga/install.py <hdf> puts it on a Workbench volume.

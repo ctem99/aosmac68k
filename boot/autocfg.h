@@ -32,9 +32,11 @@
 enum { PAULA_DISABLED, PAULA_MINIMUM, PAULA_STANDARD, PAULA_MAXIMUM, PAULA_LEVELS };
 
 /* CPU cost of each Paula level in per mille of a 25 MHz 68040 at 22254.5 Hz, four channels playing
- * (cart/paula.c); a level is ghosted above 500 (half the CPU) and Automatic takes the highest level
- * up to 200 */
-static __attribute__((unused)) const unsigned short paula_cost[PAULA_LEVELS] = { 0, 50, 120, 170 };
+ * (cart/paula.c). Minimum: the estimate of paula.c's loop (a byte load, multiply, add and a 16.16
+ * step per channel and sample: 4-5 %); Standard and Maximum: Minimum times the ratios the cartridge's
+ * cost counter measured on qemu (README.md "Paula levels": Standard about the same, Maximum 1.6 times).
+ * A level is ghosted above 500 (half the CPU) and Automatic takes the highest level up to 200. */
+static __attribute__((unused)) const unsigned short paula_cost[PAULA_LEVELS] = { 0, 50, 60, 85 };
 
 static __attribute__((unused)) int caps_ok(const volatile unsigned int *c) { return c && c[0] == 0x43415053; }
 

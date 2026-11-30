@@ -255,18 +255,6 @@ vbr_common:
 
 /* Privileged helpers for code exec runs in user mode (resident init runs in the exec task, user mode):
  * exec Supervisor() (LVO -30) runs a5 in supervisor mode, d0-d7/a0-a4 pass through, ends with RTE. */
-	.globl	super_dtt1
-super_dtt1:			/* void super_dtt1(u32 value) */
-	move.l	4(%sp), %d0
-	movem.l	%a5-%a6, -(%sp)
-	move.l	4.w, %a6
-	lea	1f(%pc), %a5
-	jsr	-30(%a6)
-	movem.l	(%sp)+, %a5-%a6
-	rts
-1:	movec	%d0, %dtt1
-	cpusha	%bc
-	rte
 	.globl	super_vbr
 super_vbr:			/* void super_vbr(u32 table) */
 	move.l	4(%sp), %d0

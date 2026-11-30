@@ -116,6 +116,23 @@ static void cycle_end(struct chan *p)
 	}
 }
 
+/* CPU cost of Paula's level: the VIA clocks spent rendering (and filtering) while a channel plays,
+ * against the time those samples last (35.2 VIA clocks per sample: 783360 / 22254.5), logged in per
+ * mille of the CPU after each stretch of at least 2 s of playing (README.md "Paula levels") */
+static u32 dith = 1, pc_clk, pc_smp;
+u32 paula_cost_pm;                       /* the last stretch's cost, per mille */
+static void paula_cost(u32 clk, int n)
+{
+	static const char *const nm[4] = { "Disabled", "Minimum", "Standard", "Maximum" };
+	if (clk) { pc_clk += clk; pc_smp += (u32)n; return; }
+	if (pc_smp >= 44509) {
+		paula_cost_pm = (u32)(((unsigned long long)pc_clk * 5000) / ((unsigned long long)pc_smp * 176));
+		puts_("[paula] level "); puts_(nm[paula_level & 3]); puts_(": "); dec_(paula_cost_pm);
+		puts_(" per mille of the CPU over "); dec_(pc_smp); puts_(" samples\n");
+	}
+	pc_clk = pc_smp = 0;
+}
+
 static void mix(int n)           /* n <= CHUNK stereo samples into the FIFOs */
 {
 	static s16 acc[2][CHUNK];
@@ -133,10 +150,32 @@ static void mix(int n)           /* n <= CHUNK stereo samples into the FIFOs */
 			if (p->idx >= p->len) cycle_end(p);
 		}
 	}
-	paula_render(acc[0], acc[1], n);
+	{
+		/* Paula at its level (paula.c), with the VIA clocks it takes while a channel plays */
+		u16 t0 = vecs_t2(), t1;
+		if (!paula_level)
+			paula_render(0, 0, n);
+		else if (paula_level < 3)
+			paula_render(acc[0], acc[1], n);
+		else {
+			static s16 pacc[2][CHUNK];
+			for (i = 0; i < n; i++) pacc[0][i] = pacc[1][i] = 0;
+			paula_render(pacc[0], pacc[1], n);
+			paula_filter(pacc[0], pacc[1], n);
+			for (i = 0; i < n; i++) { acc[0][i] += pacc[0][i]; acc[1][i] += pacc[1][i]; }
+		}
+		t1 = vecs_t2();
+		paula_cost(paula_busy() ? (u16)(t0 - t1) : 0, n);
+	}
 	if (!asc_dead)
 		for (i = 0; i < n; i++) {
-			s16 a = (s16)(acc[0][i] >> 7), b = (s16)(acc[1][i] >> 7);
+			s16 a, b;
+			if (paula_level >= 2) {        /* triangular dither of one 8-bit LSB (128 here): two 7-bit randoms */
+				dith = dith * 1664525 + 1013904223;
+				acc[0][i] += (s16)(((dith >> 25) & 127) + ((dith >> 18) & 127)) - 127;
+				acc[1][i] += (s16)(((dith >> 11) & 127) + ((dith >> 4) & 127)) - 127;
+			}
+			a = (s16)(acc[0][i] >> 7); b = (s16)(acc[1][i] >> 7);
 			if (a > 127) a = 127; else if (a < -128) a = -128;
 			if (b > 127) b = 127; else if (b < -128) b = -128;
 			ASC[0x000] = (u8)(a + 128);

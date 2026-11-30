@@ -40,6 +40,11 @@ volatile u16 *cw = (volatile u16 *)0x00DFF000;
  * a ColdReboot (cart_state) starts again from the real addresses, with the MMU off. */
 volatile u8 *ciaa_p = (volatile u8 *)0x00BFE001, *ciab_p = (volatile u8 *)0x00BFD000;
 static volatile u32 *pte_ciaa, *pte_ciab, *pte_vbr;
+#ifdef AKIKO
+void akiko_init(volatile u32 *pte);           /* akiko.c: Akiko register trace, test builds */
+int akiko_fault(u32 frame, u32 fa, u16 ssw);
+int akiko_traced(void);
+#endif
 u32 ciafaults_c;
 u16 intena = 0x4004, intreq, adkcon;              /* INTEN + SOFTINT: what exec enabled before us */
 u16 dmacon = 0x0200;                              /* DMAEN: exec sets it before us (KS 40.063 $F80722 move.w #$8200,$96(a0)) */
@@ -341,7 +346,7 @@ static int void_page(u32 a)
 	volatile u32 *d;
 	if (!zero_phys || a >= MM_LOW16) return 0;
 	d = mm_slot(&mt, a, 0);
-	return d && (*d & ~0xFFFu) == zero_phys;
+	return d && (*d & 3) && (*d & ~0xFFFu) == zero_phys;
 }
 u32 voidfaults_c;
 
@@ -480,6 +485,12 @@ int acc_fault_c(u32 frame)
 	u32 fa = F32(0x14), i;
 	int cia;
 	if ((fv >> 12) != 7) return 0;
+#ifdef AKIKO
+	if ((fa & 0xFFFFF000) == 0x00B80000 && akiko_fault(frame, fa, ssw)) {   /* akiko.c, test builds */
+		if (!tracing) { trace_ipl = (u16)(F16(0) & 0x0700); F16(0) |= 0x8700; tracing = 1; }
+		return 1;
+	}
+#endif
 	if ((ssw & 0x0500) == 0x0500 && rmode && (fa & 0xFFFFF000) == 0x00DFF000) {
 		/* a read of the custom page on VBR 0: the beam position as it is now, the page readable
 		 * for the restarted instruction (traced; trace_c makes it invalid again) */
@@ -587,6 +598,9 @@ int trace_c(u32 frame)
 	if (!tracing) return 0;
 	tracing = 0;
 	F16(0) = (u16)((F16(0) & 0x38ff) | trace_ipl);
+#ifdef AKIKO
+	if (akiko_traced()) return 1;
+#endif
 	if (low_tr) {
 		*pte_low |= 4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
@@ -724,6 +738,9 @@ int mmu_enable(void)
 	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= MM_WP;   /* CIA pages: write protected (cia_write) */
 	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= MM_WP;
 	pte_low = mmu_pte(0); *pte_low |= MM_WP;          /* page 0: write protected (vbr.c vbr_guard_low) */
+#ifdef AKIKO
+	akiko_init(mmu_pte(0x00B80000));                 /* akiko.c, test builds */
+#endif
 	puts_("[mmu] full tables: "); dec_(mt.next); puts_(" of "); dec_(mt.size); puts_(" bytes at $");
 	hex(MM_FULL_TAB, 8); puts_(" (physical $"); hex(mt.p, 8); puts_(")\n");
 	for (i = 0; i < r->n; i++)

@@ -8,6 +8,7 @@
  * CIA: CIA-A reg n at $BFE001 + n*$100, CIA-B reg n at $BFD000 + n*$100 (hardware/cia.i naming);
  * regs 4 TALO 5 TAHI 6 TBLO 7 TBHI 8 TODLO 9 TODMID A TODHI D ICR E CRA F CRB. */
 #include "vecs.h"
+#include "../autocfg.h"
 #include "diag.h"
 #include "../memmap.h"
 #define MREC ((struct mm_rec *)MM_REC_ADDR)
@@ -416,6 +417,7 @@ static u16 t2_now(void)
 	if (h1 != h2) l = VIA1[vT2CL];
 	return (u16)((h2 << 8) | l);
 }
+u16 vecs_t2(void) { return t2_now(); }
 static u32 via_elapsed(void)
 {
 	u8 h1, l, h2;
@@ -981,7 +983,7 @@ void vecs_early(void)
 }
 
 /* ---- diagnostics: exceptions, Alert(), Mac interrupts, heartbeat ---- */
-extern void exc_hook(void), alert_hook(void), macirq_hook(void), l5_handler(void), super_flush(void), super_dtt1(u32 v), super_vbr(u32 v);
+extern void exc_hook(void), alert_hook(void), macirq_hook(void), l5_handler(void), super_flush(void), super_vbr(u32 v);
 extern u32 alert_orig, super_orig, super_probe_c;
 extern void super_hook(void);
 static u32 exc_count, macirq_count[8];
@@ -1313,7 +1315,14 @@ static void boot_settings(void)
 	puts_("[vecs] boot settings ("); puts_(src_name[(f >> 16) & 3]); puts_("): chip set "); puts_(cs_name[f & 3]);
 	puts_(", fast RAM "); if (fast_limit == 0xFFFFFFFF) puts_("all"); else { dec_(fast_limit >> 10); puts_(" KB max"); }
 	puts_(rtg_off ? ", P96 Mac.card off" : ", P96 Mac.card on"); puts_(", joystick layer ");
-	puts_(joy_on ? "on" : "off"); puts_(", layout "); puts_(joy_layout == 2 ? "CD32\n" : joy_layout == 1 ? "2 Buttons\n" : "1 Button\n");
+	puts_(joy_on ? "on" : "off"); puts_(", layout "); puts_(joy_layout == 2 ? "CD32" : joy_layout == 1 ? "2 Buttons" : "1 Button");
+	/* Paula level (HWX, autocfg.h), handed over by stage 2 and set by the Early Startup Control */
+	{
+		static const char *const pl_name[4] = { "Disabled", "Minimum", "Standard", "Maximum" };
+		volatile u32 *x = (volatile u32 *)(0x00F7F000 + HWX_OFF);
+		if (x[0] == HWX_MAGIC && x[3] < PAULA_LEVELS) paula_level = (u8)x[3];
+		puts_(", Paula "); puts_(pl_name[paula_level & 3]); puts_("\n");
+	}
 }
 
 void vecs_init(void)

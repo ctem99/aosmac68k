@@ -715,6 +715,8 @@ void stage2_main(u32 base, u32 scsi_id)
 	puts_(", MMU on, jump $F800D2. Next lines come from the cartridge.\n");
 	band(2);
 	if (cfg_button()) hwinfo[22] |= 2;       /* Mac mouse button down at takeover: the cartridge starts with it down */
+	caps[CAPS_LONGS + 5] = (u32)cfg_numkey(); /* HWX[5]: a number key held at takeover chooses that profile (the cartridge's stub) */
+	if (caps[CAPS_LONGS + 5]) { puts_("[s2] number key held: profile "); dec(caps[CAPS_LONGS + 5]); puts_("\n"); }
 	handoff_build(base + ((h->file_len + 15) & ~15u), &handoff[4], &handoff[7]);
 	__asm__ volatile("ori.w #0x0700,%%sr" ::: "memory");
 	LM8(via1 + vIER) = 0x7F; LM8(via1 + vIFR) = 0x7F;
