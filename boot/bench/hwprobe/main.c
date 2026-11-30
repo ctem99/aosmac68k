@@ -2,7 +2,8 @@
 #include "hwp.h"
 
 static const u16 kw_cmd[] = { K_RB, K_RW, K_RL, K_WB, K_WW, K_WL, K_DUMP, K_REGS, K_CPU, K_SCRIPT, K_HELP, K_FLOPPY,
-	K_SOUND, K_SERIAL, K_TIMERS, K_ADB, K_SCSI, K_DAYNA, K_CACHE, K_CART, K_SYSTEM, K_TEST, K_BOOTLOG, K_ALL };
+	K_SOUND, K_SERIAL, K_TIMERS, K_ADB, K_SCSI, K_DAYNA, K_CACHE, K_CART, K_SYSTEM, K_TEST, K_BOOTLOG, K_ALL,
+	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE };
 
 static int tokenize(char *s, char **tok, int max)
 {
@@ -84,6 +85,7 @@ static int run_line(char *line, int depth)
 		if (sieq(t, T(K_WRITE))) O.write = 1;
 		else if (sieq(t, T(K_FORCE))) O.force = 1;
 		else if (sieq(t, T(K_MOTOR))) O.motor = 1;
+		else if (sieq(t, T(K_TRACKS))) O.tracks = 1;
 		else if (sieq(t, T(K_FLOPPY)) && cmd == K_ALL) O.floppy = O.motor = 1;
 		else if (sieq(t, T(K_EXTLOOP))) O.extloop = 1;
 		else if (sieq(t, T(K_SCAN))) O.scan = 1;
@@ -93,6 +95,7 @@ static int run_line(char *line, int depth)
 		else if (sipre(t, T(K_WRITETEST))) O.wtest = t + slen(T(K_WRITETEST));
 		else if (sipre(t, T(K_CYL))) { if (numopt(t + slen(T(K_CYL)), &O.cyl, t)) return 5; }
 		else if (sipre(t, T(K_HEADK))) { if (numopt(t + slen(T(K_HEADK)), &O.head, t)) return 5; }
+		else if (sipre(t, T(K_FMODE))) { if (numopt(t + slen(T(K_FMODE)), &O.fmode, t)) return 5; }
 		else if (sipre(t, T(K_SECS))) { if (numopt(t + slen(T(K_SECS)), &O.secs, t)) return 5; }
 		else if (sipre(t, T(K_SIZE))) { if (numopt(t + slen(T(K_SIZE)), &O.size, t)) return 5; }
 		else if (sipre(t, T(K_UNIT))) { if (numopt(t + slen(T(K_UNIT)), &O.unit, t)) return 5; O.has_unit = 1; }
@@ -127,6 +130,10 @@ static int run_line(char *line, int depth)
 	case K_TEST: run_set(cmd, set_test, S_SET_TEST); break;
 	case K_BOOTLOG: set_bootlog(); break;
 	case K_ALL: O.all = 1; run_set(cmd, set_all, S_SET_ALL); if (!brk()) set_bootlog(); break;
+	case K_SOFTWARE: run_set(cmd, set_software, S_SET_SOFTWARE); break;
+	case K_REPORTS: run_set(cmd, set_reports, S_SET_REPORTS); break;
+	case K_SNAPSHOT: run_set(cmd, set_snapshot, S_SET_SNAPSHOT); if (!brk() && !O.to) snap_to_hfs(rep_path); break;
+	case K_PROFILE: cmd_profile(np ? pos[0] : 0); break;
 	}
 	out_flush();
 	O = keep;

@@ -6,9 +6,13 @@ SECTIONS {
   cart_end = .;
   /* the initial .data kept for ColdReboot (vecs.c cart_state); below the reboot stack and the MMU tables */
   cart_copy = ALIGN(cart_end, 16);
-  ASSERT(cart_copy + (cart_data_end - cart_data) <= 0x00F3E000, "cartridge too big for its data copy")
+  ASSERT(cart_copy + (cart_data_end - cart_data) <= 0x00F4E000, "cartridge too big for its data copy")
   /* RAM log ring (vecs.c blog_put, BLOG_SIZE in vecs.h): not part of the loaded image */
   blog_buf = ALIGN(cart_copy + (cart_data_end - cart_data), 16);
-  ASSERT(blog_buf + 32768 <= 0x00F3E000, "no room for the RAM log")
+  ASSERT(blog_buf + 32768 <= 0x00F4E000, "no room for the RAM log")
+  /* crash report record (crash.c struct crec: 64-byte head, 8 KB text, 8 KB dump): outside the image,
+   * so a ColdReboot or a dead-end alert's reset keeps a record that is still to be written */
+  crash_buf = ALIGN(blog_buf + 32768, 16);
+  ASSERT(crash_buf + 16448 <= 0x00F4E000, "no room for the crash report record")
   /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }
 }

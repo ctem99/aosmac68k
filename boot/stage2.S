@@ -91,6 +91,70 @@ mac_slot:		/* long mac_slot(u32 selector, void *spBlock): _SlotManager (Slots.a 
 	.short	0xA06E			/* _SlotManager */
 	movem.l	(%sp)+, %d2/%a2
 	rts
+/* long mac_file(u32 op, void *pb): File Manager call on an IOParam block (FSEqu.a), synchronous;
+ * op 0 _Open A000, 1 _Close A001, 2 _Write A003, 3 _Create A008, 4 _GetEOF A011, 5 _FlushVol A013,
+ * 6 _MountVol A00F, 7 _UnmountVol A00E.
+ * Each table entry is the trap word and a branch (4 bytes). Returns ioResult (d0.w, extended). */
+	.globl	mac_file
+mac_file:
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	move.l	16(%sp), %a0
+	lsl.w	#2, %d0
+	jmp	1f(%pc, %d0.w)
+1:	.short	0xA000
+	bra.s	2f
+	.short	0xA001
+	bra.s	2f
+	.short	0xA003
+	bra.s	2f
+	.short	0xA008
+	bra.s	2f
+	.short	0xA011
+	bra.s	2f
+	.short	0xA013
+	bra.s	2f
+	.short	0xA00F
+	bra.s	2f
+	.short	0xA00E
+	nop
+2:	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_initfs
+mac_initfs:		/* long mac_initfs(u32 fcbs): _InitFS A06C (trashes a2, Boot1.a InitializeFileSystem) */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	.short	0xA06C
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_readxpram
+mac_readxpram:		/* long mac_readxpram(u32 count << 16 | start, void *buf): _ReadXPRam A051 */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	move.l	16(%sp), %a0
+	.short	0xA051
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_countadbs
+mac_countadbs:		/* long mac_countadbs(void): _CountADBs A077 */
+	movem.l	%d2/%a2, -(%sp)
+	.short	0xA077
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_getindadb
+mac_getindadb:		/* long mac_getindadb(u32 index, void *ADBDataBlock): _GetIndADB A078, ADB address or an error */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	move.l	16(%sp), %a0
+	.short	0xA078
+	ext.w	%d0
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
 	.globl	mac_hidecursor
 mac_hidecursor:
 	movem.l	%d2/%a2, -(%sp)

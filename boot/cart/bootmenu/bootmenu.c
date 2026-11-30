@@ -270,6 +270,13 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MSG_HW                 "Hardware Options..."
 #define MSG_JOY                "Joystick Options..."
 #define MSG_SER                "Serial Options..."
+#define MSG_HWD                "Hardware Diagnostic..."      /* machine reports, level 2 (cart/diagrun.c) */
+#define MSG_HWD_TITLE          "Hardware Diagnostic"
+#define MSG_HWD_HDR            "Part                    Status"
+#define MSG_HWD_ABSENT         "Not Present"
+#define MSG_HWD_SAVED          "Saved"
+#define MSG_HWD_NOTSAVED       "Not Saved"
+#define MSG_HWD_REPORT         "Report"
 #define MSG_SAVE               "Save"
 #define MSG_ENABLED            "Enabled"
 #define MSG_DISABLED           "Disabled"
@@ -378,6 +385,7 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MEM_SIZE_ID           54
 #define MEM_LIST_ID           55
 #define HW_MEMOPT_ID          56
+#define MAIN_HWDIAG_ID        90      /* Hardware Diagnostic... (machine reports) */
 
 
 /*****************************************************************************/
@@ -749,7 +757,12 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_SER_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
-    DrawBevelBox(&screen->RastPort,125,49,390,113,
+    ng.ng_TopEdge    = 158;
+    ng.ng_GadgetText = MSG_HWD;
+    ng.ng_GadgetID   = MAIN_HWDIAG_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    DrawBevelBox(&screen->RastPort,125,49,390,130,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
                                     GTBB_FrameType, BBFT_RIDGE,
@@ -958,6 +971,43 @@ ULONG             tag;
 
 /*****************************************************************************/
 
+/* Hardware Diagnostic (machine reports, level 2): cart/diagrun.c runs the Kickstart extension's probes
+ * and writes Diagnostics.txt/.bin on the boot disk; the page lists each part's result in the layout
+ * of the Expansion Board Diagnostic page above. Continue returns to the main page. */
+extern int diag_run(UBYTE *res);
+static VOID HwDiagPage(struct GlobalData *gd)
+{
+static STRPTR parts[] = { "Memory", "SCSI Bus", "VIA1", "VIA2", "SCC", "Sound Chip", "ADB", "VIA1 Timer", MSG_HWD_REPORT };
+struct NewGadget ng;
+UBYTE            res[9];
+ULONG            i;
+
+    PreparePage(gd,&ng,MSG_HWD_TITLE);
+    diag_run(res);
+
+    ng.ng_LeftEdge   = 270;
+    ng.ng_GadgetText = MSG_CONTINUE;
+    ng.ng_GadgetID   = DIAG_CONTINUE_ID;
+    BMCreateGadget2(gd,BUTTON_KIND);
+
+    PutText(gd,MSG_HWD_HDR,146,28,-1,2);
+    for (i = 0; i < 9; i++)
+    {
+        STRPTR st = res[i] == 1 ? MSG_WORKING : res[i] == 2 ? MSG_DEFECTIVE : res[i] == 4 ? MSG_HWD_SAVED
+                  : res[i] == 5 ? MSG_HWD_NOTSAVED : MSG_HWD_ABSENT;
+        PutText(gd,parts[i],146,i*11+45,-1,1);
+        PutText(gd,st,338,i*11+45,-1,res[i] == 2 || res[i] == 5 ? 2 : 1);
+    }
+
+    DrawBevelBox(&screen->RastPort,125,18,390,150,
+                                    GT_VisualInfo,  visualInfo,
+                                    GTBB_Recessed,  TRUE,
+                                    TAG_DONE);
+    CompletePage(gd);
+}
+
+/*****************************************************************************/
+
 /* aos31mac68k additions: Hardware Options, Joystick Options and Serial Options. They edit the
  * cartridge's settings in the handoff page HWINFO ($F7F000, stage2.c / bootcfg.h / cart/vecs.c
  * boot_settings), which a ColdReboot keeps; like the Display Options above they take effect with the
@@ -1122,8 +1172,8 @@ struct mem_info *m = &mem_info;
 ULONG  plo[MEM_LINES], phi[MEM_LINES], t, total = 0, i, j, k, n = 0;
 STRPTR pname[MEM_LINES], tn;
 char   a[24], s[16], name[16];
-static const ULONG rlo[] = { 0x00A00000, 0x00DC0000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F40000, 0x00F7F000, 0x00F80000 };
-static const ULONG rhi[] = { 0x00C00000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F40000, 0x00F7F000, 0x00F80000, 0x01000000 };
+static const ULONG rlo[] = { 0x00A00000, 0x00DC0000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000 };
+static const ULONG rhi[] = { 0x00C00000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000, 0x01000000 };
 static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_AUTOCONFIG, MSG_MEM_EXTENSION,
                           MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART };
 
@@ -1764,6 +1814,9 @@ STRPTR               state;
                                            break;
 
                     case MAIN_SER_ID     : SerPage(gd);
+                                           break;
+
+                    case MAIN_HWDIAG_ID  : HwDiagPage(gd);
                                            break;
 
                     case HW_SAVE_ID      : HwUse(gd);

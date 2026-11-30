@@ -15,12 +15,12 @@
  * MOVEM to the page (SSW.CM) is let through once with the page writable and traced (vector 9),
  * then the changed cells are replayed through custom_write().
  *
- * 040 tables (M68040 UM section 3): 4K pages; root at $F40000 (128 x 32 MB) -> pointer tables
+ * 040 tables (M68040 UM section 3): 4K pages; root at $F50000 (128 x 32 MB) -> pointer tables
  * (128 x 256 KB) -> page tables (64 x 4 KB), built at boot (mmu_enable) for the low 16 MB and every
  * RAM chunk the loader found, identity mapped, RAM in copyback mode (mmu_enable lists the
  * write-through and noncachable pages); mmu_on switches the data cache on (CACR DE). Pointer and
- * page tables come from $F41000-$F7EFFF (below the handoff page): 512 bytes per 32 MB touched plus 256 bytes per 256 KB touched, about 146 KB for
- * 136 MB, room for about 980 page tables (~245 MB). Mac I/O ($40000000-$7FFFFFFF) and video
+ * page tables come from $F51000-$F7EFFF (below the handoff page): 512 bytes per 32 MB touched plus 256 bytes per 256 KB touched, about 146 KB for
+ * 136 MB, room for about 720 page tables (~180 MB). Mac I/O ($40000000-$7FFFFFFF) and video
  * ($80000000-$FFFFFFFF) go through DTT0/DTT1, noncachable serialized.
  *
  * Blitter: the immediate-blit model of UAE: WinUAE blitter.cpp blitter_dofast/_desc (copy, shift,
@@ -80,8 +80,8 @@ int aga_setcol(u32 *pal, u32 n, u16 v, u16 con3, u16 con2)
 	return 1;
 }
 
-#define MMU_ROOT  0x00F40000
-#define MMU_AREA  0x00F41000          /* pointer and page tables ... */
+#define MMU_ROOT  0x00F50000
+#define MMU_AREA  0x00F51000          /* pointer and page tables ... */
 #define MMU_AREA_END 0x00F7F000       /* ... up to the handoff page (HWINFO, RTGINFO) */
 #define MMU_RAM_LIM 0x40000000        /* DTT0/DTT1 from here up */
 static volatile u32 *pte_custom;     /* page descriptor of $DFF000 */
@@ -604,7 +604,7 @@ int mmu_enable(u32 *ck, int n)
 	 * is PIO, the sound chip is fed through its FIFO, the Mac framebuffer is behind DTT1), and the 040
 	 * caches are physically tagged (M68040 UM 4.1), so copyback is coherent for RAM, aliases included.
 	 * Exceptions, write-through or noncachable for the reason given:
-	 * - the translation tables ($F40000-$F7EFFF): the table walker reads memory, not the cache, and
+	 * - the translation tables ($F50000-$F7EFFF): the table walker reads memory, not the cache, and
 	 *   the access-fault/trace path toggles the WP bit of the custom page's descriptor;
 	 * - the custom page $DFF000 (write protected) and its alias $DFE000: the write-fault path
 	 *   snapshots and compares the cells around a traced MOVEM; write-through keeps every cell in RAM

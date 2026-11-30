@@ -53,7 +53,7 @@ void vbr_wrote(int n, u32 v);
 void vbr_adopt(u32 table);
 int  vbr_ours(int n, u32 v);
 
-#define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2 */
+#define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2; must match cart/link.ld */
 /* Debug console (vecs.c). RELEASE: each call reduces to the evaluation of its arguments, so no log
  * text reaches the binary. */
 #ifdef RELEASE
