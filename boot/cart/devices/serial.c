@@ -539,3 +539,17 @@ u32 macser_init(void)
 	puts_(", polled; default baud "); dec_(def_baud); puts_("\n");
 	return dev_add(macser_vectors, ser_name, ser_id, 36);
 }
+
+/* diagnostic table part (cart/diag.h) */
+#include "../diag.h"
+static const struct dx_ent dx_serial[] = {
+	DX_F(D_S_ON, un, on, DG_SERIAL), DX_F(D_S_OPENS, un, opens, DG_SERIAL), DX_F(D_S_BAUD, un, baud, DG_SERIAL),
+	DX_F(D_S_READLEN, un, readlen, DG_SERIAL), DX_F(D_S_STOPBITS, un, stopbits, DG_SERIAL), DX_F(D_S_SERFLAGS, un, serflags, DG_SERIAL),
+	DX_F(D_S_WR3, un, wr3, DG_SERIAL), DX_F(D_S_WR4, un, wr4, DG_SERIAL), DX_F(D_S_WR5, un, wr5, DG_SERIAL),
+	DX_F(D_S_TC, un, tc, DG_SERIAL), DX_F(D_S_RBSIZE, un, rbsize, DG_SERIAL), DX_F(D_S_RBH, un, rb_h, DG_SERIAL),
+	DX_F(D_S_RBT, un, rb_t, DG_SERIAL), DX_F(D_S_ERR, un, err, DG_SERIAL), DX_F(D_S_OVR, un, ovr, DG_SERIAL),
+	DX_F(D_S_RXOFF, un, rxoff, DG_SERIAL), DX_F(D_S_TXOFF, un, txoff, DG_SERIAL), DX_F(D_S_STOPPED, un, stopped, DG_SERIAL),
+	DX_F(D_S_RR0, un, rr0, DG_SERIAL), DX_V(D_UNIT1_OK, unit1_ok, DG_SERIAL), DX_V(D_DEF_BAUD, def_baud, DG_SERIAL),
+	DX_V(D_SER_RX, mser_rx_c, DG_SERIAL), DX_V(D_SER_TX, mser_tx_c, DG_SERIAL),
+};
+const struct dx_part dx_part_serial = { dx_serial, DX_N(dx_serial) };

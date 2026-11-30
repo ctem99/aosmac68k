@@ -8,6 +8,9 @@
  * CIA: CIA-A reg n at $BFE001 + n*$100, CIA-B reg n at $BFD000 + n*$100 (hardware/cia.i naming);
  * regs 4 TALO 5 TAHI 6 TBLO 7 TBHI 8 TODLO 9 TODMID A TODHI D ICR E CRA F CRB. */
 #include "vecs.h"
+#include "diag.h"
+extern struct dx_tab dx_tab;
+static void dx_fill(void);
 #define VIA1 ((volatile u8 *)0x50F00000)
 #define vT1CL 0x0800
 #define vT1CH 0x0A00
@@ -992,6 +995,8 @@ void vecs_init(void)
 	RTGINFO[8] = (u32)puts_; RTGINFO[9] = (u32)hex;
 #endif
 	RTGINFO[10] = have_hw && HWINFO[1] >= 4 ? HWINFO[43] : 0;
+	dx_fill();
+	RTGINFO[DX_SLOT] = (u32)&dx_tab;      /* diagnostic table (diag.h) */
 	RTGINFO[0] = rtg_off ? 0 : RTG_MAGIC;   /* boot settings "P96 off": Mac.card's FindCard finds no card */
 	if (rtg_off) puts_("[vecs] P96 Mac.card disabled by the boot settings: Workbench uses the chip set display\n");
 	fill_screen(0x024);
@@ -1391,13 +1396,17 @@ static void ecs_shres_line(u8 *L, int w)        /* L: playfield 0-3, sprite pixe
  *   DIWHIGH    ($1E4, when written after DIWSTRT/DIWSTOP): V8-V10 and H8 of the window edges.
  *   HAM8       see ham_line. Sprite 0: SPRES (BPLCON3 bits 7-6), SPRxCTL bits 4-3 (70/35 ns).
  * Not done: dual playfield (PF2OF), sprites 1-7, BSCAN2/SSCAN2, border blank, programmable beam. */
+/* renderer decisions of the last frame (file scope for the diagnostic table, diag.h) */
+static u32 lastcop, lastc2, lastcon, lastn;
+static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_ehb;
+static u16 s_sfm;
+
 void vecs_render(void)
 {
 	static u16 r[256];
-	static u32 lastcop, lastc2, lastcon, lastn, lastbg = 0xffffffff;
+	static u32 lastbg = 0xffffffff;
 	static u32 last_esig, last_gen, last_dsig, dsig, s_bg24, pal_key;
-	static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_valid, pal_ehb, clut_chk;
-	static u16 s_sfm;
+	static int pal_valid, clut_chk;
 	static u32 raw32[MAXW / 4 + 8];         /* one line of chunky pixels (colour indexes), 32-bit aligned */
 	static u32 rgbl[MAXW + 16];             /* one line of 24-bit pixels (HAM) */
 	static u32 fpal[256], pal0[256], refpal[256], pal[256];
@@ -1726,4 +1735,46 @@ void vecs_render(void)
 	for (i = 0; i < 320; i++) dline[i] = 0;
 	spr_ovs = svs; spr_ove = sve; spr_osig = ssig;
 	(void)ys; (void)oy;
+}
+
+/* ---- diagnostic table (diag.h): cells of this file and the parts the other files export ---- */
+_Static_assert(sizeof(struct ciat) == sizeof(struct dx_ciat) && __builtin_offsetof(struct ciat, last) == __builtin_offsetof(struct dx_ciat, last)
+               && __builtin_offsetof(struct ciat, lat) == __builtin_offsetof(struct dx_ciat, lat), "struct ciat layout (diag.h)");
+#ifndef RELEASE
+static const u32 blog_size = BLOG_SIZE;          /* the RAM log exists in development builds only */
+#endif
+extern volatile u8 dev_lock;
+static const struct dx_ent dx_vecs[] = {
+	DX_V(D_FRAMES, frames_c, DG_RENDER), DX_V(D_TICKS, ticks_c, DG_RENDER), DX_V(D_RENDERS, renders, DG_RENDER),
+	DX_V(D_RND_CLK, rnd_clk, DG_RENDER), DX_V(D_RND_ROWS, rnd_rows, DG_RENDER), DX_V(D_RND_FULL, rnd_full, DG_RENDER),
+	DX_V(D_RND_MAX, rnd_max, DG_RENDER), DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
+	DX_V(D_CLUT_OWN, clut_own, DG_RENDER), DX_V(D_CLUT_DIRECT, clut_direct, DG_RENDER), DX_V(D_FB, fb, DG_RENDER),
+	DX_V(D_FBROW, fbrow, DG_RENDER), DX_V(D_FBW, fbw, DG_RENDER), DX_V(D_FBH, fbh, DG_RENDER), DX_V(D_FBDEPTH, fbdepth, DG_RENDER),
+	DX_V(D_COP_C2, cop_c2, DG_RENDER), DX_V(D_LASTCOP, lastcop, DG_RENDER), DX_V(D_LASTC2, lastc2, DG_RENDER),
+	DX_V(D_LASTCON, lastcon, DG_RENDER), DX_V(D_LASTN, lastn, DG_RENDER), DX_V(D_FIRSTP, s_firstp, DG_RENDER),
+	DX_V(D_LASTP, s_lastp, DG_RENDER), DX_V(D_HAM, s_ham, DG_RENDER), DX_V(D_MULTI, s_multi, DG_RENDER), DX_V(D_SFM, s_sfm, DG_RENDER),
+	DX_V(D_DIRECT, last_direct, DG_RENDER), DX_V(D_EHB, pal_ehb, DG_RENDER), DX_V(D_GFXBASE, gfx_base, DG_RENDER),
+	DX_V(D_VPOS, vpos_c, DG_RENDER), DX_V(D_DISP_SR, disp_sr, DG_RENDER), DX_V(D_RTG_OFF, rtg_off, DG_RENDER),
+	DX_V(D_HAVE_HW, have_hw, DG_SYS), DX_V(D_DUAL_SCC, dual_scc, DG_SYS), DX_V(D_CONS_OFF, cons_off, DG_SYS),
+	DX_V(D_SCC_BASE, scc, DG_SYS), DX_V(D_RAM_SIZE, ram_size, DG_SYS), DX_V(D_FAST_LIMIT, fast_limit, DG_SYS),
+	DX_V(D_EXC_COUNT, exc_count, DG_SYS), DX_A(D_MACIRQ, macirq_count, DG_SYS), DX_V(D_L5, l5_c, DG_SYS),
+	DX_V(D_ASC_IRQ_ST, asc_irq_st, DG_SYS), DX_V(D_ASC_DEAD, asc_dead, DG_SYS), DX_V(D_DEV_LOCK, dev_lock, DG_SYS),
+	DX_A(D_CK, ck, DG_MEM), DX_V(D_CK_N, ck_n, DG_MEM), DX_A(D_RES_LO, res_lo, DG_MEM), DX_A(D_RES_HI, res_hi, DG_MEM),
+	DX_V(D_RES_N, res_n, DG_MEM),
+	DX_S(D_CIA_TA_A, ta_a, DG_CIA), DX_S(D_CIA_TB_A, tb_a, DG_CIA), DX_S(D_CIA_TA_B, ta_b, DG_CIA), DX_S(D_CIA_TB_B, tb_b, DG_CIA),
+	DX_V(D_CIA_MASK_A, mask_a, DG_CIA), DX_V(D_CIA_MASK_B, mask_b, DG_CIA), DX_V(D_CIA_PEND_A, pend_a, DG_CIA),
+	DX_V(D_CIA_PEND_B, pend_b, DG_CIA), DX_V(D_CIA_DELIV_A, deliv_a, DG_CIA), DX_V(D_CIA_DELIV_B, deliv_b, DG_CIA),
+	DX_V(D_KEYS_DELIVERED, keys_delivered, DG_CIA), DX_V(D_T2_ACC, t2_acc, DG_CIA), DX_V(D_CIA_ACC, cia_acc, DG_CIA),
+#ifndef RELEASE
+	DX_P(D_BLOG_BUF, blog_buf, DG_LOG), DX_V(D_BLOG_POS, blog_pos, DG_LOG), DX_V(D_BLOG_SIZE, blog_size, DG_LOG),
+#endif
+};
+extern const struct dx_part dx_part_chip, dx_part_paula, dx_part_audio, dx_part_serial, dx_part_adb, dx_part_scsi;
+struct dx_tab dx_tab;
+static void dx_fill(void)
+{
+	dx_tab.part[0].ent = dx_vecs; dx_tab.part[0].n = DX_N(dx_vecs);
+	dx_tab.part[1] = dx_part_chip; dx_tab.part[2] = dx_part_paula; dx_tab.part[3] = dx_part_audio;
+	dx_tab.part[4] = dx_part_serial; dx_tab.part[5] = dx_part_adb; dx_tab.part[6] = dx_part_scsi;
+	dx_tab.nparts = 7; dx_tab.version = DX_VERSION; dx_tab.magic = DX_MAGIC;
 }

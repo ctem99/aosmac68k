@@ -77,7 +77,7 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/paula.c cart/scsi.c cart/adb.c cart/vecs.h cart/link.ld $(DEVSRC) | $(O)
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/paula.c cart/scsi.c cart/adb.c cart/vecs.h cart/diag.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
@@ -150,6 +150,24 @@ out/agatest: bench/agatest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/agatest.elf out/agatest.bin
 	$(PY) bench/mkhunk.py out/agatest.bin $@
 .PHONY: agatest
+
+# bench/hwprobe: hardware probe and monitor (README.md "Hardware probe"); several C files linked at 0,
+# one HUNK_CODE with RELOC32 (p96/elf2hunk.py). -fno-auto-inc-dec: m68k-elf-gcc 16.2 -O2 miscompiles
+# "move.b (a0)+,0(a0,a5.l)" byte copies (net/chkautoinc.py checks the output where present).
+HWP_SRC = $(wildcard bench/hwprobe/*.c) bench/hwprobe/rt.S
+HWP_OBJ = $(patsubst bench/hwprobe/%,out/hwp/%.o,$(HWP_SRC))
+hwprobe: out/hwp/HWProbe
+out/hwp/%.c.o: bench/hwprobe/%.c bench/hwprobe/hwp.h bench/hwprobe/hwp_str.h cart/diag.h
+	@mkdir -p out/hwp
+	$(CC) $(CFLAGS) -fno-auto-inc-dec -fomit-frame-pointer -c $< -o $@
+out/hwp/%.S.o: bench/hwprobe/%.S
+	@mkdir -p out/hwp
+	$(CC) $(CFLAGS) -c $< -o $@
+out/hwp/HWProbe: $(HWP_OBJ) bench/hwprobe/hwprobe.ld p96/elf2hunk.py
+	$(LD) -q -T bench/hwprobe/hwprobe.ld -o out/hwp/hwprobe.elf $(HWP_OBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(if $(wildcard net/chkautoinc.py),$(PY) net/chkautoinc.py out/hwp/hwprobe.elf)
+	$(PY) p96/elf2hunk.py out/hwp/hwprobe.elf $@
+.PHONY: hwprobe
 
 # bench/sertest: serial.device test program, remote-controlled by bench/sertest_host.py over unit 0
 # (same one-hunk build as agatest)

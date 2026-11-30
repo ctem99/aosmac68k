@@ -440,3 +440,19 @@ void macaudio_variant(int v)
 	puts_("[snd] set-up "); hex((u32)v, 1); puts_(": vol "); hex(ASC[0x806], 2); puts_(" fifo "); hex(ASC[0x803], 2);
 	puts_(maud_time_pace ? " fed by time\n" : " fed by status bit 2\n");
 }
+
+/* diagnostic table part (cart/diag.h) */
+#include "../diag.h"
+static const struct dx_ent dx_audio[] = {
+	DX_F(D_A_CUR, ch, cur, DG_AUDIO), DX_F(D_A_QH, ch, qh, DG_AUDIO), DX_F(D_A_PTR, ch, ptr, DG_AUDIO),
+	DX_F(D_A_LEN, ch, len, DG_AUDIO), DX_F(D_A_IDX, ch, idx, DG_AUDIO), DX_F(D_A_STEP, ch, step, DG_AUDIO),
+	DX_F(D_A_VOL, ch, vol, DG_AUDIO), DX_F(D_A_CYCLES, ch, cycles, DG_AUDIO), DX_F(D_A_KEY, ch, key, DG_AUDIO),
+	DX_F(D_A_PREC, ch, prec, DG_AUDIO), DX_F(D_A_STOPPED, ch, stopped, DG_AUDIO),
+	DX_V(D_A_ALLOCQ, allocq, DG_AUDIO), DX_V(D_A_NEXTKEY, nextkey, DG_AUDIO), DX_V(D_ASC_UP, asc_up, DG_AUDIO),
+	DX_V(D_ASC_ON, asc_on, DG_AUDIO), DX_V(D_ASC_BM, asc_bm, DG_AUDIO), DX_V(D_ROM_VOL, rom_vol, DG_AUDIO),
+	DX_V(D_ROM_FIFO, rom_fifo, DG_AUDIO), DX_V(D_ASC_VOL, asc_vol, DG_AUDIO), DX_V(D_TIME_PACE, maud_time_pace, DG_AUDIO),
+	DX_V(D_SAMPLES, maud_samples_c, DG_AUDIO), DX_V(D_WRITES, maud_writes_c, DG_AUDIO), DX_V(D_LEVEL_EST, level_est, DG_AUDIO),
+	DX_V(D_PACE_ACC, pace_acc, DG_AUDIO), DX_V(D_SINCE, since, DG_AUDIO),
+	DX_P(D_FN_SNDVARIANT, macaudio_variant, DG_FUNC),
+};
+const struct dx_part dx_part_audio = { dx_audio, DX_N(dx_audio) };

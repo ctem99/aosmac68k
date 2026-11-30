@@ -183,7 +183,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot; the release test also
+tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -199,6 +199,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
 | release | Mac ROM, single image | make RELEASE=1 with the trace scan clean (binaries and image), Workbench screen = tests/ref/release.ppm.gz, no serial output |
+| hwprobe | Mac ROM | bench/hwprobe SYSTEM, CART, TEST and SCSI from S:User-Startup: the four reports in S:Probe, all 10 blitter patterns pass, serial.device answers afterwards, no [alert]/[exc] |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
@@ -212,6 +213,64 @@ files stay in out/tests/<test>.run1/. --update-refs stores new reference screens
 - release/v0.2: Kickstart 3.1 insert-disk screen (see its NOTES.md).
 - release/v0.3: v0.2 plus the serial give-up fix.
 - release/v0.4: Workbench 3.1 from a second SCSI disk (an HDF image as HD10_512.hda); see its NOTES.md.
+
+## Hardware probe
+
+bench/hwprobe/ builds HWProbe, an AmigaDOS command that reads, tests and measures the Mac hardware,
+the Kickstart extension and AmigaOS from the Shell. Build and install:
+
+    make hwprobe                                   # out/hwp/HWProbe
+    python3 -I bench/hwprobe/install.py <hdf>      # C:HWProbe on a Workbench volume image
+
+`HWProbe <command> [arguments] [switches]`. A probe set writes its report to S:Probe/<set>.txt
+(`TO=<file>` selects another file) and shows it in the Shell (`QUIET`: headings and failures only).
+Monitor commands show their output in the Shell (`TO=<file>`: also in that file). Ctrl-C ends a set.
+
+Monitor:
+
+| Command | Operation |
+|---|---|
+| `RB|RW|RL <addr> [count]` | Reads bytes, words or longs |
+| `WB|WW|WL <addr> <value> WRITE` | Writes a byte, word or long and reads it back |
+| `DUMP <addr> [length]` | Shows memory as hex and ASCII (256 bytes by default) |
+| `REGS VIA1|VIA2|SCC|ASC|SWIM|SCSI|DAFB|ALL` | Shows named registers |
+| `CPU` | Shows CACR, TC, ITT0/1, DTT0/1, URP/SRP, VBR, MMUSR, the stack pointers and SR, decoded |
+| `SCRIPT <file>` | Runs the commands of a file, one per line (`;` starts a comment line) |
+
+Addresses and values: decimal, `$hex` or `0xhex`. Every access goes through an access-fault trap
+(tc_TrapCode): an address without a device reads as "Not read: $address (access fault)". Registers
+whose read changes the chip are listed and not read: VIA T1C-L, T2C-L and SR (interrupt flags, ADB),
+the 53C96 FIFO and interrupt registers, the sound chip status `$804`, the SWIM data, mark, error and
+parameter registers. SCC read registers go through the WR0 pointer at IPL 7.
+
+Probe sets:
+
+| Set | Contents | Changes |
+|---|---|---|
+| `FLOPPY` | SWIM mode at entry, IWM-to-ISM switch, SWIM or SWIM2, ISM registers, the 16 status lines of both drives | controller mode, restored |
+| `FLOPPY MOTOR [CYL=n] [HEAD=n]` | also: motor on, tacho rate, recalibration, seek, MFM reads at setup `$28`/`$20` with HDSEL off/on (mark bytes, Amiga sector header or IBM ID after the first marks), capture in S:Probe/track_<cyl>_<head>.bin | moves the drive; never writes, never ejects |
+| `SOUND` | sound chip registers, extension mixer state, `$804` bits per 1 ms while the FIFOs are fed with silence (all at once, 22254, 11127, 44509 bytes/s; extension mixer held), the four set-ups of the extension (tones of 440, 554, 659, 880 Hz) | tones; set-up 1 restored |
+| `SERIAL [EXTLOOP]` | SCC read registers and baud rates, serial.device units, channel A internal loopback at 300-57600 baud (characters, errors, measured rate); `EXTLOOP`: the same through a loopback plug | channel A, only while serial.device unit 0 is closed; loader set-up restored |
+| `TIMERS` | VIA1 T1 latch, VIA2 T2, the extension tick, timer.device E-clock, CIA TOD, DateStamp over 1 s of VIA1 T2; timer.device requests; clock chip against the system time | none |
+| `ADB [SECS=n]` | Talk R3 of addresses 1-15 (handler IDs), then every Talk reply with data for n seconds (5 by default) | none |
+| `SCSI [FILES] [WRITETEST=<drawer> WRITE] [SIZE=KB]` | per ID 0-6: INQUIRY (vendor-specific bytes), unit serial number, TEST UNIT READY, REQUEST SENSE in words, READ CAPACITY, MODE SENSE pages (geometry, caching, Apple page `$30`, BlueSCSI page `$31`), READ(10) rate at 512 bytes, 8 KB and 64 KB per command with errors and retries, CMD_READ rate; BlueSCSI Toolbox (after page `$31`): capabilities, device types, working drawer, debug flag, CD images | none; `FILES`: shared file count and list (the firmware creates its shared drawer when absent); `WRITETEST`: writes, reads back and deletes HWProbe.tmp in the drawer |
+| `SCSI UNIT=id DEBUGLOG=0|1 NEXTCD=n WRITE` | Toolbox debug flag (`$D6`) and next CD image (`$D8`) of that ID | BlueSCSI settings |
+| `DAYNA [SCAN]` | DaynaPORT by INQUIRY (Dayna or AmigaNET, type 3): MAC address and counters (`$09`), current Wi-Fi network, BSSID, RSSI, channel (`$1C`/04), scan state and results (`$1C`/02, 03); `SCAN`: a new scan (`$1C`/01); SANA-II view through daynaport.device (device query, station address, global and type statistics, online state) | `SCAN`: Wi-Fi scan; opening daynaport.device |
+| `CACHE` | ALU loop, reads, writes and a copy timed on VIA1 T2: caches as found, data cache off, both off, the test buffer write-through and copyback | CACR and the buffer's page descriptors, restored |
+| `CART` | handoff page, boot settings, INTENA/INTREQ/DMACON/ADKCON, custom register cells, both copper lists decoded, CIA cells, the extension's counters and state per part (blitter, renderer, MMU, CIAs, Paula, audio.device, serial.device, ADB, joystick layer, SCSI), RAM chunks and reserved ranges, MMU translation ranges; the RAM log to S:Probe/RAMLog.txt | none |
+| `RAMLOG` | the RAM log ring to S:Probe/RAMLog.txt | none |
+| `SYSTEM` | exec (tasks with stack use, libraries, devices, resources, interrupt vectors and servers, memory), DOS list, screens, ChipRevBits0, display database, Picasso96 boards and modes | none |
+| `TEST [SIZE=KB]` | blitter patterns against a reference (copy, descending copy, minterm, fills, five lines), copper COPER timing (native display only), CIA timers against VIA1 T2, audio.device tone, Paula DMA tone with its interrupt rate, channel A loopback, free fast RAM test, SCSI read verify (two reads, READ(10) against CMD_READ) | tones; COP2LC restored; serial as SERIAL |
+| `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, SERIAL, ADB, SCSI, DAYNA, FLOPPY, CACHE, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
+
+Switches: `WRITE` (monitor writes, Toolbox settings, file write test), `FORCE` (Toolbox commands
+without page `$31`), `TO=<file>`, `QUIET`, `UNIT=<id>`, `SIZE=<KB>`, `SECS=<n>`, `CYL=<n>`, `HEAD=<n>`.
+
+The extension state comes from its diagnostic table (cart/diag.h; address in RTGINFO[15]): numbered
+cells only, the labels are in the probe's string table. ADB requests go through the extension's
+one-shot request byte; the replies come from its transaction log (cart/adb.c), so the probe never
+drives the VIA1 shift register itself. Reports hold numbers as read: under qemu the floppy status lines,
+the SCC loopback rate, the cache timings and the sound chip status bits do not show Quadra 800 behaviour.
 
 ## Bench
 
