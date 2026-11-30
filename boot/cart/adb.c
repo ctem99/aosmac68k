@@ -209,6 +209,26 @@ static void adb_input(const u8 *b, int len)
 	}
 }
 
+/* ---- transaction log and one-shot request (diagnostic table, diag.h) ----
+ * Every completed transaction goes into adb_log (command, data, bus timeout); a command byte the
+ * probe stores in adb_req is sent at the next idle point instead of the autopoll command, and its
+ * reply lands in the log (adb_input takes Talk R0 replies only). */
+#include "diag.h"
+extern volatile u32 ticks_c;
+struct dx_adb adb_log[DX_ADB_N];
+volatile u32 adb_log_n;
+volatile u8 adb_req;
+
+static void adb_logit(const u8 *b, int rlen)
+{
+	struct dx_adb *e = &adb_log[adb_log_n % DX_ADB_N];
+	int i, n = rlen > 1 ? rlen - 1 : 0;
+	if (n > 8) n = 8;
+	e->tick = ticks_c; e->cmd = b[0]; e->len = rlen ? (u8)n : 0xFF;
+	for (i = 0; i < n; i++) e->b[i] = b[1 + i];
+	adb_log_n++;
+}
+
 /* ---- via-macii port ---- */
 static enum { A_IDLE, A_SENDING, A_READING } astate;
 static u8 reply[16];
@@ -237,6 +257,7 @@ static u32 adb_idle_ticks;
 static void adb_idle_next(void)
 {
 	u8 addr = (u8)((last_poll_cmd >> 4) & 15), cmd, x;
+	if (adb_req) { cmd = adb_req; adb_req = 0; adb_start(cmd); return; }
 	if ((srq && last_cmd == last_poll_cmd) || (addr != 2 && addr != 3)) addr = addr == 2 ? 3 : 2;
 	cmd = (u8)((addr << 4) | 0x0c);                    /* Talk R0 */
 	if (cmd != last_cmd) { adb_start(cmd); return; }
@@ -249,6 +270,7 @@ static void adb_idle_next(void)
 void adb_tick(void)
 {
 	u8 addr;
+	if (adb_req && astate == A_IDLE) { addr = adb_req; adb_req = 0; adb_start(addr); return; }
 	/* ticks since the polled device last changed (autopoll replies keep the bus busy, so idle
 	 * time alone never runs out under qemu's 50 Hz autopoll) */
 	if (++adb_idle_ticks < 100 || astate != A_IDLE) return;
@@ -293,6 +315,7 @@ void adb_sr_int(void)
 			else {
 				astate = A_IDLE;
 				if (bus_timeout) rlen = 0;
+				adb_logit(reply, rlen);
 				if (rlen) { adb_replies_c++; adb_input(reply, rlen); }
 				break;
 			}
@@ -315,3 +338,17 @@ void adb_init(void)
 	last_cmd = 0;
 	adb_start(0x2c);                                       /* Talk R0, keyboard */
 }
+
+/* diagnostic table part (diag.h) */
+static const struct dx_ent dx_adb[] = {
+	DX_V(D_ADB_KEYS, adb_keys_c, DG_ADB), DX_V(D_ADB_MOUSE, adb_mouse_c, DG_ADB), DX_V(D_ADB_SR, adb_sr_c, DG_ADB),
+	DX_V(D_ADB_REPLIES, adb_replies_c, DG_ADB), DX_V(D_ADB_BTN, adb_btn_c, DG_ADB), DX_V(D_ADB_LAST_STATUS, adb_last_status, DG_ADB),
+	DX_V(D_ADB_LAST_STATE, adb_last_state, DG_ADB), DX_V(D_ADB_STATE, astate, DG_ADB), DX_V(D_ADB_LAST_POLL, last_poll_cmd, DG_ADB),
+	DX_V(D_MOUSE_X, mouse_x, DG_ADB), DX_V(D_MOUSE_Y, mouse_y, DG_ADB), DX_V(D_MOUSE_LEFT, mouse_left, DG_ADB),
+	DX_V(D_MOUSE_RIGHT, mouse_right, DG_ADB),
+	{ D_ADB_LOG, 0, DX_ADB_N, (u32)adb_log, sizeof(struct dx_adb), DG_ADB }, DX_V(D_ADB_LOG_N, adb_log_n, DG_ADB),
+	DX_V(D_ADB_REQ, adb_req, DG_ADB),
+	DX_V(D_JOY_ON, joy_on, DG_JOY), DX_V(D_JOY_LAYOUT, joy_layout, DG_JOY), DX_V(D_JOY_BITS, joy_bits, DG_JOY),
+	DX_A(D_JOY_KEYS, joy_keys, DG_JOY), DX_V(D_LL_CALLS, ll_calls_c, DG_JOY), DX_V(D_LL_BASE, ll_base, DG_JOY),
+};
+const struct dx_part dx_part_adb = { dx_adb, DX_N(dx_adb) };

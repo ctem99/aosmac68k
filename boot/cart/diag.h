@@ -1,0 +1,77 @@
+/* Cartridge diagnostic table, read by the hardware probe (bench/hwprobe/hwprobe.c, README.md "Hardware
+ * probe"). RTGINFO[15] ($00F7F13C, the handoff page of vecs.c) holds the address of struct dx_tab;
+ * 0 = no table. The table holds numbers only: an entry names a cell by id (enum dx_id below), and the
+ * probe's string table gives each id its label.
+ * Entry: size = bytes of one value (1, 2 or 4; 0 = an address: a function, a buffer, or a structure
+ * whose layout is fixed below), count = number of values, the first at addr, the next at
+ * addr + stride (struct arrays: one entry per field). Version 1. */
+#ifndef DIAG_H
+#define DIAG_H
+#define DX_MAGIC   0x44494147          /* 'DIAG' */
+#define DX_VERSION 1
+#define DX_SLOT    15                  /* RTGINFO index */
+
+struct dx_ent { unsigned short id; unsigned char size, count; unsigned int addr; unsigned short stride, grp; };
+struct dx_part { const struct dx_ent *ent; unsigned int n; };
+struct dx_tab { unsigned int magic; unsigned short version, nparts; struct dx_part part[8]; };
+
+/* virtual CIA timer (vecs.c struct ciat): run flag, last cell value, latch */
+struct dx_ciat { unsigned char run; unsigned short last, lat; };
+/* ADB transaction log entry (adb.c): VIA tick count, command byte, data length (0xFF = bus timeout),
+ * up to 8 data bytes */
+#define DX_ADB_N 64
+struct dx_adb { unsigned int tick; unsigned char cmd, len, b[8]; unsigned short pad; };
+
+enum dx_grp { DG_CHIP = 1, DG_RENDER, DG_SYS, DG_MEM, DG_CIA, DG_PAULA, DG_AUDIO, DG_SERIAL, DG_ADB, DG_JOY,
+              DG_LOG, DG_SCSI, DG_FUNC };
+
+enum dx_id {
+	D_NONE,
+	/* chip.c */
+	D_INTENA, D_INTREQ, D_DMACON, D_ADKCON, D_CHIPSET, D_BLITS, D_BIGBLITS, D_WFAULTS, D_CMFAULTS, D_TRFAULTS,
+	D_DIRTY_N, D_PAL_GEN, D_PTE_CUSTOM, D_MMU_PTR_NEXT, D_MMU_PT_NEXT,
+	/* vecs.c: renderer */
+	D_FRAMES, D_TICKS, D_RENDERS, D_RND_CLK, D_RND_ROWS, D_RND_FULL, D_RND_MAX, D_RENDER_DIV, D_CLUT_MODE,
+	D_CLUT_OWN, D_CLUT_DIRECT, D_FB, D_FBROW, D_FBW, D_FBH, D_FBDEPTH, D_COP_C2, D_LASTCOP, D_LASTC2,
+	D_LASTCON, D_LASTN, D_FIRSTP, D_LASTP, D_HAM, D_MULTI, D_SFM, D_DIRECT, D_EHB, D_GFXBASE, D_VPOS,
+	D_DISP_SR, D_RTG_OFF,
+	/* vecs.c: system */
+	D_HAVE_HW, D_DUAL_SCC, D_CONS_OFF, D_SCC_BASE, D_RAM_SIZE, D_FAST_LIMIT, D_EXC_COUNT, D_MACIRQ, D_L5,
+	D_ASC_IRQ_ST, D_ASC_DEAD, D_DEV_LOCK,
+	/* vecs.c: memory */
+	D_CK, D_CK_N, D_RES_LO, D_RES_HI, D_RES_N,
+	/* vecs.c: virtual CIAs */
+	D_CIA_TA_A, D_CIA_TB_A, D_CIA_TA_B, D_CIA_TB_B, D_CIA_MASK_A, D_CIA_MASK_B, D_CIA_PEND_A, D_CIA_PEND_B,
+	D_CIA_DELIV_A, D_CIA_DELIV_B, D_KEYS_DELIVERED, D_T2_ACC, D_CIA_ACC,
+	/* paula.c */
+	D_P_POS, D_P_END, D_P_PER, D_P_VOL, D_P_MODE, D_P_STARVED, D_P_MQR, D_P_MQW, D_PAULA_MIXER, D_PAULA_LAG,
+	D_AUD_IRQS, D_PAULA_UNDER,
+	/* devices/audio.c */
+	D_A_CUR, D_A_QH, D_A_PTR, D_A_LEN, D_A_IDX, D_A_STEP, D_A_VOL, D_A_CYCLES, D_A_KEY, D_A_PREC, D_A_STOPPED,
+	D_A_ALLOCQ, D_A_NEXTKEY, D_ASC_UP, D_ASC_ON, D_ASC_BM, D_ROM_VOL, D_ROM_FIFO, D_ASC_VOL, D_TIME_PACE,
+	D_SAMPLES, D_WRITES, D_LEVEL_EST, D_PACE_ACC, D_SINCE,
+	/* devices/serial.c */
+	D_S_ON, D_S_OPENS, D_S_BAUD, D_S_READLEN, D_S_STOPBITS, D_S_SERFLAGS, D_S_WR3, D_S_WR4, D_S_WR5, D_S_TC,
+	D_S_RBSIZE, D_S_RBH, D_S_RBT, D_S_ERR, D_S_OVR, D_S_RXOFF, D_S_TXOFF, D_S_STOPPED, D_S_RR0, D_UNIT1_OK,
+	D_DEF_BAUD, D_SER_RX, D_SER_TX,
+	/* adb.c */
+	D_ADB_KEYS, D_ADB_MOUSE, D_ADB_SR, D_ADB_REPLIES, D_ADB_BTN, D_ADB_LAST_STATUS, D_ADB_LAST_STATE,
+	D_ADB_STATE, D_ADB_LAST_POLL, D_MOUSE_X, D_MOUSE_Y, D_MOUSE_LEFT, D_MOUSE_RIGHT, D_ADB_LOG, D_ADB_LOG_N,
+	D_ADB_REQ, D_JOY_ON, D_JOY_LAYOUT, D_JOY_BITS, D_JOY_KEYS, D_LL_CALLS, D_LL_BASE,
+	/* vecs.c: RAM log */
+	D_BLOG_BUF, D_BLOG_POS, D_BLOG_SIZE,
+	/* scsi.c */
+	D_ESP_OK, D_NBOOTVOL,
+	/* functions */
+	D_FN_SNDVARIANT,
+	D_COUNT
+};
+
+/* entry initialisers: a variable, an array, a field of a struct array, a function or buffer address */
+#define DX_V(id, v, g)     { id, sizeof(v), 1, (unsigned int)&(v), 0, g }
+#define DX_A(id, a, g)     { id, sizeof((a)[0]), sizeof(a) / sizeof((a)[0]), (unsigned int)(a), sizeof((a)[0]), g }
+#define DX_F(id, a, f, g)  { id, sizeof((a)[0].f), sizeof(a) / sizeof((a)[0]), (unsigned int)&(a)[0].f, sizeof((a)[0]), g }
+#define DX_S(id, v, g)     { id, 0, 1, (unsigned int)&(v), sizeof(v), g }
+#define DX_P(id, p, g)     { id, 0, 1, (unsigned int)(p), 0, g }
+#define DX_N(a)            (sizeof(a) / sizeof((a)[0]))
+#endif
