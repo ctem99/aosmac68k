@@ -40,8 +40,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
              writes); then C:Floppy, bench/fdtest (trackdisk.device commands, DOS on DF1:), the disk
              written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
-  fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, DF0: an ADF of DH0:Floppies (boots,
-             written back in place across a restart), DF1: an ADF of the HFS boot partition's Floppies
+  fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
+             Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
+             restart), DF1: an ADF of the HFS boot partition's Floppies
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -616,22 +617,27 @@ def t_floppy(args, d):
 
 
 def t_fdmenu(args, d):
-    """Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: the ADF file
-    Floppies/hw.adf of the boot partition (bench/fdhw mode 3), DF1: Floppies/blank.adf of the Mac's HFS
-    boot partition; Use, Use, Boot. After the ColdReboot: 4 drives, DF0: boots and runs the hardware
-    test, which writes track 150 and restarts with the disk in the drive; that start writes the image
-    back into hw.adf in place, the disk boots again, finds its track 150 and ejects itself; Workbench."""
+    """Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File... opens
+    the file picker, which searches the Folder Floppies (hw.adf on DH0:, blank.adf on the Mac's HFS
+    boot partition), then with Subdirectories (also Floppies/Games/sub.adf), then the Whole Disk
+    (also far.adf in the root); hw.adf is chosen. DF1: Image File... searches the Whole Disk again
+    (the choice is kept) and takes the HFS blank.adf. Save (the search choice goes into the settings
+    block), Use, Boot. After the ColdReboot: 4 drives, DF0: boots and runs the hardware test, which
+    writes track 150 and restarts with the disk in the drive; that start writes the image back into
+    hw.adf in place, the disk boots again, finds its track 150 and ejects itself; Workbench."""
     fd = os.path.join(OUT, 'fdhw')
+    blank = os.path.join(fd, 'blank.adf')
     hdf = prep_hdf(args, d)
-    sh([XDF, hdf, 'makedir', 'Floppies'])
-    sh([XDF, hdf, 'write', os.path.join(fd, 'fdhw3.adf'), 'Floppies/hw.adf'])
+    for c in (['makedir', 'Floppies'], ['write', os.path.join(fd, 'fdhw3.adf'), 'Floppies/hw.adf'],
+              ['makedir', 'Floppies/Games'], ['write', blank, 'Floppies/Games/sub.adf'], ['write', blank, 'far.adf']):
+        sh([XDF, hdf] + c)
     img = boot_copy(d)
     hfs = os.path.join(d, 'hfs.img')
     with open(img, 'rb') as f:
         f.seek(96 * 512); part = f.read(8192 * 512)
     with open(hfs, 'wb') as f: f.write(part)
     env = dict(os.environ, HOME=d)
-    for c in (['hmount', hfs], ['hmkdir', ':Floppies'], ['hcopy', '-r', os.path.join(fd, 'blank.adf'), ':Floppies:blank.adf'], ['humount']):
+    for c in (['hmount', hfs], ['hmkdir', ':Floppies'], ['hcopy', '-r', blank, ':Floppies:blank.adf'], ['humount']):
         r = subprocess.run(c, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         check(r.returncode == 0, 'Not done: %s (%s)' % (' '.join(c[:2]), r.stdout.strip()))
     with open(hfs, 'rb') as f: part = f.read()
@@ -639,7 +645,7 @@ def t_fdmenu(args, d):
         f.seek(96 * 512); f.write(part)
     os.remove(hfs)
     shot = os.path.join(d, 'p.ppm')
-    with Q.Qemu('fdmenu', d, scsi(0, img) + scsi(1, hdf, snapshot=False)) as q:
+    with Q.Qemu('fdmenu', d, scsi(0, img, snapshot=False) + scsi(1, hdf, snapshot=False)) as q:
         check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
@@ -648,15 +654,41 @@ def t_fdmenu(args, d):
         time.sleep(1)
         check(q.click(215, 314, shot), 'Not clicked: Floppy Options...')
         time.sleep(3)
-        check(q.wait_log(r'Floppies drawers: 2 images', 10), 'Not found: the two ADF files of the Floppies drawers')
         check(q.click(98, 216, shot), 'Not clicked: 4 Drives')
-        check(q.click(330, 128, shot), 'Not clicked: DF0: cycle (hw.adf)')
-        for _ in range(2):
-            check(q.click(330, 162, shot), 'Not clicked: DF1: cycle (blank.adf)')
+        n = len(q.log())
+        check(q.click(330, 128, shot), 'Not clicked: DF0: cycle (Image File...)')
+        check(q.wait_log(r'\[fd\] search Floppies: 2 files\n', 30, start=n), 'Not found: Folder Floppies, 2 files')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'picker_folder.ppm'))
+        n = len(q.log())
+        check(q.click(343, 300, shot), 'Not clicked: Subdirectories')
+        check(q.wait_log(r'\[fd\] search Floppies with subdrawers: 3 files\n', 30, start=n), 'Not found: Floppies with Subdirectories, 3 files')
+        n = len(q.log())
+        check(q.click(98, 266, shot), 'Not clicked: Whole Disk')
+        check(q.wait_log(r'\[fd\] search \(whole disk\): 4 files\n', 60, start=n), 'Not found: Whole Disk, 4 files')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'picker_whole.ppm'))
+        check(q.click(100, 84, shot), 'Not clicked: hw.adf in the list')
+        n = len(q.log())
+        check(q.click(111, 355, shot), 'Not clicked: Use (file picker)')
+        check(q.wait_log(r'picked hw\.adf', 10, start=n), 'Not chosen: hw.adf')
+        time.sleep(1)
+        n = len(q.log())
+        check(q.click(330, 162, shot), 'Not clicked: DF1: cycle (Image File...)')
+        check(q.wait_log(r'\[fd\] search \(whole disk\): 4 files\n', 60, start=n), 'Not kept: Whole Disk')
+        time.sleep(1)
+        check(q.click(100, 114, shot), 'Not clicked: blank.adf in the list')
+        n = len(q.log())
+        check(q.click(111, 355, shot), 'Not clicked: Use (file picker)')
+        check(q.wait_log(r'picked blank\.adf', 10, start=n), 'Not chosen: blank.adf')
+        time.sleep(1)
         q.screendump(os.path.join(d, 'floppy_options.ppm'))
-        check(q.click(111, 355, shot), 'Not clicked: Use (Floppy Options)')
+        check(q.click(319, 355, shot), 'Not clicked: Save (Floppy Options)')
         check(q.wait_log(r'DF0: DH0:Floppies/hw\.adf', 20), 'Not loaded: DF0: from DH0:Floppies/hw.adf')
         check(q.wait_log(r'DF1: Mac:Floppies/blank\.adf', 20), 'Not loaded: DF1: from the HFS Floppies folder')
+        ms = q.wait_log(r'settings saved to block (\d+)', 20)
+        check(ms, 'Not saved: settings')
+        sblk = int(ms.group(1))
         time.sleep(1)
         check(q.click(111, 355, shot), 'Not clicked: Use (Hardware Options)')
         time.sleep(1)
@@ -678,8 +710,12 @@ def t_fdmenu(args, d):
     blk = 150 * 11
     want = bytes(((blk + i // 512) * 13 + i % 512 + 0x55) & 255 for i in range(11 * 512))
     check(data[blk * 512:(blk + 11) * 512] == want, 'Not written back: track 150 of Floppies/hw.adf')
+    with open(img, 'rb') as f:
+        f.seek(sblk * 512); blkp = f.read(512)
+    check(blkp[256:260] == b'PICK' and blkp[264] == 0x82 and blkp[266:275] == b'Floppies\0',
+          'Not saved: the search choice (%s)' % blkp[256:300].hex())
     os.remove(hdf); os.remove(img)
-    return '4 Drives, DF0: from DH0:Floppies (booted, written back in place), DF1: from the HFS Floppies folder'
+    return '4 Drives; picker: Folder 2, Subdirectories 3, Whole Disk 4 files, saved; DF0: DH0:Floppies/hw.adf booted, written back in place; DF1: HFS'
 
 
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),

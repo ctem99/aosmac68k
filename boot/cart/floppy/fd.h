@@ -42,6 +42,7 @@ struct fdrive {
 	u8  *adf;                    /* FD_ADF_SIZE bytes, 0 = no buffer */
 	u16 *mfm;                    /* FD_TRACK_WORDS words: the track under the head */
 	u32 counter;                 /* change counter (TD_CHANGENUM) */
+	u32 place[3];                /* FD_SRC_FFS: file header block; FD_SRC_HFS: the 3 extents (adffile.c) */
 	char name[FD_NAME_LEN];
 };
 extern struct fdrive fd[FD_UNITS];
@@ -69,6 +70,8 @@ int  fd_handoff_valid(void);
 u32  fd_handoff_flags(int u);
 u8  *fd_handoff_buf(int u);
 const char *fd_handoff_name(int u);
+const u32 *fd_handoff_place(int u);
+void fd_set_place(int u, const u32 *place);     /* where the disk's file lies (write-back) */
 int  fd_drives_setting(void);                    /* HWINFO[17] bits 20-22: drives 1-4 (0 = 2) */
 /* hooks from vecs.c / chip.c (weak there) */
 u8   fd_tick(u32 via_clocks);                    /* VIA tick, IPL 6: CIA-B ICR flags to raise (FLG) */
@@ -84,14 +87,7 @@ void scsi_close(struct scsireq *r);
 int  scsi_doio(struct scsireq *r, u16 cmd, u32 data, u32 len, u32 off);
 int  fd_insert_from(int u, int (*fill)(u8 *buf, void *arg), void (*name)(const u8 *buf, void *arg, char *out),
                     void *arg, int wp, int src, int srcid);
-/* adffile.c: ADF files in the Floppies drawer of the boot partitions, read before DOS runs */
-int  fdf_scan(void);                             /* number of ADF files found (at most FDF_MAX) */
-int  fdf_scan_dir(const char *drawer, u32 size); /* the same for any drawer and size (0: any) */
-int  fdf_blocks(int i, int (*f)(u32 i, u32 blk, void *arg), void *arg, int *unit, u32 *start);   /* file i's blocks in order */
-const char *fdf_label(int i);
-int  fdf_load(int u, int i, int wp);             /* into unit u; 0 = done */
-int  fdf_writeback(int u);                       /* a modified disk of unit u back into its file */
-#define FDF_MAX 16
+#include "fdf.h"                 /* adffile.c: files on the boot partitions before DOS */
 
 /* trackdisk.c */
 void fd_notify(int u);                           /* change interrupts of unit u (task context) */

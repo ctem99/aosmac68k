@@ -53,6 +53,7 @@
 #include <hardware/custom.h>
 #include <hardware/dmabits.h>
 #include "bm_gcc.h"
+#include "../floppy/fdf.h"
 
 
 /*****************************************************************************/
@@ -297,6 +298,18 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MSG_FD_SCSI            "SCSI ID "
 #define MSG_FD_WPROT           "Write Protected"
 #define MSG_FD_INFO            "(Drives: used at the next start)"
+#define MSG_FD_IMAGE           "Image File..."
+#define MSG_PK_ADF             "Floppy Disk Images"
+#define MSG_PK_SEARCH          "Search"
+#define MSG_PK_WHOLE           "Whole Disk"
+#define MSG_PK_FOLDER          "Folder"
+#define MSG_PK_SUBDIRS         "Subdirectories"
+#define MSG_PK_HEAD            "Name                              Size  Drawer"
+#define MSG_PK_SEARCHING       "Searching... %ld found"
+#define MSG_PK_FOUND           "%ld found"
+#define MSG_PK_NONE            "Nothing found"
+#define MSG_PK_STOPPED         "Search stopped after %ld seconds, %ld found: choose a Folder"
+#define MSG_PK_FULL            "Search stopped at %ld found: choose a Folder"
 #define MSG_MEM_TITLE          "Memory Options"
 #define MSG_MEM_INSTALLED      "Installed RAM"
 #define MSG_MEM_MAXIMUM        "Maximum (%s)"
@@ -400,6 +413,12 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define FD_DISK_ID            64      /* 64-67: DF0:-DF3: */
 #define FD_HW_ID              68      /* Hardware Options: Floppy Options... */
 #define FD_WPROT_ID           69
+#define PICK_USE_ID           80      /* file picker (FilePick) */
+#define PICK_CANCEL_ID        81
+#define PICK_LIST_ID          82
+#define PICK_SCOPE_ID         83
+#define PICK_FOLDER_ID        84
+#define PICK_SUBDIRS_ID       85
 #define MAIN_HWDIAG_ID        90      /* Hardware Diagnostic... (machine reports) */
 
 
@@ -1464,6 +1483,345 @@ char  sum[24];
     CompletePage(gd);
 }
 
+/* "Save": the settings block of the boot disk (bootcfg.h) through macscsi.device; 0 = done */
+static LONG SettingsIO(struct GlobalData *gd, UWORD cmd, ULONG *b)
+{
+struct MsgPort   *mp;
+struct IOStdReq  *io;
+LONG              err = -1;
+
+    if (!hwValid() || !HWINFO[23])
+        return -1;
+    if (mp = CreateMsgPort())
+    {
+        if (io = (struct IOStdReq *)CreateIORequest(mp,sizeof(struct IOStdReq)))
+        {
+            if (!OpenDevice("macscsi.device",HWINFO[16],(struct IORequest *)io,0))
+            {
+                io->io_Command = cmd;
+                io->io_Data    = b;
+                io->io_Length  = 512;
+                io->io_Offset  = HWINFO[23] * 512;
+                err = DoIO((struct IORequest *)io);
+                CloseDevice((struct IORequest *)io);
+            }
+            DeleteIORequest((struct IORequest *)io);
+        }
+        DeleteMsgPort(mp);
+    }
+    return err;
+}
+
+/* File picker: a page that finds files on the boot partitions before DOS runs (cart/floppy/
+ * adffile.c fdf_search: the AmigaDOS boot partition and the Mac's HFS boot partition) and returns
+ * the one chosen. A list passes its title, its default folder and its file test (struct PickSpec);
+ * the page offers Search Whole Disk or Folder (a path from the root, "/" between drawers; with or
+ * without Subdirectories). The search ends after FDF_SECS seconds, FDF_READS block reads or
+ * PICK_MAX files and says so. Each list's search choice (struct PickScope) is kept in the handoff
+ * page at $F7F700 across ColdReboot and saved by "Save" in the settings block from byte 256: [0]
+ * 'PICK', [1] ~(sum of the scope longs), then PICK_SLOTS scopes of 32 bytes: flags (bit 7 set, bit 0
+ * Folder, bit 1 Subdirectories), a pad byte, the folder (30 bytes, NUL-terminated). Slots: 0 floppy
+ * disk images. */
+#define PICK_MAX    500
+#define PICK_SLOTS  4
+#define PICK_MAGIC  0x5049434B             /* 'PICK' */
+#define PICK_TEXT   72
+struct PickScope { UBYTE ps_Flags, ps_Pad; char ps_Folder[30]; };
+struct PickRec   { ULONG pr_Magic, pr_Sum; struct PickScope pr_Scope[PICK_SLOTS]; };
+#define PICKREC ((struct PickRec *)0x00F7F700)
+struct PickSpec
+{
+    UBYTE   ps_Slot;                       /* its PickScope */
+    STRPTR  ps_Title;
+    STRPTR  ps_Folder;                     /* the default folder */
+    int   (*ps_Test)(const char *name, int n, unsigned int size);
+};
+
+static ULONG PickSum(const struct PickRec *pr)
+{
+const ULONG *l = (const ULONG *)pr->pr_Scope;
+ULONG        i, s = 0;
+
+    for (i = 0; i < sizeof(pr->pr_Scope) / 4; i++)
+        s += l[i];
+    return ~s;
+}
+
+/* the search choices: the handoff copy, else the saved ones, else none (defaults) */
+static struct PickRec *PickRecord(struct GlobalData *gd)
+{
+struct PickRec *pr = PICKREC;
+ULONG          *b;
+
+    if (pr->pr_Magic == PICK_MAGIC && pr->pr_Sum == PickSum(pr))
+        return pr;
+    memset(pr,0,sizeof(*pr));
+    if (b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR))
+    {
+        struct PickRec *s = (struct PickRec *)(b + 64);
+        if (!SettingsIO(gd,CMD_READ,b) && b[0] == 0x414F5343 && s->pr_Magic == PICK_MAGIC && s->pr_Sum == PickSum(s))
+            CopyMem(s,pr,sizeof(*pr));
+        FreeMem(b,512);
+    }
+    pr->pr_Magic = PICK_MAGIC;
+    pr->pr_Sum   = PickSum(pr);
+    return pr;
+}
+
+static struct fdfile    *pickFiles;
+static struct Node      *pickNodes;
+static char             *pickText;
+static UWORD            *pickOrder;
+static struct List       pickLabels;
+static struct Gadget    *pickGad[4];       /* list, Search, Folder, Subdirectories */
+static struct GlobalData *pickGD;
+static STRPTR            pickLabelsMX[] = { MSG_PK_WHOLE, MSG_PK_FOLDER, NULL };
+
+static VOID PickStatus(struct GlobalData *gd, STRPTR text)
+{
+    SetAPen(&screen->RastPort,0);
+    RectFill(&screen->RastPort,0,166,WIDTH - 1,179);
+    PutText(gd,text,0,175,WIDTH,1);
+}
+
+static VOID PickProgress(int found)
+{
+struct GlobalData *gd = pickGD;
+char t[48];
+
+    sprintf(t,MSG_PK_SEARCHING,(LONG)found);
+    PickStatus(gd,t);
+}
+
+static int PickCmp(const struct fdfile *a, const struct fdfile *b)   /* volume, drawer, name */
+{
+const char *p, *q;
+int         k;
+
+    if (a->kind != b->kind)
+        return a->kind < b->kind ? -1 : 1;
+    for (k = 0; k < 2; k++)
+    {
+        p = k ? a->name : a->dir;
+        q = k ? b->name : b->dir;
+        while (*p && ((*p | 0x20) == (*q | 0x20)))
+            p++, q++;
+        if ((*p | 0x20) != (*q | 0x20))
+            return (*p | 0x20) < (*q | 0x20) ? -1 : 1;
+    }
+    return 0;
+}
+
+static VOID PickSearch(struct GlobalData *gd, const struct PickSpec *ps, const struct PickScope *sc)
+{
+char   t[80], path[30];
+LONG   n, i, j, st;
+UWORD  x;
+const char *f = sc->ps_Folder;
+
+    GT_SetGadgetAttrs(pickGad[0],window,NULL,GTLV_Labels,~0,TAG_DONE);
+    NewList(&pickLabels);
+    for (i = 0; f[i] && f[i] != ':'; i++) ;                /* "DH0:Floppies" = "Floppies" */
+    if (f[i] == ':')
+        f += i + 1;
+    while (*f == '/')
+        f++;
+    for (i = 0; f[i] && i < 29; i++)
+        path[i] = f[i];
+    while (i > 0 && path[i - 1] == '/')
+        i--;
+    path[i] = 0;
+    pickGD = gd;
+    PickStatus(gd,"Searching...");
+    n  = fdf_search((sc->ps_Flags & 1) ? path : NULL,(sc->ps_Flags & 2) != 0,ps->ps_Test,pickFiles,PICK_MAX,PickProgress);
+    st = fdf_stopped();
+    for (i = 0; i < n; i++)                                /* sorted: insertion into pickOrder */
+    {
+        for (j = i; j > 0 && PickCmp(&pickFiles[pickOrder[j - 1]],&pickFiles[i]) > 0; j--)
+            pickOrder[j] = pickOrder[j - 1];
+        pickOrder[j] = (UWORD)i;
+    }
+    for (i = 0; i < n; i++)
+    {
+        const struct fdfile *e = &pickFiles[x = pickOrder[i]];
+        char *s = pickText + i * PICK_TEXT;
+        sprintf(s,"%-30s%8ld KB  %s%s",(ULONG)e->name,(LONG)((e->size + 1023) >> 10),(ULONG)fdf_volume(e),(ULONG)e->dir);
+        pickNodes[i].ln_Name = s;
+        AddTail(&pickLabels,&pickNodes[i]);
+    }
+    GT_SetGadgetAttrs(pickGad[0],window,NULL,GTLV_Labels,&pickLabels,GTLV_Selected,~0,GTLV_Top,0,TAG_DONE);
+    if (st == FDF_STOP_TIME || st == FDF_STOP_READS)
+        sprintf(t,MSG_PK_STOPPED,(LONG)FDF_SECS,n);
+    else if (st == FDF_STOP_FULL)
+        sprintf(t,MSG_PK_FULL,n);
+    else if (n)
+        sprintf(t,MSG_PK_FOUND,n);
+    else
+        strcpy(t,MSG_PK_NONE);
+    PickStatus(gd,t);
+}
+
+static VOID PickGhost(struct GlobalData *gd, const struct PickScope *sc)
+{
+    GT_SetGadgetAttrs(pickGad[2],window,NULL,GA_Disabled,!(sc->ps_Flags & 1),TAG_DONE);
+    GT_SetGadgetAttrs(pickGad[3],window,NULL,GA_Disabled,!(sc->ps_Flags & 1),TAG_DONE);
+}
+
+/* the picker page until Use (TRUE, the file in *out) or Cancel; the caller builds its page again */
+static BOOL FilePick(struct GlobalData *gd, const struct PickSpec *ps, struct fdfile *out)
+{
+struct NewGadget     ng;
+struct IntuiMessage *msg;
+struct PickRec      *pr = PickRecord(gd);
+struct PickScope     sc = pr->pr_Scope[ps->ps_Slot];
+struct Gadget       *gad;
+ULONG                class, size;
+UWORD                code;
+LONG                 sel = -1, done = -1;
+UBYTE               *mem;
+
+    if (!(sc.ps_Flags & 0x80))                             /* not set: Folder, the list's default */
+    {
+        sc.ps_Flags = 0x81;
+        strcpy(sc.ps_Folder,ps->ps_Folder);
+    }
+    size = PICK_MAX * (sizeof(struct fdfile) + sizeof(struct Node) + PICK_TEXT + sizeof(UWORD));
+    if (!(mem = AllocMem(size,MEMF_PUBLIC | MEMF_CLEAR)))
+        return FALSE;
+    pickFiles = (struct fdfile *)mem;
+    pickNodes = (struct Node *)(pickFiles + PICK_MAX);
+    pickText  = (char *)(pickNodes + PICK_MAX);
+    pickOrder = (UWORD *)(pickText + PICK_MAX * PICK_TEXT);
+    NewList(&pickLabels);
+
+    PreparePage(gd,&ng,ps->ps_Title);
+    ng.ng_LeftEdge   = 68;
+    ng.ng_GadgetText = MSG_GFX_USE;
+    ng.ng_GadgetID   = PICK_USE_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+    ng.ng_LeftEdge   = 471;
+    ng.ng_GadgetText = MSG_GFX_CANCEL;
+    ng.ng_GadgetID   = PICK_CANCEL_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    PutText(gd,MSG_PK_HEAD,24,28,-1,2);
+    ng.ng_LeftEdge   = 20;
+    ng.ng_TopEdge    = 31;
+    ng.ng_Width      = 600;
+    ng.ng_Height     = 92;
+    ng.ng_GadgetText = NULL;
+    ng.ng_GadgetID   = PICK_LIST_ID;
+    pickGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,LISTVIEW_KIND,
+                                      GTLV_Labels,       &pickLabels,
+                                      GTLV_ShowSelected, NULL,
+                                      TAG_DONE);
+
+    ng.ng_LeftEdge   = 90;
+    ng.ng_TopEdge    = 138;
+    ng.ng_Width      = 87;
+    ng.ng_Height     = 14;
+    ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_PK_SEARCH;
+    ng.ng_GadgetID   = PICK_SCOPE_ID;
+    pickGad[1] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
+                                      GTMX_Labels,     pickLabelsMX,
+                                      GTMX_TitlePlace, PLACETEXT_ABOVE,
+                                      GTMX_Spacing,    5,
+                                      GTMX_Active,     sc.ps_Flags & 1,
+                                      TAG_DONE);
+
+    ng.ng_LeftEdge   = 330;
+    ng.ng_TopEdge    = 132;
+    ng.ng_Width      = 240;
+    ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_PK_FOLDER;
+    ng.ng_GadgetID   = PICK_FOLDER_ID;
+    pickGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,STRING_KIND,
+                                      GTST_String,     sc.ps_Folder,
+                                      GTST_MaxChars,   29,
+                                      GA_Disabled,     !(sc.ps_Flags & 1),
+                                      TAG_DONE);
+
+    ng.ng_TopEdge    = 150;
+    ng.ng_Width      = 26;
+    ng.ng_Height     = 11;
+    ng.ng_Flags      = PLACETEXT_RIGHT;
+    ng.ng_GadgetText = MSG_PK_SUBDIRS;
+    ng.ng_GadgetID   = PICK_SUBDIRS_ID;
+    pickGad[3] = gd->gd_LastAdded = BMCreateGadget(gd,CHECKBOX_KIND,
+                                      GTCB_Checked,    (sc.ps_Flags & 2) != 0,
+                                      GA_Disabled,     !(sc.ps_Flags & 1),
+                                      TAG_DONE);
+    ng.ng_Width      = 87;
+    ng.ng_Height     = 14;
+    CompletePage(gd);
+    PickSearch(gd,ps,&sc);
+
+    while (done < 0)
+    {
+        WaitPort(window->UserPort);
+        while (done < 0 && (msg = GT_GetIMsg(window->UserPort)))
+        {
+            class = msg->Class;
+            code  = msg->Code;
+            gad   = msg->IAddress;
+            GT_ReplyIMsg(msg);
+            if (class == IDCMP_GADGETDOWN && gad && gad->GadgetID == PICK_SCOPE_ID)
+            {
+                sc.ps_Flags = (sc.ps_Flags & ~1) | (code ? 1 : 0);
+                PickGhost(gd,&sc);
+                PickSearch(gd,ps,&sc);
+                sel = -1;
+            }
+            else if (class == IDCMP_GADGETUP) switch (gad->GadgetID)
+            {
+                case PICK_LIST_ID    : sel = code;
+                                       break;
+
+                case PICK_FOLDER_ID  : strcpy(sc.ps_Folder,((struct StringInfo *)gad->SpecialInfo)->Buffer);
+                                       PickSearch(gd,ps,&sc);
+                                       sel = -1;
+                                       break;
+
+                case PICK_SUBDIRS_ID : sc.ps_Flags ^= 2;
+                                       PickSearch(gd,ps,&sc);
+                                       sel = -1;
+                                       break;
+
+                case PICK_USE_ID     : if (sel >= 0 && sel < PICK_MAX)
+                                       {
+                                           const struct fdfile *e = &pickFiles[pickOrder[sel]];
+                                           CopyMem((APTR)e,out,sizeof(*out));
+                                           done = 1;
+                                       }
+                                       break;
+
+                case PICK_CANCEL_ID  : done = 0;
+                                       break;
+            }
+        }
+    }
+    pr->pr_Scope[ps->ps_Slot] = sc;                        /* kept for the next search and "Save" */
+    pr->pr_Sum = PickSum(pr);
+    GT_SetGadgetAttrs(pickGad[0],window,NULL,GTLV_Labels,~0,TAG_DONE);
+    FreeMem(mem,size);
+    if (done)
+    {
+        puts_("[bootmenu] picked ");
+        puts_(out->name);
+        puts_("\n");
+    }
+    return (BOOL)done;
+}
+
+/* Floppy disk images: ".adf" or 901120 bytes */
+static int AdfTest(const char *name, int n, unsigned int size)
+{
+    return size == 901120 || (n > 4 && name[n - 4] == '.' && (name[n - 3] | 0x20) == 'a' &&
+                              (name[n - 2] | 0x20) == 'd' && (name[n - 1] | 0x20) == 'f');
+}
+static const struct PickSpec adfPick = { 0, MSG_PK_ADF, "Floppies", AdfTest };
+
 /* Floppy Options (cart/floppy/): the number of drives (HWINFO[17] bits 20-22, bootcfg.h; used at the
  * next start, when disk.resource reads the drive IDs) and the disk in each drive: the one in it, No
  * Disk, the image of a SCSI disk of 1760 blocks (trackdisk.c fd_scsi_images) or an ADF file of a
@@ -1474,19 +1832,22 @@ extern void fd_menu_eject(int u);
 extern void fd_menu_protect(int u, int wp);
 extern int  fd_load_scsi(int u, int id, int wp);
 extern ULONG fd_scsi_images(void);
-extern int  fdf_scan(void);
-extern const char *fdf_label(int i);
-extern int  fdf_load(int u, int i, int wp);
 static STRPTR         fdDriveLabels[] = { "1 Drive", "2 Drives", "3 Drives", "4 Drives", NULL };
-#define FD_ENTRIES 26                       /* the disk in it, No Disk, 7 SCSI IDs, 16 files, NULL */
+#define FD_ENTRIES 12                       /* the disk in it, No Disk, 7 SCSI IDs, the file chosen, Image File..., NULL */
+#define FD_PICKED  (-4)
+#define FD_PICKER  (-3)
 static STRPTR         fdLabels[4][FD_ENTRIES];
 static char           fdText[4][2][32];
 static char           fdScsiText[7][12];
-static WORD           fdChoice[4][FD_ENTRIES];   /* per entry: -2 the disk in it, -1 No Disk, 0-6 SCSI ID, 100 + file */
+static WORD           fdChoice[4][FD_ENTRIES];   /* per entry: -2 the disk in it, -1 No Disk, 0-6 SCSI ID, FD_PICKED, FD_PICKER */
 static struct Gadget *fdGad[9];
 static ULONG          fdScsi;
-static int            fdFiles;
 static BOOL           fdScanned;
+static struct fdfile  fdPicked[4];       /* the file chosen with Image File... (not yet in the drive) */
+static BOOL           fdHasPick[4];
+static ULONG          fdActive[4];       /* the cycles' entries before Image File... */
+static ULONG          fdKeep[9];         /* the page's choices across the picker (FdKeep) */
+static BOOL           fdKept;
 
 static VOID FdPage(struct GlobalData *gd)
 {
@@ -1499,7 +1860,6 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
     if (!fdScanned)
     {
         fdScsi    = fd_scsi_images();             /* opens macscsi.device units 0-6: once per menu */
-        fdFiles   = fdf_scan();                   /* the Floppies drawers of the boot partitions */
         fdScanned = TRUE;
     }
     for (id = 0; id < 7; id++)
@@ -1518,12 +1878,13 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
                                       GTMX_Labels,     fdDriveLabels,
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     (d >= 1 && d <= 4 ? d : 2) - 1,
+                                      GTMX_Active,     fdKept ? fdKeep[0] : (d >= 1 && d <= 4 ? d : 2) - 1,
                                       TAG_DONE);
 
     for (u = 0; u < 4; u++)
     {
         int fl = fd_menu_info(u,fdText[u][0],sizeof(fdText[u][0]));
+        ULONG act = 0;
         n = 0;
         if (fl & 2) { fdLabels[u][n] = fdText[u][0]; fdChoice[u][n++] = -2; }
         if (fl & 1)
@@ -1531,13 +1892,19 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
             fdLabels[u][n] = MSG_FD_NODISK; fdChoice[u][n++] = -1;
             for (id = 0; id < 7; id++)
                 if ((fdScsi >> id) & 1) { fdLabels[u][n] = fdScsiText[id]; fdChoice[u][n++] = (WORD)id; }
-            for (id = 0; id < (ULONG)fdFiles && n < FD_ENTRIES - 1; id++)
+            if (fdHasPick[u])
             {
-                fdLabels[u][n] = (STRPTR)fdf_label((int)id); fdChoice[u][n++] = (WORD)(100 + id);
+                if (fdKept && fdKeep[1 + u] == (ULONG)FD_PICKED)
+                    act = n;
+                fdLabels[u][n] = fdPicked[u].name; fdChoice[u][n++] = FD_PICKED;
             }
+            fdLabels[u][n] = MSG_FD_IMAGE; fdChoice[u][n++] = FD_PICKER;
         }
         else { fdLabels[u][n] = MSG_FD_NODRIVE; fdChoice[u][n++] = -1; }
         fdLabels[u][n] = NULL;
+        if (fdKept && fdKeep[1 + u] < n && fdChoice[u][fdKeep[1 + u]] != FD_PICKER)
+            act = fdKeep[1 + u];
+        fdActive[u] = act;
 
         ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
         ng.ng_LeftEdge   = 236;
@@ -1547,7 +1914,7 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
         ng.ng_GadgetID   = FD_DISK_ID + u;
         fdGad[1 + u] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
                                       GTCY_Labels,     fdLabels[u],
-                                      GTCY_Active,     0,
+                                      GTCY_Active,     act,
                                       GA_Disabled,     !(fl & 1),
                                       TAG_DONE);
 
@@ -1557,10 +1924,11 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
         ng.ng_GadgetText = MSG_FD_WPROT;
         ng.ng_GadgetID   = FD_WPROT_ID;
         fdGad[5 + u] = gd->gd_LastAdded = BMCreateGadget(gd,CHECKBOX_KIND,
-                                      GTCB_Checked,    (fl & 4) != 0,
+                                      GTCB_Checked,    fdKept ? fdKeep[5 + u] : (fl & 4) != 0,
                                       GA_Disabled,     !(fl & 1),
                                       TAG_DONE);
     }
+    fdKept = FALSE;
     ng.ng_Width = 87;
     PutText(gd,MSG_FD_INFO,0,153,WIDTH,1);
     DrawBevelBox(&screen->RastPort,60,52,535,84,
@@ -1588,13 +1956,48 @@ char  name[32];
         GT_GetGadgetAttrs(fdGad[5 + u],window,NULL,GTCB_Checked,&w,TAG_DONE);
         if (c < FD_ENTRIES && fdChoice[u][c] == -1)
             fd_menu_eject(u);
-        else if (c < FD_ENTRIES && fdChoice[u][c] >= 100)
-            fdf_load(u,fdChoice[u][c] - 100,w != 0);
+        else if (c < FD_ENTRIES && fdChoice[u][c] == FD_PICKED)
+            fdf_load(u,&fdPicked[u],w != 0);
         else if (c < FD_ENTRIES && fdChoice[u][c] >= 0)
             fd_load_scsi(u,fdChoice[u][c],w != 0);
         if (fd_menu_info(u,name,sizeof(name)) & 2)
             fd_menu_protect(u,w != 0);
     }
+}
+
+/* a drive's cycle: Image File... opens the file picker; the page comes back with the file chosen */
+static VOID FdCycle(struct GlobalData *gd, ULONG u, UWORD code)
+{
+ULONG i;
+
+    if (u >= 4 || code >= FD_ENTRIES || fdChoice[u][code] != FD_PICKER)
+    {
+        if (u < 4)
+            fdActive[u] = code;
+        return;
+    }
+    GT_GetGadgetAttrs(fdGad[0],window,NULL,GTMX_Active,&fdKeep[0],TAG_DONE);
+    for (i = 0; i < 4; i++)
+    {
+        fdKeep[1 + i] = fdActive[i];
+        fdKeep[5 + i] = 0;
+        GT_GetGadgetAttrs(fdGad[5 + i],window,NULL,GTCB_Checked,&fdKeep[5 + i],TAG_DONE);
+    }
+    if (FilePick(gd,&adfPick,&fdPicked[u]))
+    {
+        fdHasPick[u]  = TRUE;
+        fdKeep[1 + u] = (ULONG)FD_PICKED;
+    }
+    fdKept = TRUE;
+    FdPage(gd);
+}
+
+static VOID FdDone(VOID)
+{
+ULONG u;
+
+    for (u = 0; u < 4; u++)
+        fdHasPick[u] = FALSE;
 }
 
 static VOID HwUse(struct GlobalData *gd)
@@ -1858,12 +2261,14 @@ static const char tag[] = "Boot settings (Early Startup Control)";
 #else
 static const char tag[] = "aos31mac68k boot settings (Early Startup Control)";
 #endif
-struct MsgPort   *mp;
-struct IOStdReq  *io;
 ULONG            *b, i, l, s = 0, s2 = 0, lba = HWINFO[23];
 LONG              err = -1;
+struct PickRec   *pr;
 
-    if (!hwValid() || !lba || !(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
+    if (!hwValid() || !lba)
+        return;
+    pr = PickRecord(gd);                     /* the file pickers' search choices (read first) */
+    if (!(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
         return;
     b[0] = 0x414F5343;                     /* 'AOSC', version 3 */
     b[1] = 3;
@@ -1886,23 +2291,8 @@ LONG              err = -1;
         s2 += b[i];
     b[15] = ~s2;
     CopyMem((APTR)tag,(UBYTE *)b + 64,sizeof(tag));
-    if (mp = CreateMsgPort())
-    {
-        if (io = (struct IOStdReq *)CreateIORequest(mp,sizeof(struct IOStdReq)))
-        {
-            if (!OpenDevice("macscsi.device",HWINFO[16],(struct IORequest *)io,0))
-            {
-                io->io_Command = CMD_WRITE;
-                io->io_Data    = b;
-                io->io_Length  = 512;
-                io->io_Offset  = lba * 512;
-                err = DoIO((struct IORequest *)io);
-                CloseDevice((struct IORequest *)io);
-            }
-            DeleteIORequest((struct IORequest *)io);
-        }
-        DeleteMsgPort(mp);
-    }
+    CopyMem(pr,b + 64,sizeof(*pr));
+    err = SettingsIO(gd,CMD_WRITE,b);
     FreeMem(b,512);
     puts_(err ? "[bootmenu] settings not saved, error " : "[bootmenu] settings saved to block ");
     dec_(err ? (ULONG)-err : lba);
@@ -1997,11 +2387,19 @@ STRPTR               state;
 
                     case FD_SAVE_ID      : FdUse(gd);
                                            SaveSettings(gd);
+                                           FdDone();
                                            HwPage(gd);
                                            break;
 
                     case FD_USE_ID       : FdUse(gd);
-                    case FD_CANCEL_ID    : HwPage(gd);
+                    case FD_CANCEL_ID    : FdDone();
+                                           HwPage(gd);
+                                           break;
+
+                    case FD_DISK_ID      :
+                    case FD_DISK_ID + 1  :
+                    case FD_DISK_ID + 2  :
+                    case FD_DISK_ID + 3  : FdCycle(gd,gad->GadgetID - FD_DISK_ID,icode);
                                            break;
 
                     case MEM_SAVE_ID     : MemUse(gd);

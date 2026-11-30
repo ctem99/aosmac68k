@@ -65,6 +65,8 @@
 	__asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[b],%%a6\n\tjsr -444(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(_res), "+r"(_r0), "+r"(_r1) : [b] "a"(_b) : "d1", "memory", "cc"); (UWORD)_res; })
 #define Move(_p0, _p1, _p2) ({ ULONG _v0 = (ULONG)(_p0); ULONG _v1 = (ULONG)(_p1); ULONG _v2 = (ULONG)(_p2); void *_b = (void *)(GfxBase); register ULONG _r0 __asm__("a1") = _v0; register ULONG _r2 __asm__("d1") = _v2; register ULONG _res __asm__("d0") = _v1; \
 	__asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[b],%%a6\n\tjsr -240(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(_res), "+r"(_r0), "+r"(_r2) : [b] "a"(_b) : "a0", "memory", "cc"); (void)0; })
+#define RectFill(_p0, _p1, _p2, _p3, _p4) ({ ULONG _v0 = (ULONG)(_p0); ULONG _v1 = (ULONG)(_p1); ULONG _v2 = (ULONG)(_p2); ULONG _v3 = (ULONG)(_p3); ULONG _v4 = (ULONG)(_p4); void *_b = (void *)(GfxBase); register ULONG _r0 __asm__("a1") = _v0; register ULONG _r2 __asm__("d1") = _v2; register ULONG _r3 __asm__("d2") = _v3; register ULONG _r4 __asm__("d3") = _v4; register ULONG _res __asm__("d0") = _v1; \
+	__asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[b],%%a6\n\tjsr -306(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(_res), "+r"(_r0), "+r"(_r2) : "r"(_r3), "r"(_r4), [b] "a"(_b) : "a0", "memory", "cc"); (void)0; })
 #define SetAPen(_p0, _p1) ({ ULONG _v0 = (ULONG)(_p0); ULONG _v1 = (ULONG)(_p1); void *_b = (void *)(GfxBase); register ULONG _r0 __asm__("a1") = _v0; register ULONG _res __asm__("d0") = _v1; \
 	__asm__ volatile("move.l %%a6,-(%%sp)\n\tmove.l %[b],%%a6\n\tjsr -342(%%a6)\n\tmove.l (%%sp)+,%%a6" : "+r"(_res), "+r"(_r0) : [b] "a"(_b) : "d1", "a0", "memory", "cc"); (void)0; })
 #define SetChipRev(_p0) ({ ULONG _v0 = (ULONG)(_p0); void *_b = (void *)(GfxBase);  register ULONG _res __asm__("d0") = _v0; \
