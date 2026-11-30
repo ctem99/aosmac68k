@@ -41,6 +41,18 @@ void paula_render(s16 *l, s16 *r, int n);        /* add n samples at 22254.5 Hz 
 extern u8 paula_mixer;
 extern u32 aud_irqs_c, paula_under_c;
 
+/* private vector table (vbr.c): the CPU's table, the Amiga table programs see, the dispatch to a
+ * program's own autovector (cart.S l6_handler) */
+extern u32 vbr_tab[], vbr_init_tab[], vbr_exec_tab[], vbr_fault_c;
+extern volatile u32 *vbr_w, *vbr_amiga;
+extern volatile u16 disp_sr, disp_vec;
+extern u32 disp_prog;
+void vbr_init(void);
+void vbr_set(int n, u32 handler);
+void vbr_wrote(int n, u32 v);
+void vbr_adopt(u32 table);
+int  vbr_ours(int n, u32 v);
+
 #define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2 */
 /* Debug console (vecs.c). RELEASE: each call reduces to the evaluation of its arguments, so no log
  * text reaches the binary. */

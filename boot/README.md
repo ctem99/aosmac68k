@@ -121,6 +121,36 @@ the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting M
 disk (would need the Mac's SCSI probing and xPRAM startup device written from the Amiga side, then
 a jump back into the Mac ROM), CD32 pad serial protocol (programs clocking the pad themselves).
 
+## Vector table and interrupts of programs
+
+The CPU runs on the cartridge's own vector table (VBR = vbr_tab, cart/vbr.c); programs see "the Amiga
+table", at address 0 as on a 68000.
+
+- Slots of the cartridge: access fault (2) and trace (9) for the custom-chip and CIA write trap, the
+  error vectors 3-8, 10, 11, 14 and 24 (an exception is reported on the console while the Amiga table
+  still holds exec's handler for it, then goes on to the Amiga table's handler), and the Mac interrupt
+  levels: 5 (sound chip), 6 (VIA1 tick) and, on the real Mac, 1-4. Every other slot jumps to the same
+  slot of the Amiga table, with the exception frame unchanged.
+- Amiga interrupt level n: while the Amiga table holds exec's handler at $60 + 4n, the interrupt goes
+  through exec's IntVects; when a program put its own handler there, that handler is entered as the
+  CPU enters an autovector (format 0 frame, vector offset $60 + 4n, the SR of the interrupted code
+  stacked, the level's IPL; EXTER at IPL 5 so the VIA1 tick can nest).
+- Writes into vbr_tab (a program that reads VBR with MOVEC and writes, say, $6C(VBR)): the page is
+  write protected; each long written goes into the same slot of the Amiga table and vbr_tab keeps its
+  value. Writing back a value read from vbr_tab restores the handler the Amiga table had at start.
+- A program that moves VBR to a table of its own (MOVEC to VBR, e.g. 68040.library): the next VIA1
+  tick adopts that table as the Amiga table and sets VBR back to vbr_tab; slots of the new table that
+  hold the cartridge's values get the previous Amiga table's handlers. This needs the new table to send
+  level 6 to the cartridge (a copy of the table found does); a new table with its own handler at $78
+  cannot be caught (MOVEC is not trapped).
+- Hooks for programs that manage vectors themselves (cart/vecs.h): vbr_amiga (the Amiga table),
+  vbr_adopt(table), vbr_ours(slot, value), vbr_tab.
+- The interrupt and exception handlers run their C code on a 16 KB stack of their own (cart.S
+  ISTACK); only the exception frame and 16 bytes of registers go on the interrupted stack.
+- Limits: a handler entered through a frame a program builds by hand for a 68000 (6 bytes, then RTE)
+  fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
+  installed through vbr_tab, loops.
+
 ## Shut Down
 
 `make shutdown` builds out/ShutDown; `python3 -I amiga/install.py <hdf>` puts it on a Workbench
