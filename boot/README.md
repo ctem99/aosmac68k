@@ -160,8 +160,10 @@ table", at address 0 as on a 68000.
 
 ## WHDLoad
 
-`python3 -I amiga/whdload.py <hdf>` sets two options in S:WHDLoad.prefs of a volume image (WHDLoad
-18.2 reads the file at every start; tool types and CLI arguments still override it):
+`python3 -I amiga/whdload.py <hdf>` sets two WHDLoad options on a volume image: NoMMU in
+S:WHDLoad.prefs (read at every WHDLoad start), and NoMMU and NoVBRMove as tool types of every project
+icon whose default tool is WHDLoad (WHDLoad 18.2 rejects NoVBRMove in S:WHDLoad.prefs: "error parsing
+global configuration file"). A game started from a Shell needs NoVBRMove on the command line.
 
 - NoMMU: WHDLoad leaves the MMU as it finds it ("ignore MMU"). With its own translation tables
   ("use MMU", the 68040 default) the custom-chip and CIA pages are plain memory and the write trap,
