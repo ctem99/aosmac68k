@@ -39,3 +39,7 @@ joytest
 agatest
 HWINFO
 RTGINFO
+[fd]
+[fdhw]
+[fdtest]
+[cputest]

@@ -9,6 +9,7 @@ exec (DESIGN.md D3, D4).
 | ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition | Mac ROM (SuperMario StartBoot.a) |
 | stage 1 | Boot blocks: 32-bit mode check, NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method) | stage1.S |
 | stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy, jump $F800D2 | stage2.c, stage2.S |
+| trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see "Floppy drives") | cart/floppy/ |
 | macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
 | cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables for the low 16 MB and every RAM chunk, all RAM outside the reserved ranges as fast RAM, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
 
@@ -121,6 +122,79 @@ ColdReboot works: the early hook enters exec like a cold boot and refits the Kic
 the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting Mac OS from another
 disk (would need the Mac's SCSI probing and xPRAM startup device written from the Amiga side, then
 a jump back into the Mac ROM), CD32 pad serial protocol (programs clocking the pad themselves).
+
+## Floppy drives
+
+There is no floppy hardware; DF0:-DF3: are disk images of 880 KB (ADF, 901120 bytes) in RAM
+(cart/floppy/).
+
+- trackdisk.device (cart/floppy/trackdisk.c) replaces Kickstart's: the same commands, errors and public
+  unit structure (CMD_READ/WRITE, TD_FORMAT, TD_RAWREAD/TD_RAWWRITE with MFM, TD_MOTOR, TD_SEEK,
+  TD_CHANGENUM, TD_CHANGESTATE, TD_PROTSTATUS, TD_GETDRIVETYPE, TD_GETNUMTRACKS, TD_GETGEOMETRY,
+  TD_REMOVE, TD_ADDCHANGEINT/TD_REMCHANGEINT, TD_EJECT, the ETD_ forms, TD_READ64 etc. and
+  NSCMD_DEVICEQUERY). Sector I/O is a copy from or to the image. A disk change (insert, eject, write
+  protection) counts the change counter and runs the change interrupts at once.
+- Kickstart's disk.resource stays. It reads the drive IDs from the emulated lines, strap mounts DFn:
+  for each drive, and trackdisk.device allocates a unit with AllocUnit as Kickstart's does.
+- Drives: DF0: and DF1: (HWINFO[17] bits 20-22: 1-4 drives; 0 = 2).
+- Programs that drive the hardware themselves (trackloaders) find the lines and Paula's disk DMA
+  (cart/floppy/drive.c). CIA-B PRB /MTR, /SELn, /SIDE, DIR and /STEP move the heads; CIA-A PRA /RDY
+  (with the drive ID), /TK0, /WPRO and /CHNG answer, also at the PRA address mirrors. CIA-B FLG is the
+  index pulse, once a revolution (200 ms). DSKLEN (two writes), DSKPT, DSKSYNC, ADKCON WORDSYNC, DSKBYTR,
+  DSKBLK and DSKSYN work on AmigaDOS MFM tracks generated from the image: sync $4489, headers and
+  sums as trackdisk writes them, 6250 words a track. A DMA write is decoded back into the image
+  (every sector with correct sums). DMA runs at about 60 times a real drive's speed (2048 words per
+  VIA tick), because loaders time out on CPU loops tuned for a 7 MHz 68000. The rotation position
+  moves on in real time between transfers, so a read without WORDSYNC starts wherever the disk is.
+
+### Disks at run time
+
+`Floppy` (amiga/floppy.c; C:Floppy and the Workbench tool Tools/Floppy by amiga/install.py):
+
+    Floppy                         lists the drives and their disks
+    Floppy DF0: Work:game.adf      inserts a copy of the file (PROTECT: write protected)
+    Floppy DF0: EJECT              ejects the disk
+    Floppy DF0: SAVE [file]        writes the disk to its file (or to the file named)
+    Floppy DF0: PROTECT|UNPROTECT  sets the write protection of the disk in the drive
+    Floppy ... BOOT                restarts the machine afterwards (ColdReboot); the disks stay
+
+A disk that was written to goes back to its file before it leaves the drive (EJECT or another
+image), unless NOSAVE; the drive's filesystem is flushed first. From Workbench, icons selected
+together with the tool go into DF0:, DF1:, ...; started alone, the tool opens a file requester for
+DF0:.
+
+### Disks at startup
+
+Before DOS runs there is no filesystem to read an ADF file from, so an image reaches the drives
+in one of two ways:
+
+- A SCSI disk of exactly 1760 blocks of 512 bytes is an ADF image: on a BlueSCSI the ADF file itself
+  under an image name of the SCSI ID (a fixed drive HDn or a removable drive REn; the BlueSCSI Toolbox
+  can switch the images of removable drives between starts). macscsi.device does not mount such
+  disks. At a Mac startup the RomTag "trackdisk images" (priority 5, after macscsi.device and before
+  strap mounts DFn:) reads them into the drives from DF0: on, in SCSI ID order.
+- The disks in the drives stay across a ColdReboot (Floppy ... BOOT, Early Startup Control Boot,
+  Ctrl-Amiga-Amiga): a record in the handoff page ($F7F400, zeroed by the loader at every Mac
+  startup) keeps each drive's image buffer, which the next start leaves out of exec's memory. Images
+  are allocated in the Mac's fast RAM for this; an image whose buffer was not kept comes back from its
+  SCSI disk, one read from a file is lost.
+
+Strap boots DF0: before the hard disk (boot priority 5 against 0), as on an Amiga: a disk with a
+valid boot block boots (games), a data disk falls through to DH0:. Considered and not used: a
+reserved area on the boot disk (each disk change would write the boot disk).
+
+### Limits
+
+- Only what an ADF holds: tracks a program writes in another format (copy protection, custom save
+  disks) keep only their valid AmigaDOS sectors; long tracks, weak bits and exact timing of the index
+  against the data are not there. 3.5" DD only (no HD images, no 5.25" drives).
+- DSKBYTR is set once a VIA tick (255 us): loaders that read the disk byte by byte through DSKBYTR
+  instead of DMA do not work.
+- The Mac's own floppy drive is not used. The Quadra's SWIM reads MFM in its ISM mode only as IBM
+  sector formats (PC disks, 720 KB and 1.44 MB), which a CrossDOS-style device could offer; an Amiga
+  disk (one sync and sector header per sector, no IBM address marks) needs a raw read of the bit
+  stream, which the SWIM's ISM mode does not give. Its IWM mode reads raw GCR at Apple's rates; whether
+  an Amiga track can be sampled that way is for the on-target probe tool to measure.
 
 ## Vector table and interrupts of programs
 
@@ -236,7 +310,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe; the release test also
+tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe cputest fdhw fdtest floppy; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -254,6 +328,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | release | Mac ROM, single image | make RELEASE=1 with the trace scan clean (binaries and image), Workbench screen = tests/ref/release.ppm.gz, no serial output |
 | hwprobe | Mac ROM | bench/hwprobe SYSTEM, CART, TEST and SCSI from S:User-Startup: the four reports in S:Probe, all 10 blitter patterns pass, serial.device answers afterwards, no [alert]/[exc] |
 | cpu | -kernel | bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a format error (entered through vector 14: qemu's RTE takes any format), vectors written at VBR (TRAP #15, level 4), every check ok, no [alert]/[exc] |
+| floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
