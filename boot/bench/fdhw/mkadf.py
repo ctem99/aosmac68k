@@ -3,6 +3,7 @@
   fdhw.adf   boot block bb.bin (mode 1) + the program fdhw.bin from block 2 (at most 40 blocks), the
              blocks from 44 on the pattern byte i of block b = (b * 7 + i) & 255 (bench/fdhw/fdhw.c)
   fdhw2.adf  the same with mode 2 (the program reports a kept image and restarts)
+  fdhw3.adf  the same with mode 3 (write-back into a Floppies drawer file across a restart)
   blank.adf  zeros (an unformatted disk for the trackdisk.device tests, bench/fdtest.c)
 The boot block checksum: the 1024 bytes summed as longs with carry wraparound give $FFFFFFFF
 (strap/boot.asm SMBootBlocks)."""
@@ -31,7 +32,7 @@ def main():
     bb, prog, out = open(sys.argv[1], 'rb').read(), open(sys.argv[2], 'rb').read(), sys.argv[3]
     assert bb[-4:] == b'\x00\x00\x00\x01', 'mode long not last in the boot block'
     os.makedirs(out, exist_ok=True)
-    for name, mode in (('fdhw.adf', 1), ('fdhw2.adf', 2)):
+    for name, mode in (('fdhw.adf', 1), ('fdhw2.adf', 2), ('fdhw3.adf', 3)):
         open(os.path.join(out, name), 'wb').write(image(bb, prog, mode))
     open(os.path.join(out, 'blank.adf'), 'wb').write(bytes(SIZE))
 

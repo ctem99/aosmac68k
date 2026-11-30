@@ -63,7 +63,7 @@ static void commit(struct fdrive *f)    /* decode a written track into the image
 	f->mfm_dirty = 0;
 	if (t < 0 || t >= FD_TRACKS || !f->inserted || !f->adf || f->wprot) return;
 	n = mfm_decode_track(f->mfm, f->adf + t * FD_TRACK_SIZE, t, found);
-	if (n) f->modified = 1;
+	if (n && !f->modified) { f->modified = 1; fd_handoff_write((int)(f - fd)); }   /* kept as modified across a ColdReboot */
 	if (n != FD_SECS) { puts_("[fd] track "); dec_((u32)t); puts_(": "); dec_((u32)n); puts_(" of 11 sectors written to the image\n"); }
 }
 

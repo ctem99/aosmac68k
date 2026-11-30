@@ -81,8 +81,8 @@ DEVSRC  = cart/devices/romdev.c cart/devices/battclock.c cart/devices/romtags.S 
           cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_tag.S \
           cart/bootlog.c
 # floppy drives without floppy hardware (cart/floppy/): trackdisk.device, drive lines, disk DMA, MFM
-FDOBJ   = fd_drive.o fd_mfm.o fd_td.o fd_tag.o
-FDSRC   = cart/floppy/fd.h cart/floppy/drive.c cart/floppy/mfm.c cart/floppy/trackdisk.c cart/floppy/fd_tag.S
+FDOBJ   = fd_drive.o fd_mfm.o fd_td.o fd_adf.o fd_tag.o
+FDSRC   = cart/floppy/fd.h cart/floppy/drive.c cart/floppy/mfm.c cart/floppy/trackdisk.c cart/floppy/adffile.c cart/floppy/fd_tag.S
 DEVOBJ += $(FDOBJ)
 DEVSRC += $(FDSRC)
 # Early Startup Control fork (cart/bootmenu/): the 3.1 source's headers (NDK v40 include, internal/)
@@ -114,6 +114,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/paula.c cart/scsi.c cart
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/drive.c -o $(O)/fd_drive.o
 	$(CC) $(CFLAGS) -c cart/floppy/mfm.c -o $(O)/fd_mfm.o
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/trackdisk.c -o $(O)/fd_td.o
+	$(CC) $(CFLAGS) -c cart/floppy/adffile.c -o $(O)/fd_adf.o
 	$(CC) $(CFLAGS) -c cart/floppy/fd_tag.S -o $(O)/fd_tag.o
 	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) $(O)/cart.elf

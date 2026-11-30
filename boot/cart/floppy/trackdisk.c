@@ -148,6 +148,7 @@ static void eject_locked(int u)
 	int kept;
 	u8 *b;
 	if (!fd[u].inserted) return;
+	fdf_writeback(u);                                    /* a disk from a Floppies drawer: back into its file */
 	b = fd_eject(u, &kept);
 	free_image(b, kept);
 	fd_notify(u);
@@ -385,10 +386,9 @@ done:
  * A SCSI disk of exactly 1760 blocks of 512 bytes is an ADF image (on a BlueSCSI: an image file of
  * 901120 bytes). macscsi.device leaves such disks unmounted (scsi.c); here they are read whole
  * through macscsi.device (TD_GETGEOMETRY, CMD_READ). */
-struct scsireq { u8 port[34]; u16 pad; u8 io[48]; u8 geo[32]; };
 static const char scsiname[] = "macscsi.device";
 
-static int scsi_open(struct scsireq *r, int id)
+int scsi_open(struct scsireq *r, int id)
 {
 	u32 p = (u32)r->port, io = (u32)r->io, i;
 	s32 sig = (s32)ex(-330, (u32)-1, 0, 0, 0);          /* AllocSignal */
@@ -400,12 +400,12 @@ static int scsi_open(struct scsireq *r, int id)
 	if (ex(-444, (u32)id, 0, (u32)scsiname, io)) { ex(-336, (u32)sig, 0, 0, 0); return -1; }   /* OpenDevice */
 	return 0;
 }
-static void scsi_close(struct scsireq *r)
+void scsi_close(struct scsireq *r)
 {
 	ex(-450, 0, 0, 0, (u32)r->io);                       /* CloseDevice */
 	ex(-336, B8((u32)r->port + 15), 0, 0, 0);            /* FreeSignal */
 }
-static int scsi_doio(struct scsireq *r, u16 cmd, u32 data, u32 len, u32 off)
+int scsi_doio(struct scsireq *r, u16 cmd, u32 data, u32 len, u32 off)
 {
 	u32 io = (u32)r->io;
 	IO_COMMAND(io) = cmd; IO_FLAGS(io) = 0; IO_DATA(io) = data; IO_LENGTH(io) = len; IO_OFFSET(io) = off;
@@ -445,28 +445,47 @@ static void image_name(const u8 *img, int id, char *out)
 	out[i++] = (char)('0' + id); out[i] = 0;
 }
 
+/* a new disk for unit u: the old one out (written back to its file by fdf_writeback when it came
+ * from one), an image buffer filled by fill(buf, arg), name from name(buf, arg, out); 0 = done */
+int fd_insert_from(int u, int (*fill)(u8 *buf, void *arg), void (*name)(const u8 *buf, void *arg, char *out),
+                   void *arg, int wp, int src, int srcid)
+{
+	char nm[FD_NAME_LEN];
+	int kept;
+	u8 *b;
+	if (!tdb || !fd[u].present) return -1;
+	obtain();
+	eject_locked(u);
+	b = alloc_image(&kept);
+	if (!b || fill(b, arg)) { free_image(b, kept); release(); return -1; }
+	name(b, arg, nm);
+	fd_insert(u, b, wp, src, srcid, nm, kept);
+	fd_notify(u);
+	release();
+	puts_("[fd] DF"); dec_((u32)u); puts_(": "); puts_(nm); puts_(" at $"); hex((u32)b, 8); puts_("\n");
+	return 0;
+}
+
+static int scsi_fill(u8 *b, void *arg)
+{
+	struct scsireq *r = arg;
+	return scsi_doio(r, 2, (u32)b, FD_ADF_SIZE, 0);
+}
+static void scsi_name_id(const u8 *b, void *arg, char *out) { image_name(b, ((struct scsireq *)arg)->id, out); }
+
 /* read the image of SCSI ID id into unit u; 0 = done */
 int fd_load_scsi(int u, int id, int wp)
 {
 	struct scsireq r;
-	char name[40];
-	int kept, e;
-	u8 *b;
+	int e;
 	if (!tdb || !fd[u].present) return -1;
 	if (scsi_open(&r, id)) return -1;
 	if (!scsi_is_adf(&r)) { scsi_close(&r); return -1; }
-	obtain();
-	eject_locked(u);
-	b = alloc_image(&kept);
-	e = b ? scsi_doio(&r, 2, (u32)b, FD_ADF_SIZE, 0) : 31;
+	r.id = id;
+	e = fd_insert_from(u, scsi_fill, scsi_name_id, &r, wp, FD_SRC_SCSI, id);
 	scsi_close(&r);
-	if (e) { free_image(b, kept); release(); puts_("[fd] SCSI ID "); dec_((u32)id); puts_(": image not read\n"); return -1; }
-	image_name(b, id, name);
-	fd_insert(u, b, wp, FD_SRC_SCSI, id, name, kept);
-	fd_notify(u);
-	release();
-	puts_("[fd] DF"); dec_((u32)u); puts_(": SCSI ID "); dec_((u32)id); puts_(" image "); puts_(name); puts_("\n");
-	return 0;
+	if (e) { puts_("[fd] SCSI ID "); dec_((u32)id); puts_(": image not read\n"); }
+	return e;
 }
 
 /* Early Startup Control (cart/bootmenu/, Floppy Options): the disk of unit u; flags bit 0 drive
@@ -550,6 +569,7 @@ void tdl_init(void)
 	int u, id;
 	u32 m;
 	if (!tdb) return;
+	for (u = 0; u < FD_UNITS; u++) if (fd[u].inserted && fd[u].modified) fdf_writeback(u);   /* DOS does not run yet */
 	if (cold) {
 		m = fd_scsi_images();
 		for (u = 0, id = 0; u < FD_UNITS && id < 7; id++) {

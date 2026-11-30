@@ -1466,20 +1466,26 @@ char  sum[24];
 
 /* Floppy Options (cart/floppy/): the number of drives (HWINFO[17] bits 20-22, bootcfg.h; used at the
  * next start, when disk.resource reads the drive IDs) and the disk in each drive: the one in it, No
- * Disk, or the image of a SCSI disk of 1760 blocks (trackdisk.c fd_scsi_images); Write Protected.
+ * Disk, the image of a SCSI disk of 1760 blocks (trackdisk.c fd_scsi_images) or an ADF file of a
+ * Floppies drawer (floppy/adffile.c: the boot partition, the Mac's HFS boot partition); Write Protected.
  * Use changes the drives at once; the disks stay in them across the Boot ColdReboot. */
 extern int  fd_menu_info(int u, char *name, int len);
 extern void fd_menu_eject(int u);
 extern void fd_menu_protect(int u, int wp);
 extern int  fd_load_scsi(int u, int id, int wp);
 extern ULONG fd_scsi_images(void);
+extern int  fdf_scan(void);
+extern const char *fdf_label(int i);
+extern int  fdf_load(int u, int i, int wp);
 static STRPTR         fdDriveLabels[] = { "1 Drive", "2 Drives", "3 Drives", "4 Drives", NULL };
-static STRPTR         fdLabels[4][10];
+#define FD_ENTRIES 26                       /* the disk in it, No Disk, 7 SCSI IDs, 16 files, NULL */
+static STRPTR         fdLabels[4][FD_ENTRIES];
 static char           fdText[4][2][32];
 static char           fdScsiText[7][12];
-static BYTE           fdChoice[4][10];      /* per cycle entry: -2 the disk in the drive, -1 No Disk, 0-6 SCSI ID */
+static WORD           fdChoice[4][FD_ENTRIES];   /* per entry: -2 the disk in it, -1 No Disk, 0-6 SCSI ID, 100 + file */
 static struct Gadget *fdGad[9];
 static ULONG          fdScsi;
+static int            fdFiles;
 static BOOL           fdScanned;
 
 static VOID FdPage(struct GlobalData *gd)
@@ -1493,6 +1499,7 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
     if (!fdScanned)
     {
         fdScsi    = fd_scsi_images();             /* opens macscsi.device units 0-6: once per menu */
+        fdFiles   = fdf_scan();                   /* the Floppies drawers of the boot partitions */
         fdScanned = TRUE;
     }
     for (id = 0; id < 7; id++)
@@ -1523,7 +1530,11 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
         {
             fdLabels[u][n] = MSG_FD_NODISK; fdChoice[u][n++] = -1;
             for (id = 0; id < 7; id++)
-                if ((fdScsi >> id) & 1) { fdLabels[u][n] = fdScsiText[id]; fdChoice[u][n++] = (BYTE)id; }
+                if ((fdScsi >> id) & 1) { fdLabels[u][n] = fdScsiText[id]; fdChoice[u][n++] = (WORD)id; }
+            for (id = 0; id < (ULONG)fdFiles && n < FD_ENTRIES - 1; id++)
+            {
+                fdLabels[u][n] = (STRPTR)fdf_label((int)id); fdChoice[u][n++] = (WORD)(100 + id);
+            }
         }
         else { fdLabels[u][n] = MSG_FD_NODRIVE; fdChoice[u][n++] = -1; }
         fdLabels[u][n] = NULL;
@@ -1575,9 +1586,11 @@ char  name[32];
         c = 0; w = 0;
         GT_GetGadgetAttrs(fdGad[1 + u],window,NULL,GTCY_Active,&c,TAG_DONE);
         GT_GetGadgetAttrs(fdGad[5 + u],window,NULL,GTCB_Checked,&w,TAG_DONE);
-        if (c < 10 && fdChoice[u][c] == -1)
+        if (c < FD_ENTRIES && fdChoice[u][c] == -1)
             fd_menu_eject(u);
-        else if (c < 10 && fdChoice[u][c] >= 0)
+        else if (c < FD_ENTRIES && fdChoice[u][c] >= 100)
+            fdf_load(u,fdChoice[u][c] - 100,w != 0);
+        else if (c < FD_ENTRIES && fdChoice[u][c] >= 0)
             fd_load_scsi(u,fdChoice[u][c],w != 0);
         if (fd_menu_info(u,name,sizeof(name)) & 2)
             fd_menu_protect(u,w != 0);

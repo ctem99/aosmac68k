@@ -37,7 +37,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
              writes); then C:Floppy, bench/fdtest (trackdisk.device commands, DOS on DF1:), the disk
              written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
-  fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, DF0: No Disk; checked after the reboot
+  fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, DF0: an ADF of DH0:Floppies (boots,
+             written back in place across a restart), DF1: an ADF of the HFS boot partition's Floppies
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -580,27 +581,48 @@ def t_floppy(args, d):
 
 
 def t_fdmenu(args, d):
-    """Early Startup Control, Hardware Options, Floppy Options...: 4 Drives, DF0: No Disk (the ADF on
-    SCSI ID 4 that the cold start put there), Use, Use, Boot: after the ColdReboot 4 drives, DF0: empty,
-    Workbench from DH0: (the ADF's boot block does not run)"""
+    """Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: the ADF file
+    Floppies/hw.adf of the boot partition (bench/fdhw mode 3), DF1: Floppies/blank.adf of the Mac's HFS
+    boot partition; Use, Use, Boot. After the ColdReboot: 4 drives, DF0: boots and runs the hardware
+    test, which writes track 150 and restarts with the disk in the drive; that start writes the image
+    back into hw.adf in place, the disk boots again, finds its track 150 and ejects itself; Workbench."""
+    fd = os.path.join(OUT, 'fdhw')
     hdf = prep_hdf(args, d)
+    sh([XDF, hdf, 'makedir', 'Floppies'])
+    sh([XDF, hdf, 'write', os.path.join(fd, 'fdhw3.adf'), 'Floppies/hw.adf'])
+    img = boot_copy(d)
+    hfs = os.path.join(d, 'hfs.img')
+    with open(img, 'rb') as f:
+        f.seek(96 * 512); part = f.read(8192 * 512)
+    with open(hfs, 'wb') as f: f.write(part)
+    env = dict(os.environ, HOME=d)
+    for c in (['hmount', hfs], ['hmkdir', ':Floppies'], ['hcopy', '-r', os.path.join(fd, 'blank.adf'), ':Floppies:blank.adf'], ['humount']):
+        r = subprocess.run(c, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        check(r.returncode == 0, 'Not done: %s (%s)' % (' '.join(c[:2]), r.stdout.strip()))
+    with open(hfs, 'rb') as f: part = f.read()
+    with open(img, 'r+b') as f:
+        f.seek(96 * 512); f.write(part)
+    os.remove(hfs)
     shot = os.path.join(d, 'p.ppm')
-    with Q.Qemu('fdmenu', d, rom_args(hdf) + scsi(4, os.path.join(OUT, 'fdhw', 'fdhw.adf'))) as q:
+    with Q.Qemu('fdmenu', d, scsi(0, img) + scsi(1, hdf, snapshot=False)) as q:
         check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
         q.mouse_button(0); time.sleep(2)
-        check(q.wait_log(r'DF0: SCSI ID 4 image', 5), 'Not inserted at the cold start: the ADF on SCSI ID 4')
         check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
         check(q.click(215, 314, shot), 'Not clicked: Floppy Options...')
-        time.sleep(2)
-        q.screendump(os.path.join(d, 'floppy_options.ppm'))
+        time.sleep(3)
+        check(q.wait_log(r'Floppies drawers: 2 images', 10), 'Not found: the two ADF files of the Floppies drawers')
         check(q.click(98, 216, shot), 'Not clicked: 4 Drives')
-        check(q.click(330, 128, shot), 'Not clicked: DF0: cycle (No Disk)')
+        check(q.click(330, 128, shot), 'Not clicked: DF0: cycle (hw.adf)')
+        for _ in range(2):
+            check(q.click(330, 162, shot), 'Not clicked: DF1: cycle (blank.adf)')
+        q.screendump(os.path.join(d, 'floppy_options.ppm'))
         check(q.click(111, 355, shot), 'Not clicked: Use (Floppy Options)')
+        check(q.wait_log(r'DF0: DH0:Floppies/hw\.adf', 20), 'Not loaded: DF0: from DH0:Floppies/hw.adf')
+        check(q.wait_log(r'DF1: Mac:Floppies/blank\.adf', 20), 'Not loaded: DF1: from the HFS Floppies folder')
         time.sleep(1)
-        check(q.wait_log(r'DF0: ejected', 10), 'Not ejected: DF0:')
         check(q.click(111, 355, shot), 'Not clicked: Use (Hardware Options)')
         time.sleep(1)
         start = len(q.log())
@@ -608,10 +630,21 @@ def t_fdmenu(args, d):
         m = q.wait_log(r'boot #02', 60, start=start)
         check(m, 'Not rebooted: no second boot')
         check(q.wait_log(r'trackdisk\.device: 4 drives', 30, start=m.start()), 'Not applied: 4 Drives')
-        check(q.wait_log(r'SetSwitch on', 120, start=m.start()), 'Not reached: Workbench after the reboot')
-        check('[fdhw]' not in q.log(), 'Not ejected: the ADF booted')
+        m2 = q.wait_log(r'\[fdhw\] done, errors ([0-9a-f]+)', 120, start=m.start())
+        check(m2 and m2.group(1) == '0000', 'Not passed: hardware test booted from the drawer file')
+        check(q.wait_log(r'DF0: written back to DH0:Floppies/hw\.adf', 120, start=m2.end()), 'Not written back: hw.adf')
+        check(q.wait_log(r'track 150 as written at the last start', 120, start=m2.end()), 'Not booted again: the written-back disk')
+        check(q.wait_log(r'SetSwitch on', 120, start=m2.end()), 'Not reached: Workbench')
         no_bad(q)
-    return '4 Drives applied, DF0: ejected before strap, Workbench from DH0:'
+    back = os.path.join(d, 'hw-after.adf')
+    if os.path.exists(back): os.remove(back)
+    sh([XDF, hdf, 'read', 'Floppies/hw.adf', back])
+    data = open(back, 'rb').read()
+    blk = 150 * 11
+    want = bytes(((blk + i // 512) * 13 + i % 512 + 0x55) & 255 for i in range(11 * 512))
+    check(data[blk * 512:(blk + 11) * 512] == want, 'Not written back: track 150 of Floppies/hw.adf')
+    os.remove(hdf); os.remove(img)
+    return '4 Drives, DF0: from DH0:Floppies (booted, written back in place), DF1: from the HFS Floppies folder'
 
 
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),

@@ -22,8 +22,9 @@
 #define FD_GAP_WORDS   (FD_TRACK_WORDS - FD_SECS * FD_SEC_WORDS)   /* 266 */
 #define FD_NAME_LEN    112
 
-/* source of a disk (FDINFO flags bits 8-11) */
-enum { FD_SRC_NONE, FD_SRC_FILE, FD_SRC_SCSI };
+/* source of a disk (FDINFO flags bits 8-11): a file through DOS (C:Floppy), a SCSI disk of 1760
+ * blocks, a file in the Floppies drawer of the boot partition (adffile.c: FFS, or the Mac's HFS) */
+enum { FD_SRC_NONE, FD_SRC_FILE, FD_SRC_SCSI, FD_SRC_FFS, FD_SRC_HFS };
 
 struct fdrive {
 	u8  present;                 /* drive connected: disk.resource reads its ID, strap mounts DFn: */
@@ -75,6 +76,22 @@ void fd_dsklen(u16 v);                           /* DSKLEN write (custom_write, 
 void fd_prb(u8 out);                             /* CIA-B PRB output lines after a PRB/DDRB write */
 u8   fd_pra(void);                               /* CIA-A PRA bits 2-5 of the selected drives */
 void fd_reserve(int (*mapped)(u32 lo, u32 hi), void (*res)(u32 lo, u32 hi));   /* add_fast_ram */
+
+/* trackdisk.c: macscsi.device from a task (bootmenu, resident init) */
+struct scsireq { u8 port[34]; u16 pad; u8 io[48]; u8 geo[32]; int id; };
+int  scsi_open(struct scsireq *r, int id);
+void scsi_close(struct scsireq *r);
+int  scsi_doio(struct scsireq *r, u16 cmd, u32 data, u32 len, u32 off);
+int  fd_insert_from(int u, int (*fill)(u8 *buf, void *arg), void (*name)(const u8 *buf, void *arg, char *out),
+                    void *arg, int wp, int src, int srcid);
+/* adffile.c: ADF files in the Floppies drawer of the boot partitions, read before DOS runs */
+int  fdf_scan(void);                             /* number of ADF files found (at most FDF_MAX) */
+int  fdf_scan_dir(const char *drawer, u32 size); /* the same for any drawer and size (0: any) */
+int  fdf_blocks(int i, int (*f)(u32 i, u32 blk, void *arg), void *arg, int *unit, u32 *start);   /* file i's blocks in order */
+const char *fdf_label(int i);
+int  fdf_load(int u, int i, int wp);             /* into unit u; 0 = done */
+int  fdf_writeback(int u);                       /* a modified disk of unit u back into its file */
+#define FDF_MAX 16
 
 /* trackdisk.c */
 void fd_notify(int u);                           /* change interrupts of unit u (task context) */

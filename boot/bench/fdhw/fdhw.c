@@ -11,7 +11,10 @@
  *  3. cylinder 81 (unformatted): a WORDSYNC read does not end;
  *  4. DMA write of track 150 (MFM made here, another pattern), read back by DMA, then through
  *     trackdisk.device (CMD_READ) once exec runs again.
- * Then DF0: is ejected (TD_EJECT) and the machine restarts (ColdReboot). Mode 2 only reports.
+ * Then DF0: is ejected (TD_EJECT) and the machine restarts (ColdReboot). Mode 2 only reports. Mode 3
+ * (the disk loaded from a Floppies drawer, cart/floppy/adffile.c): the test, then ColdReboot with the
+ * disk in DF0:; at the next start the cartridge writes the modified image back into its file and the
+ * disk boots again: track 150 then holds the written pattern, and the program ejects and restarts.
  * Results on the cartridge's console (RTGINFO[8]); "[fdhw] done, errors 0000" when all passed.
  * Position independent (-mpcrel), linked at 0, loaded by the boot block into chip RAM. */
 typedef unsigned char u8;
@@ -168,6 +171,15 @@ __attribute__((section(".text.entry"))) void _start(u8 *tio, u32 mode)
 	u8 *blk;
 	say("[fdhw] start, mode "); hx(mode, 1); say("\n");
 	if (mode == 2) { say("[fdhw] kept image booted\n"); goto out; }
+	if (mode == 3) {                                /* from a Floppies drawer: written back at the last start? */
+		u8 *b3 = (u8 *)ex(sys, -198, 512, 1, 0, 0);
+		*(u16 *)(tio + 28) = 2; *(u32 *)(tio + 36) = 512; *(u32 *)(tio + 40) = (u32)b3; *(u32 *)(tio + 44) = 150 * 11 * 512;
+		ex(sys, -456, 0, 0, 0, (u32)tio);
+		if (b3 && b3[0] == pat(150 * 11, 0, 1) && b3[1] == pat(150 * 11, 1, 1)) {
+			say("[fdhw] track 150 as written at the last start\n");
+			goto out;
+		}
+	}
 	buf = (u16 *)ex(sys, -198, 16384, 3, 0, 0);       /* AllocMem(MEMF_CHIP | MEMF_PUBLIC) */
 	blk = (u8 *)ex(sys, -198, 11 * 512, 1, 0, 0);
 	if (!buf || !blk) { check(0, "memory"); goto out; }
@@ -228,6 +240,10 @@ __attribute__((section(".text.entry"))) void _start(u8 *tio, u32 mode)
 	for (n = 0, i = 0; i < 11 * 512; i++) if (blk[i] != pat(150 * 11 + i / 512, i % 512, 1)) n++;
 	check(!tio[31] && !n, "track 150 through trackdisk.device CMD_READ");
 	say("[fdhw] done, errors "); hx((u32)errors, 4); say("\n");
+	if (mode == 3) {                                /* the modified disk stays in DF0: across the restart */
+		ex(sys, -726, 0, 0, 0, 0);                  /* ColdReboot */
+		for (;;) ;
+	}
 out:
 	*(u16 *)(tio + 28) = 23; *(u32 *)(tio + 36) = 1; ex(sys, -456, 0, 0, 0, (u32)tio);   /* TD_EJECT */
 	ex(sys, -726, 0, 0, 0, 0);                      /* ColdReboot */

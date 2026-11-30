@@ -34,6 +34,8 @@ typedef int s32;
 #define CMD_READ    2
 #define FD_SRC_FILE 1
 #define FD_SRC_SCSI 2
+#define FD_SRC_FFS  3                   /* a file in the boot partition's Floppies drawer: its name is a DOS path */
+static int is_dos_src(u32 flags) { u32 s = (flags >> 8) & 15; return s == FD_SRC_FILE || s == FD_SRC_FFS; }
 
 static const struct {
 	char dos[12], intuition[18], asl[12], td[17], tmpl[65], prog[7], nodrive[11], nodisk[10];
@@ -154,7 +156,7 @@ static int save(struct td *t, int u, const struct info *in, const char *file)
 	u8 *b;
 	u32 fh, n;
 	if (!file) {
-		if (((in->flags >> 8) & 15) != FD_SRC_FILE) { put(S.not_saved); put_drive(u); put(S.lp); put(S.nofile); put(S.rp); return -1; }
+		if (!is_dos_src(in->flags)) { put(S.not_saved); put_drive(u); put(S.lp); put(S.nofile); put(S.rp); return -1; }
 		file = in->name;
 	}
 	b = (u8 *)ca(exec, -198, ADF_SIZE, 1, 0, 0);                        /* AllocMem(MEMF_PUBLIC) */
@@ -181,7 +183,7 @@ static int before_out(struct td *t, int u, int nosave)
 	struct info in;
 	fs_flush(u);
 	if (td_do(t, TDX_INFO, (u32)&in, sizeof in, 0, 0, 0)) return 0;
-	if (!(in.flags & 1) || !(in.flags & 8) || nosave || ((in.flags >> 8) & 15) != FD_SRC_FILE) return 0;
+	if (!(in.flags & 1) || !(in.flags & 8) || nosave || !is_dos_src(in.flags)) return 0;
 	return save(t, u, &in, 0);
 }
 

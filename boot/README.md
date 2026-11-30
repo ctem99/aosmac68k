@@ -157,7 +157,8 @@ There is no floppy hardware; DF0:-DF3: are disk images of 880 KB (ADF, 901120 by
   protection) counts the change counter and runs the change interrupts at once.
 - Kickstart's disk.resource stays. It reads the drive IDs from the emulated lines, strap mounts DFn:
   for each drive, and trackdisk.device allocates a unit with AllocUnit as Kickstart's does.
-- Drives: DF0: and DF1: (HWINFO[17] bits 20-22: 1-4 drives; 0 = 2).
+- Drives: DF0: and DF1: unless Floppy Options says otherwise (HWINFO[17] bits 20-22: 1-4 drives;
+  0 = 2; settings block version 3 [14] bits 4-6).
 - Programs that drive the hardware themselves (trackloaders) find the lines and Paula's disk DMA
   (cart/floppy/drive.c). CIA-B PRB /MTR, /SELn, /SIDE, DIR and /STEP move the heads; CIA-A PRA /RDY
   (with the drive ID), /TK0, /WPRO and /CHNG answer, also at the PRA address mirrors. CIA-B FLG is the
@@ -186,14 +187,25 @@ DF0:.
 
 ### Disks at startup
 
-Before DOS runs there is no filesystem to read an ADF file from, so an image reaches the drives
-in one of two ways:
+Before DOS runs there is no filesystem, so an image reaches the drives in one of these ways:
 
 - A SCSI disk of exactly 1760 blocks of 512 bytes is an ADF image: on a BlueSCSI the ADF file itself
   under an image name of the SCSI ID (a fixed drive HDn or a removable drive REn; the BlueSCSI Toolbox
   can switch the images of removable drives between starts). macscsi.device does not mount such
   disks. At a Mac startup the RomTag "trackdisk images" (priority 5, after macscsi.device and before
   strap mounts DFn:) reads them into the drives from DF0: on, in SCSI ID order.
+- Early Startup Control ▸ Hardware Options ▸ Floppy Options...: Drives (1-4, used at the next start;
+  saved with Save) and per drive DF0:-DF3: the disk in it, No Disk, the image of a SCSI disk of 1760
+  blocks, or an ADF file (901120 bytes) of a drawer named Floppies at the root of the boot partition
+  (the first macscsi.device partition, DH0:, OFS or FFS) or of the Mac's HFS boot partition (the first
+  Apple_HFS partition of the boot disk; ADFs can be copied there from Mac OS). The cartridge reads
+  these drawers itself (cart/floppy/adffile.c: AmigaDOS root block and hash tables, HFS master
+  directory block and catalog leaf nodes; an HFS file in at most 3 extents). Write Protected. A disk
+  from such a drawer that was written to goes back into its file in place (the same blocks): from HFS
+  whenever it leaves the drive, from FFS while DOS does not run (Floppy Options, the next start after a
+  ColdReboot); afterwards C:Floppy writes it back through DOS (its name is the DOS path, e.g.
+  DH0:Floppies/game.adf). OFS files are read only. fdf_blocks() gives a file's block list in file order
+  for block I/O on files in place.
 - The disks in the drives stay across a ColdReboot (Floppy ... BOOT, Early Startup Control Boot,
   Ctrl-Amiga-Amiga): a record in the handoff page ($F7F400, zeroed by the loader at every Mac
   startup) keeps each drive's image buffer, which the next start leaves out of exec's memory. Images
@@ -330,6 +342,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | diag | Mac ROM | Early Startup Control, Hardware Diagnostic...: the page, Diagnostics.txt with every section and no RAM test error, Diagnostics.bin records |
 | snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
+| fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives, DF0: hw.adf of DH0:Floppies (bench/fdhw mode 3), DF1: an ADF of the HFS boot partition's Floppies folder (made with hfsutils); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
