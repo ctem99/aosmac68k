@@ -10,15 +10,19 @@
  *    when the status phase starts, so the FIFO is drained after every interrupt in data-in.
  * Selection is "select without ATN" (no IDENTIFY), so targets never disconnect mid-command.
  *
- * Exec side: units 0-6 = SCSI IDs; CMD_READ/CMD_WRITE (+TD_READ64/TD_WRITE64 below 4 GB),
- * TD_GETGEOMETRY, HD_SCSICMD, and the usual no-op trackdisk commands. Commands run synchronously
- * in the caller's task under a SignalSemaphore.
+ * Exec side: units 0-6 = SCSI IDs, unit 7 = first CD-ROM drive; CMD_READ/CMD_WRITE (+TD_READ64/
+ * TD_WRITE64 below 4 GB) in units of the drive's logical block size, TD_GETGEOMETRY, HD_SCSICMD
+ * (SCSIF_AUTOSENSE), TD_CHANGENUM/TD_CHANGESTATE/TD_PROTSTATUS/TD_EJECT, TD_ADDCHANGEINT/
+ * TD_REMCHANGEINT, and the usual no-op trackdisk commands. Requests run in the device task, one bus
+ * command at a time under a SignalSemaphore. CD-ROM units are never mounted as AmigaDOS volumes.
  *
  * Boot: a disk whose block 0 starts with "DOS" (a plain partition image, e.g. a WinUAE HDF) is
  * mounted whole as DHn with MakeDosNode and AddBootNode, the way Kickstart's own scsi.device does
  * for built-in controllers (scsidisk/init.asm, mountstuff.asm): a fake ConfigDev with
  * ERTF_DIAGVALID and a DiagArea (DAC_CONFIGTIME) whose BootPoint calls dos.library's init. */
 #include "vecs.h"
+
+typedef signed char s8;
 
 #define ESP ((volatile u8 *)0x50F10000)
 #define ER(r)    (ESP[(r) * 16])
@@ -178,46 +182,141 @@ phase:
 }
 
 /* ---------------- units ---------------- */
+/* Unit numbers: 0-6 = SCSI IDs. Unit 7 (the host adapter's own ID, never a target) = the first CD-ROM
+ * drive on the bus (lowest ID with peripheral device type 5), so one DOSDriver entry (CD0: Unit = 7)
+ * fits every machine; without a CD-ROM drive unit 7 opens as an empty drive with no medium, so a
+ * mounted CD filesystem stays idle instead of failing with a requester.
+ * Removable units (INQUIRY RMB bit, or type 5): logical block size from READ CAPACITY (2048 for CD-ROM;
+ * other values reported by some drives for CD-ROM, e.g. 2340/2352 or 0 without a disc, count as 2048,
+ * as Linux drivers/scsi/sr.c get_sectorsize does); medium state from TEST UNIT READY and the sense
+ * data (SPC: key 2 NOT READY + ASC 3A = no medium, key 6 UNIT ATTENTION = medium may have changed /
+ * reset), counted in changenum for TD_CHANGENUM like trackdisk.device does for floppies. */
+#define NCHGINT 4
 struct unit {
 	u8 msgport[34];            /* struct Unit: MsgPort, then flags/pad/opencnt */
 	u8 flags, pad;
 	u16 opencnt;
-	u8 present, type;
+	u8 present, type, removable, media;
+	s8 id;                     /* SCSI ID; -1: no drive behind this unit */
+	u8 bshift;                 /* log2(bsize) */
+	u16 pad2;
 	u32 blocks, bsize;
+	u32 start;                 /* first block on the drive (partition units), 0 = whole drive */
+	u32 changenum, notified;
+	u32 chgint[NCHGINT];       /* pending TD_ADDCHANGEINT requests */
 	char vendor[29];
 };
 
+#define NUNITS 8               /* 0-6 = IDs, 7 = no-drive stand-in for the CD-ROM unit */
 struct dev {
 	u8 lib[34];                /* struct Library */
 	u8 sem[46];                /* struct SignalSemaphore */
-	struct unit u[7];
+	struct unit u[NUNITS];
 	u8 port[34];               /* struct MsgPort of the device task */
 	u8 task[92];               /* struct Task (exec/tasks.i) */
+	u8 tport[34];              /* timer.device reply port (change interrupt polling) */
+	u8 treq[40];               /* struct timerequest (devices/timer.h) */
+	s8 cdunit;                 /* unit 7 maps to u[cdunit] */
+	u8 timer_open, timer_busy, pad;
 };
 #define TASK_SIGBIT 16
+#define TIMER_SIGBIT 17
 #define TASK_STACK 8192
+#define CHG_POLL_SECS 2
 static struct dev *devb;
 static const char devname[] = "macscsi.device";
-static const char devid[] = "macscsi.device 40.1 (30.11.2026) Quadra 53C96 polled\r\n";
+static const char devid[] = "macscsi.device 40.2 (30.11.2026) Quadra 53C96 polled\r\n";
 
-/* CHECK CONDITION (status 2): fetch the sense data (clears UNIT ATTENTION after reset or media
- * change) and retry, up to 3 times. */
-static int do_scsi(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *act, u8 *stat)
+static void set_media(struct unit *u, int m)
 {
-	int r, tries = 0;
+	if (u->media != m) { u->media = (u8)m; u->changenum++; }
+}
+
+/* sense data (fixed format): key byte 2 bits 0-3, ASC byte 12 */
+static void note_sense(struct unit *u, const u8 *sense, u32 n)
+{
+	if (!u->removable || n < 3) return;
+	if ((sense[2] & 15) == 6) { u->media = 0; u->changenum++; }             /* UNIT ATTENTION */
+	else if ((sense[2] & 15) == 2 && n >= 13 && sense[12] == 0x3A) set_media(u, 0);   /* no medium */
+}
+
+/* One command under the semaphore, no retry. On CHECK CONDITION (status 2) the sense data is fetched
+ * with REQUEST SENSE into sense[0..slen) when sense != 0 (slen 18..32) and *sact holds its length. */
+static int scsi_once(struct unit *u, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *act, u8 *st, u8 *sense, u32 slen, u32 *sact)
+{
+	int r;
+	*sact = 0;
+	if (u->id < 0) { *act = 0; *st = 0xff; return E_NOTARGET; }
 	ObtainSem(devb->sem);
-	for (;;) {
-		r = esp_cmd(id, cdb, clen, buf, len, act, stat);
-		if (r || *stat != 2 || ++tries > 3) break;
-		{
-			static const u8 rs[6] = { 0x03, 0, 0, 0, 18, 0 };
-			u8 sense[18], st2;
-			u32 a2;
-			esp_cmd(id, rs, 6, sense, 18, &a2, &st2);
-		}
+	r = esp_cmd(u->id, cdb, clen, buf, len, act, st);
+	if (r == 0 && *st == 2 && sense) {
+		u8 rs[6] = { 0x03, 0, 0, 0, 0, 0 }, st2;
+		u32 i;
+		rs[4] = (u8)slen;
+		for (i = 0; i < slen; i++) sense[i] = 0;
+		if (esp_cmd(u->id, rs, 6, sense, slen, sact, &st2) || st2) *sact = 0;
 	}
 	ReleaseSem(devb->sem);
 	return r;
+}
+
+/* CHECK CONDITION: fetch the sense data (clears UNIT ATTENTION after reset or media change; a media
+ * change on a removable unit is counted) and retry, up to 3 times. */
+static int do_scsi_u(struct unit *u, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *act, u8 *stat)
+{
+	int r, tries = 0;
+	for (;;) {
+		u8 sense[18];
+		u32 sa;
+		r = scsi_once(u, cdb, clen, buf, len, act, stat, sense, 18, &sa);
+		if (r || *stat != 2) break;
+		note_sense(u, sense, sa);
+		if ((sense[2] & 15) == 2 && u->removable) break;  /* NOT READY: no medium, retry is useless */
+		if (++tries > 3) break;
+	}
+	return r;
+}
+static int do_scsi(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *act, u8 *stat)
+{
+	return do_scsi_u(&devb->u[id], cdb, clen, buf, len, act, stat);
+}
+
+static void read_capacity(struct unit *u)
+{
+	u8 cdb[10], buf[8], st;
+	u32 act, i, bs;
+	for (i = 0; i < 10; i++) cdb[i] = 0;
+	cdb[0] = 0x25;                                     /* READ CAPACITY(10) */
+	u->blocks = 0;
+	bs = u->type == 5 ? 2048 : 512;
+	if (do_scsi_u(u, cdb, 10, buf, 8, &act, &st) == 0 && st == 0 && act == 8) {
+		u->blocks = (((u32)buf[0] << 24) | ((u32)buf[1] << 16) | ((u32)buf[2] << 8) | buf[3]) + 1;
+		bs = ((u32)buf[4] << 24) | ((u32)buf[5] << 16) | ((u32)buf[6] << 8) | buf[7];
+	}
+	if (bs != 512 && bs != 1024 && bs != 2048 && bs != 4096) bs = u->type == 5 ? 2048 : 512;
+	u->bsize = bs;
+	for (u->bshift = 9; (1u << u->bshift) < bs; u->bshift++) ;
+}
+
+/* Medium state of a removable unit: TEST UNIT READY until it answers without UNIT ATTENTION. */
+static void check_media(struct unit *u)
+{
+	int tries;
+	if (!u->removable) return;
+	if (u->id < 0) { u->media = 0; return; }
+	for (tries = 0; tries < 4; tries++) {
+		u8 cdb[6] = { 0, 0, 0, 0, 0, 0 }, st, sense[18];
+		u32 act, sa;
+		if (scsi_once(u, cdb, 6, 0, 0, &act, &st, sense, 18, &sa)) { set_media(u, 0); return; }
+		if (st == 0) {
+			if (!u->media) { read_capacity(u); set_media(u, 1); }
+			return;
+		}
+		if (st != 2 || sa < 3) return;                       /* BUSY etc.: state unchanged */
+		if ((sense[2] & 15) == 6) { u->media = 0; u->changenum++; continue; }
+		if ((sense[2] & 15) == 2 && sa >= 13 && sense[12] == 0x3A) { set_media(u, 0); return; }
+		return;                                               /* becoming ready: state unchanged */
+	}
 }
 
 static void probe(int id)
@@ -225,39 +324,41 @@ static void probe(int id)
 	struct unit *u = &devb->u[id];
 	u8 cdb[10], buf[36], st;
 	u32 act, i;
+	u->id = (s8)id;
 	for (i = 0; i < 10; i++) cdb[i] = 0;
 	cdb[0] = 0x12; cdb[4] = 36;                       /* INQUIRY */
 	if (do_scsi(id, cdb, 6, buf, 36, &act, &st) || st != 0 || act < 5) return;
 	u->type = buf[0] & 0x1f;
+	u->removable = (buf[1] & 0x80) || u->type == 5;
 	for (i = 0; i < 28 && i + 8 < act; i++) u->vendor[i] = (char)((buf[8 + i] >= 32 && buf[8 + i] < 127) ? buf[8 + i] : ' ');
 	u->vendor[i] = 0;
-	for (i = 0; i < 10; i++) cdb[i] = 0;
-	cdb[0] = 0x25;                                     /* READ CAPACITY(10) */
-	if (do_scsi(id, cdb, 10, buf, 8, &act, &st) == 0 && st == 0 && act == 8) {
-		u->blocks = (((u32)buf[0] << 24) | ((u32)buf[1] << 16) | ((u32)buf[2] << 8) | buf[3]) + 1;
-		u->bsize = ((u32)buf[4] << 24) | ((u32)buf[5] << 16) | ((u32)buf[6] << 8) | buf[7];
-	}
 	u->present = 1;
+	if (u->removable) check_media(u);
+	else read_capacity(u);
 }
 
-static int rw_blocks(int id, int write, u32 lba, u32 count, u8 *buf, u32 *act)
+static int rw_unit(struct unit *u, int write, u32 lba, u32 count, u8 *buf, u32 *act)
 {
-	u32 done = 0;
+	u32 done = 0, bs = u->bsize;
 	while (done < count) {
-		u32 n = count - done, a = 0;
+		u32 n = count - done, a = 0, l = u->start + lba + done;
 		u8 cdb[10], st;
 		int r;
 		if (n > 128) n = 128;
 		cdb[0] = write ? 0x2A : 0x28; cdb[1] = 0;
-		cdb[2] = (u8)((lba + done) >> 24); cdb[3] = (u8)((lba + done) >> 16);
-		cdb[4] = (u8)((lba + done) >> 8); cdb[5] = (u8)(lba + done);
+		cdb[2] = (u8)(l >> 24); cdb[3] = (u8)(l >> 16); cdb[4] = (u8)(l >> 8); cdb[5] = (u8)l;
 		cdb[6] = 0; cdb[7] = (u8)(n >> 8); cdb[8] = (u8)n; cdb[9] = 0;
-		r = do_scsi(id, cdb, 10, buf + done * 512, n * 512, &a, &st);
+		r = do_scsi_u(u, cdb, 10, buf + done * bs, n * bs, &a, &st);
 		*act += a;
-		if (r || st != 0) return r ? (r == E_NOTARGET ? -1 /* IOERR_OPENFAIL */ : 45 /* HFERR_BadStatus */) : 45;
+		if (r == E_NOTARGET) return u->removable ? 29 /* TDERR_DiskChanged */ : -1 /* IOERR_OPENFAIL */;
+		if (r || st != 0) return (u->removable && !u->media) ? 29 : 45 /* HFERR_BadStatus */;
 		done += n;
 	}
 	return 0;
+}
+static int rw_blocks(int id, int write, u32 lba, u32 count, u8 *buf, u32 *act)
+{
+	return rw_unit(&devb->u[id], write, lba, count, buf, act);
 }
 
 /* ---------------- exec device entry points (called from cart.S stubs) ---------------- */
@@ -269,15 +370,26 @@ static int rw_blocks(int id, int write, u32 lba, u32 count, u8 *buf, u32 *act)
 #define IO_LENGTH(io)  L32((io) + 36)
 #define IO_DATA(io)    L32((io) + 40)
 #define IO_OFFSET(io)  L32((io) + 44)
+#define Forbid()       call(SYSBASE, -132, 0, 0, 0, 0, 0)
+#define Permit()       call(SYSBASE, -138, 0, 0, 0, 0, 0)
+#define Cause(i)       call(SYSBASE, -180, 0, 0, 0, (u32)(i), 0)
+
+static struct unit *unit_for(u32 unit)
+{
+	if (unit < 7) return devb->u[unit].present ? &devb->u[unit] : 0;
+	if (unit == 7) return &devb->u[(int)devb->cdunit];
+	return 0;
+}
 
 void dev_open_c(u32 base, u32 io, u32 unit, u32 flags)
 {
+	struct unit *u = unit_for(unit);
 	(void)flags;
-	if (unit > 6 || !devb->u[unit].present) { IO_ERROR(io) = (u8)-1; L32(io + 20) = 0; return; }
-	IO_UNIT(io) = (u32)&devb->u[unit];
+	if (!u) { IO_ERROR(io) = (u8)-1; L32(io + 20) = 0; return; }
+	IO_UNIT(io) = (u32)u;
 	L32(io + 20) = base;                             /* io_Device */
 	IO_ERROR(io) = 0;
-	devb->u[unit].opencnt++;
+	u->opencnt++;
 	W16(base + 32) = (u16)(W16(base + 32) + 1);      /* lib_OpenCnt */
 	B8(base + 14) &= (u8)~8;                          /* clear LIBF_DELEXP */
 }
@@ -291,75 +403,196 @@ u32 dev_close_c(u32 base, u32 io)
 	return 0;
 }
 
-/* Requests that touch the bus run in the device task (own 8 KB stack): BeginIO is called on the
- * caller's stack, and a filesystem handler gets only dn_StackSize = 600 bytes from MakeDosNode
- * (expansion/disks.asm). Kickstart's scsi.device works the same way (scsidisk/iotask.asm). */
+/* Every request runs in the device task (own 8 KB stack): BeginIO is called on the caller's stack,
+ * and a filesystem handler gets only dn_StackSize = 600 bytes from MakeDosNode (expansion/disks.asm).
+ * Kickstart's scsi.device works the same way (scsidisk/iotask.asm). */
 static void perform(u32 io);
 
 void dev_beginio_c(u32 base, u32 io)
 {
-	u16 cmd = IO_COMMAND(io);
 	(void)base;
 	B8(io + 8) = 5;                                   /* NT_MESSAGE */
-	if (cmd == 2 || cmd == 3 || cmd == 24 || cmd == 25 || cmd == 28) {
-		IO_FLAGS(io) &= (u8)~1;                       /* not quick: replied by the task */
-		PutMsg(devb->port, io);
-		return;
+	IO_FLAGS(io) &= (u8)~1;                           /* not quick: replied by the task */
+	PutMsg(devb->port, io);
+}
+
+/* AbortIO: only pending TD_ADDCHANGEINT requests wait in the device; they are replied with
+ * IOERR_ABORTED. Everything else completes in the device task without waiting. */
+u32 dev_abortio_c(u32 base, u32 io)
+{
+	int k, j;
+	(void)base;
+	Forbid();
+	for (k = 0; k < NUNITS; k++) for (j = 0; j < NCHGINT; j++)
+		if (devb->u[k].chgint[j] == io) {
+			devb->u[k].chgint[j] = 0;
+			IO_ERROR(io) = (u8)-2;
+			Permit();
+			ReplyMsg(io);
+			return 0;
+		}
+	Permit();
+	return 0;
+}
+
+#define OpenDevice(n, un, req, fl) call(SYSBASE, -444, (un), (fl), (u32)(n), (u32)(req), 0)
+#define SendIO(req)                call(SYSBASE, -462, 0, 0, 0, (u32)(req), 0)
+
+static int any_chgint(void)
+{
+	int k, j;
+	for (k = 0; k < NUNITS; k++) for (j = 0; j < NCHGINT; j++) if (devb->u[k].chgint[j]) return 1;
+	return 0;
+}
+
+/* Change interrupts: every CHG_POLL_SECS while any TD_ADDCHANGEINT request is pending, the medium of
+ * its unit is checked, and each interrupt of a unit whose change count moved is Cause()d. */
+static void poll_changes(void)
+{
+	int k, j;
+	for (k = 0; k < NUNITS; k++) {
+		struct unit *u = &devb->u[k];
+		u32 ints[NCHGINT];
+		int n = 0;
+		for (j = 0; j < NCHGINT; j++) if (u->chgint[j]) n++;
+		if (!n) continue;
+		check_media(u);
+		if (u->changenum == u->notified) continue;
+		u->notified = u->changenum;
+		Forbid();
+		for (j = 0; j < NCHGINT; j++) ints[j] = u->chgint[j] ? IO_DATA(u->chgint[j]) : 0;
+		Permit();
+		for (j = 0; j < NCHGINT; j++) if (ints[j]) Cause(ints[j]);
 	}
-	perform(io);
 }
 
 void scsi_task(void)
 {
+	u32 tr = (u32)devb->treq;
+	if (!devb->timer_open)
+		devb->timer_open = OpenDevice("timer.device", 1 /* UNIT_VBLANK */, tr, 0) == 0 ? 1 : 2;
 	for (;;) {
-		u32 io;
-		Wait(1u << TASK_SIGBIT);
+		u32 io, sigs = Wait((1u << TASK_SIGBIT) | (1u << TIMER_SIGBIT));
+		if ((sigs & (1u << TIMER_SIGBIT)) && GetMsg(devb->tport)) {
+			devb->timer_busy = 0;
+			poll_changes();
+		}
 		while ((io = GetMsg(devb->port)) != 0)
 			perform(io);
+		if (devb->timer_open == 1 && !devb->timer_busy && any_chgint()) {
+			W16(tr + 28) = 9;                         /* TR_ADDREQUEST */
+			L32(tr + 32) = CHG_POLL_SECS; L32(tr + 36) = 0;   /* tr_time */
+			devb->timer_busy = 1;
+			SendIO(tr);
+		}
 	}
 }
 
 static void perform(u32 io)
 {
 	struct unit *u = (struct unit *)IO_UNIT(io);
-	int id = (int)(u - devb->u), err = 0;
+	int err = 0;
 	u32 act = 0;
 	u16 cmd = IO_COMMAND(io);
 	switch (cmd) {
 	case 2: case 3:                                   /* CMD_READ, CMD_WRITE */
-	case 24: case 25:                                 /* TD_READ64, TD_WRITE64 (high word in io_Actual) */
-		if ((cmd >= 24 && IO_ACTUAL(io)) || (IO_OFFSET(io) & 511) || (IO_LENGTH(io) & 511)) { err = 26 /* TDERR_SeekError */; break; }
-		err = rw_blocks(id, cmd == 3 || cmd == 25, IO_OFFSET(io) >> 9, IO_LENGTH(io) >> 9, (u8 *)IO_DATA(io), &act);
+	case 24: case 25: {                               /* TD_READ64, TD_WRITE64 (high word in io_Actual) */
+		u32 m = u->bsize - 1;
+		if ((cmd >= 24 && IO_ACTUAL(io)) || (IO_OFFSET(io) & m) || (IO_LENGTH(io) & m)) { err = 26 /* TDERR_SeekError */; break; }
+		if ((cmd == 3 || cmd == 25) && u->type == 5) { err = 28 /* TDERR_WriteProt */; break; }
+		if (u->removable && !u->media) check_media(u);
+		if (u->removable && !u->media) { err = 29 /* TDERR_DiskChanged */; break; }
+		{
+			u32 lba = IO_OFFSET(io) >> u->bshift, n = IO_LENGTH(io) >> u->bshift, have = n;
+			/* CD-ROM: blocks past the end of the disc read as zeros. CD filesystems read ahead in
+			 * fixed chunks (CDVDFS 1.10 cdrom.c Read_Chunk: 16 blocks = 32 KB at a time) and fail
+			 * the whole chunk when the drive rejects a READ that runs past the last block (sense
+			 * ILLEGAL REQUEST, LBA out of range), e.g. on a disc smaller than 32 blocks or for the
+			 * last chunk of a disc. */
+			if (u->type == 5 && u->blocks && lba + n > u->blocks) {
+				u8 *z;
+				u32 i;
+				have = lba < u->blocks ? u->blocks - lba : 0;
+				z = (u8 *)IO_DATA(io) + (have << u->bshift);
+				for (i = 0; i < ((n - have) << u->bshift); i++) z[i] = 0;
+				act = (n - have) << u->bshift;
+			}
+			if (have) err = rw_unit(u, cmd == 3 || cmd == 25, lba, have, (u8 *)IO_DATA(io), &act);
+		}
 		break;
-	case 22: {                                        /* TD_GETGEOMETRY */
-		u32 g = IO_DATA(io), bpt = 32, n = u->blocks;
+	}
+	case 22: {                                        /* TD_GETGEOMETRY (devices/trackdisk.h DriveGeometry) */
+		u32 g = IO_DATA(io), bpt = 32, n;
+		if (u->removable) check_media(u);
+		n = (u->removable && !u->media) ? 0 : u->blocks;
 		while (bpt > 1 && n % bpt) bpt >>= 1;
-		L32(g + 0) = 512; L32(g + 4) = n; L32(g + 8) = n / bpt; L32(g + 12) = bpt;
+		L32(g + 0) = u->bsize; L32(g + 4) = n; L32(g + 8) = n / bpt; L32(g + 12) = bpt;
 		L32(g + 16) = 1; L32(g + 20) = bpt; L32(g + 24) = MEMF_PUBLIC;
-		B8(g + 28) = u->type; B8(g + 29) = 0; W16(g + 30) = 0;
+		B8(g + 28) = u->type; B8(g + 29) = u->removable ? 1 : 0;   /* DGF_REMOVABLE */
+		W16(g + 30) = 0;
 		act = 32;
 		break;
 	}
-	case 28: {                                        /* HD_SCSICMD: struct SCSICmd */
-		u32 sc = IO_DATA(io), a = 0;
-		u8 st = 0xff;
-		int r = do_scsi(id, (const u8 *)L32(sc + 12), W16(sc + 16), (u8 *)L32(sc + 0), L32(sc + 4), &a, &st);
-		L32(sc + 8) = a; W16(sc + 18) = W16(sc + 16); B8(sc + 21) = st; W16(sc + 28) = 0;
-		err = r ? 45 : (st ? 45 : 0);
+	case 28: {                                        /* HD_SCSICMD: struct SCSICmd (devices/scsidisk.h) */
+		u32 sc = IO_DATA(io), a = 0, sa = 0, slen = W16(sc + 26), i;
+		u8 st = 0xff, sense[32], flags = B8(sc + 20);
+		int r, autosense = (flags & 2) && L32(sc + 22) && slen;   /* SCSIF_AUTOSENSE */
+		r = scsi_once(u, (const u8 *)L32(sc + 12), W16(sc + 16), (u8 *)L32(sc + 0), L32(sc + 4), &a, &st,
+		              autosense ? sense : 0, slen < 18 ? 18 : slen > 32 ? 32 : slen, &sa);
+		W16(sc + 28) = 0;
+		if (sa) {
+			note_sense(u, sense, sa);
+			if (sa > slen) sa = slen;
+			for (i = 0; i < sa; i++) B8(L32(sc + 22) + i) = sense[i];
+			W16(sc + 28) = (u16)sa;
+		}
+		L32(sc + 8) = a; W16(sc + 18) = W16(sc + 16); B8(sc + 21) = st;
+		/* HFERR_SelTimeout 44, HFERR_Phase 42, HFERR_BadStatus 45 */
+		err = r == E_NOTARGET || r == E_TIMEOUT ? 44 : r ? 42 : st ? 45 : 0;
 		act = 30;                                 /* sizeof(struct SCSICmd) */
 		break;
 	}
-	case 20:                                          /* TD_ADDCHANGEINT: kept, never replied */
-		return;
-	case 0: case 4: case 5: case 9: case 10: case 11: case 12: case 21: break;
-	case 13: act = 0; break;                          /* TD_CHANGENUM */
-	case 14: act = 0; break;                          /* TD_CHANGESTATE: disk present */
-	case 15: act = 0; break;                          /* TD_PROTSTATUS: writable */
+	case 20: {                                        /* TD_ADDCHANGEINT: kept until TD_REMCHANGEINT/AbortIO */
+		int j;
+		Forbid();
+		for (j = 0; j < NCHGINT && u->chgint[j]; j++) ;
+		if (j < NCHGINT) { u->chgint[j] = io; u->notified = u->changenum; }
+		Permit();
+		if (j < NCHGINT) return;
+		err = -3;
+		break;
+	}
+	case 21: {                                        /* TD_REMCHANGEINT: the request given to TD_ADDCHANGEINT */
+		int j;
+		Forbid();
+		for (j = 0; j < NCHGINT; j++) if (u->chgint[j] == io) u->chgint[j] = 0;
+		Permit();
+		break;
+	}
+	case 13:                                          /* TD_CHANGENUM */
+		check_media(u);
+		act = u->changenum;
+		break;
+	case 14:                                          /* TD_CHANGESTATE: 0 = medium present */
+		check_media(u);
+		act = (u->removable && !u->media) ? 1 : 0;
+		break;
+	case 15: act = u->type == 5 ? 1 : 0; break;      /* TD_PROTSTATUS: CD-ROM write protected */
+	case 17:                                          /* TD_EJECT: io_Length != 0 eject, 0 load (START STOP UNIT LoEj) */
+		if (u->removable) {
+			u8 cdb[6] = { 0x1B, 0, 0, 0, 0, 0 }, st;
+			u32 a;
+			cdb[4] = IO_LENGTH(io) ? 0x02 : 0x03;
+			if (do_scsi_u(u, cdb, 6, 0, 0, &a, &st) || st) err = 45;
+			check_media(u);
+		}
+		break;
+	case 0: case 4: case 5: case 9: case 10: case 11: case 12: break;
 	default: err = -3;                                /* IOERR_NOCMD */
 	}
 	IO_ERROR(io) = (u8)err;
 	IO_ACTUAL(io) = act;
-	if (!(IO_FLAGS(io) & 1)) ReplyMsg(io);
+	ReplyMsg(io);
 }
 
 /* ---------------- init: device, bus scan, boot nodes ---------------- */
@@ -475,11 +708,22 @@ void scsi_init(void)
 	L32(base + 24) = (u32)devid;
 	call(SYSBASE, -558, 0, 0, (u32)devb->sem, 0, 0);      /* InitSemaphore */
 	esp_init();
+	{
+		struct unit *s = &devb->u[7];             /* no-drive stand-in for unit 7 */
+		s->id = -1; s->present = 1; s->type = 5; s->removable = 1; s->bsize = 2048; s->bshift = 11;
+		devb->cdunit = 7;
+	}
 	for (i = 0; i < 7; i++) {
 		probe((int)i);
 		if (devb->u[i].present) {
 			puts_("[scsi] id "); hex(i, 1); puts_(" type "); hex(devb->u[i].type, 2); puts_(" '"); puts_(devb->u[i].vendor);
-			puts_("' "); hex(devb->u[i].blocks, 8); puts_(" x "); hex(devb->u[i].bsize, 4); puts_("\n");
+			puts_("' "); hex(devb->u[i].blocks, 8); puts_(" x "); hex(devb->u[i].bsize, 4);
+			if (devb->u[i].removable) puts_(devb->u[i].media ? " removable, medium present" : " removable, no medium");
+			puts_("\n");
+			if (devb->u[i].type == 5 && devb->cdunit == 7) {
+				devb->cdunit = (s8)i;
+				puts_("[scsi] unit 7 = CD-ROM drive at id "); hex(i, 1); puts_("\n");
+			}
 		}
 	}
 	{
@@ -489,7 +733,7 @@ void scsi_init(void)
 		B8(t + 8) = 1;                                /* NT_TASK */
 		B8(t + 9) = 10;                               /* priority */
 		L32(t + 10) = (u32)devname;
-		L32(t + 18) = 0x0000FFFF | (1u << TASK_SIGBIT);   /* tc_SigAlloc */
+		L32(t + 18) = 0x0000FFFF | (1u << TASK_SIGBIT) | (1u << TIMER_SIGBIT);   /* tc_SigAlloc */
 		W16(t + 34) = 0x8000;                         /* tc_TrapAlloc */
 		L32(t + 58) = stk; L32(t + 62) = stk + TASK_SIGBIT * 0 + TASK_STACK; L32(t + 54) = stk + TASK_STACK;
 		L32(t + 74) = t + 78; L32(t + 78) = 0; L32(t + 82) = t + 74; B8(t + 86) = 10;  /* tc_MemEntry NewList */
@@ -499,6 +743,12 @@ void scsi_init(void)
 		B8(p + 15) = TASK_SIGBIT;
 		L32(p + 16) = t;
 		L32(p + 20) = p + 24; L32(p + 24) = 0; L32(p + 28) = p + 20; B8(p + 32) = 5;    /* mp_MsgList NewList */
+		p = (u32)devb->tport;
+		B8(p + 8) = 4; L32(p + 10) = (u32)devname; B8(p + 14) = 0; B8(p + 15) = TIMER_SIGBIT; L32(p + 16) = t;
+		L32(p + 20) = p + 24; L32(p + 24) = 0; L32(p + 28) = p + 20; B8(p + 32) = 5;
+		B8((u32)devb->treq + 8) = 5;                  /* NT_MESSAGE */
+		L32((u32)devb->treq + 14) = p;                /* mn_ReplyPort */
+		W16((u32)devb->treq + 18) = 40;               /* mn_Length: sizeof(struct timerequest) */
 		if (stk) call6(SYSBASE, -282, 0, 0, 0, t, (u32)scsi_task_entry, 0);         /* AddTask */
 		else puts_("[scsi] no memory for the device task\n");
 	}

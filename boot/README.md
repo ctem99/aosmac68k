@@ -9,7 +9,7 @@ exec (DESIGN.md D3, D4).
 | ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition | Mac ROM (SuperMario StartBoot.a) |
 | stage 1 | Boot blocks: 32-bit mode check, NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method) | stage1.S |
 | stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy, jump $F800D2 | stage2.c, stage2.S |
-| macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting | cart/scsi.c |
+| macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
 | cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables for the low 16 MB and every RAM chunk, all RAM outside the reserved ranges as fast RAM, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
 
 ## Build
@@ -34,6 +34,32 @@ exec (DESIGN.md D3, D4).
   passed, 3: takeover). Three bands lower down mean it stopped before the takeover; serial says why.
 - SysError IDs from stage 1: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read,
   105 SCSI status, 106 payload magic.
+
+## CD-ROM
+
+macscsi.device serves CD-ROM drives (peripheral device type 5) but never mounts them as AmigaDOS
+volumes; a CD filesystem does that.
+
+- Units: 0-6 = SCSI IDs; unit 7 = the first CD-ROM drive on the bus (lowest ID). Without a CD-ROM
+  drive unit 7 opens as an empty drive, so a mounted CD0: stays empty and silent.
+- Removable media: 2048-byte logical blocks from READ CAPACITY; medium state from TEST UNIT READY and
+  the sense data; TD_CHANGENUM, TD_CHANGESTATE, TD_PROTSTATUS (CD-ROM: write protected), TD_EJECT
+  (io_Length 1 = eject, 0 = load), TD_ADDCHANGEINT/TD_REMCHANGEINT (medium checked every 2 s while a
+  change interrupt is registered), HD_SCSICMD with SCSIF_AUTOSENSE for audio/TOC commands. Blocks past
+  the end of a disc read as zeros (CD filesystems read ahead in 32 KB chunks).
+- Filesystem: `python3 -I cdfs/install.py <hdf>` puts CDVDFS 1.10 (Aminet disk/cdrom; ISO 9660, Rock
+  Ridge, Joliet, Mac HFS) on a Workbench volume image: L:cdrom-handler and DEVS:DOSDrivers/CD0
+  (macscsi.device unit 7, Activate = 1), mounted at every boot by the stock Startup-Sequence. The
+  handler gets an entry hunk in front (cdfs/entryhunk.py): the archive's first hunk begins with its
+  version string, which DOS would run as code.
+- `--system` uses the CD filesystem that comes with the system instead: Workbench 3.1 has
+  L:CDFileSystem 40.11 (ISO 9660, 8.3 names); OS 3.5/3.9 use CacheCDFS 42.x (L:CacheCDFS on ClassicWB
+  3.9). Mapping: the values of SYS:Storage/DOSDrivers/CD0 with Device = macscsi.device, Unit = 7,
+  Activate = 1; for CacheCDFS also Control = "MD=0 LC=1 DC=8" (required) and StackSize = 8192.
+- BlueSCSI v2: an image named "CD3 <name>.iso" (or .bin/.cue) on the SD card is a CD-ROM drive at ID 3;
+  a folder CD3 with several images switches to the next image on eject.
+- qemu: `-device scsi-cd,scsi-id=3,drive=cd0 -drive if=none,id=cd0,file=<iso>,media=cdrom,readonly=on`;
+  monitor `eject -f cd0`, `change cd0 <iso> raw`.
 
 ## Early Startup Control and boot settings
 

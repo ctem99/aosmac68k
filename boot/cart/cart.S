@@ -51,7 +51,7 @@ scsitag:
 	.long	scsi_rtinit
 scsitag_end:
 scsi_name: .asciz "macscsi.device"
-scsi_id:   .asciz "macscsi.device 40.1 (30.11.2026)\r\n"
+scsi_id:   .asciz "macscsi.device 40.2 (30.11.2026)\r\n"
 	.even
 scsi_rtinit:
 	movem.l	%d2-%d7/%a2-%a6, -(%sp)
@@ -300,9 +300,16 @@ dev_beginio:			/* a6 device, a1 ioreq */
 scsi_task_entry:		/* AddTask initial PC: a C loop that never returns */
 	jsr	scsi_task
 	bra.s	scsi_task_entry
+dev_abortio:			/* a6 device, a1 ioreq: pending TD_ADDCHANGEINT requests (scsi.c) */
+	movem.l	%d1-%d7/%a0-%a6, -(%sp)
+	move.l	%a1, -(%sp)
+	move.l	%a6, -(%sp)
+	jsr	dev_abortio_c
+	addq.l	#8, %sp
+	movem.l	(%sp)+, %d1-%d7/%a0-%a6
+	rts
 dev_expunge:
 dev_null:
-dev_abortio:			/* commands complete synchronously: nothing to abort */
 	moveq	#0, %d0
 	rts
 
