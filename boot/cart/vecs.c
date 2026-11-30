@@ -399,6 +399,8 @@ static int fv_seen;
 static volatile u8 in_render, render_due;
 static u16 render_wait;
 
+static void ci_apply(u32 v);
+static int ci_next;
 static int vecs_service1(int ipl, u32 pc, u32 fv);
 int vecs_service(int ipl, u32 pc, u32 fv)
 {
@@ -476,12 +478,15 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 
 		vpos_c += lines;
 		while (vpos_c >= 312) {
+			ci_apply(311);                             /* the rest of the frame's copper INTREQ moves */
+			ci_next = 0;
 			vpos_c -= 312;
 			frames_c++;
 			vbl_pend = 1;
 			intreq |= 0x0020;                          /* VERTB */
 			if (frames_c % render_div == 0) render = 1;
 		}
+		ci_apply(vpos_c);
 		if (render) { render_due = 1; render_wait = 0; }
 		/* Draw after graphics' VBlank server has run, not in the frame's first tick: for an
 		 * interlaced view it loads COP2LC (LOF/SHF list) only while the beam is still above the
@@ -1164,11 +1169,33 @@ struct cev { u16 line, reg, val; };
 static struct cev ev[MAXEV];
 static u32 cop_c2;
 
+/* Copper writes to INTREQ ($09C; HRM "Copper": the copper writes registers $80 and up, and a MOVE
+ * to INTREQ is how a copper list raises COPER or signals a program). The display model runs the list
+ * once per frame (copper_run); these moves take effect when the beam reaches their line: in the tick
+ * as the line count passes them (ci_apply). */
+#define MAXCI 16
+static u16 ci_line[MAXCI], ci_val[MAXCI];
+static int ci_n, ci_next;
+static u32 ci_lc = 1;                 /* COP1LC of the list the moves come from (1: none parsed) */
+static void ci_apply(u32 v)
+{
+	int any = 0;
+	if (!((dmacon & 0x0280) == 0x0280)) return;  /* DMAEN + COPEN */
+	while (ci_next < ci_n && ci_line[ci_next] <= v) {
+		u16 w = ci_val[ci_next++];
+		intreq = (w & 0x8000) ? (u16)(intreq | (w & 0x7FFF)) : (u16)(intreq & ~w);
+		any = 1;
+	}
+	if (any) CW(0x01E) = intreq;
+}
 static u32 copper_run(void)
 {
 	u32 pc = CRL(0x080) & 0x001FFFFE, c1 = pc, c2 = CRL(0x084) & 0x001FFFFE, n = 0, steps = 0;
 	u16 line = 0;
 	int hi = 0;
+	/* the same list as before keeps the frame's progress (its earlier moves were applied already) */
+	if (ci_lc != CRL(0x080)) ci_next = 0;
+	ci_n = 0; ci_lc = CRL(0x080);
 	while (steps++ < 8192 && n < MAXEV && pc && pc < 0x00200000) {
 		u16 a = *(volatile u16 *)pc, b = *(volatile u16 *)(pc + 2);
 		pc += 4;
@@ -1180,6 +1207,7 @@ static u32 copper_run(void)
 			if (reg == 0x082) c1 = (c1 & 0xFFFF0000) | b;
 			if (reg == 0x084) c2 = (c2 & 0xFFFF) | ((u32)b << 16);
 			if (reg == 0x086) c2 = (c2 & 0xFFFF0000) | b;
+			if (reg == 0x09C && ci_n < MAXCI) { ci_line[ci_n] = line; ci_val[ci_n] = b; ci_n++; }
 			ev[n].line = line; ev[n].reg = reg; ev[n].val = b; n++;
 		} else if (!(b & 1)) {
 			u16 v = (u16)((a >> 8) & 0xFF), L;
@@ -1191,6 +1219,7 @@ static u32 copper_run(void)
 		}
 	}
 	cop_c2 = c2;
+	if (ci_next > ci_n) ci_next = ci_n;
 	return n;
 }
 
