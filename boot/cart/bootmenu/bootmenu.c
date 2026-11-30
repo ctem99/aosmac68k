@@ -1643,8 +1643,19 @@ struct BMConfig          *config;
     reg = *((UWORD *)0xDFF016);
     (void)reg;
 
-    /* if we can find this rom tag, then we've been here before! */
-    if (res = FindResident(MSG_MAIN_TITLE))
+    /* if we can find this rom tag, then we've been here before! aos31mac68k fork: unless the mouse
+     * button is held through the reboot that ended the menu (Boot after Use): then the user asks for
+     * the menu again, as a button held at any other reset does; that pass's choices are dropped (the
+     * cartridge settings in HWINFO stay) and the menu starts afresh */
+    res = FindResident(MSG_MAIN_TITLE);
+    if (res && mbuttons)
+    {
+        gd->gd_Config = (struct BMConfig *)((ULONG)res - ROMTAGOFFSET);
+        RemoveKickTag(gd);
+        gd->gd_Config = NULL;
+        res = NULL;
+    }
+    if (res)
     {
         gd->gd_Config = config = (struct BMConfig *)((ULONG)res - ROMTAGOFFSET);
 

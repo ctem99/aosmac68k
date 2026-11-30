@@ -53,12 +53,22 @@ SuperVGA) is set as the driver's default (cscSetDefaultMode) and the Mac restart
 the driver does not offer, or a restart that did not select it, leaves the Mac's mode as it is.
 Mac.card offers the mode the Mac runs in to Picasso96: 8 bits CLUT, 16 bits R5G5B5 or 32 bits
 A8R8G8B8. With the debug console disabled, stage 2 and the
-cartridge print nothing.
+cartridge print nothing. The mouse button held through a ColdReboot (Boot included) opens the
+menu again, as at any reset of an Amiga. Memory Chip Only leaves exec no $C00000 memory either;
+8 MB counts it.
 
 ColdReboot works: the early hook enters exec like a cold boot and refits the Kickstart checksum;
 the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting Mac OS from another
 disk (would need the Mac's SCSI probing and xPRAM startup device written from the Amiga side, then
 a jump back into the Mac ROM), CD32 pad serial protocol (programs clocking the pad themselves).
+
+## Shut Down
+
+`make shutdown` builds out/ShutDown; `python3 -I amiga/install.py <hdf>` puts it on a Workbench
+volume as C:ShutDown and as the Workbench tool "Shut Down" in the root drawer. It flushes and
+inhibits every disk filesystem, then switches the Mac off through VIA2 port B bit 2 (soft power,
+as Linux via_shutdown and qemu's q800). A Mac without soft power shows a plain screen with
+"The Macintosh is ready to be switched off." after 2 s.
 
 ## Expected serial output
 

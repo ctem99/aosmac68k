@@ -60,8 +60,30 @@ static const u8 adb2ami[128] = {
 };
 
 /* ---- Amiga-side state, read by vecs_service() every tick ---- */
-static u8 kq[32];
+#define KQ 64
+static u8 kq[KQ];
 static volatile u8 kq_head, kq_tail;
+/* key queue (adb_sr_int and the tick both run at IPL 6: no interleaving). A break code is never
+ * dropped: a lost key-up leaves the key down on the Amiga side, where input.device repeats it.
+ * With the queue full a make code is dropped, and a break code takes the place of the newest
+ * queued make code; a break without its make reaches keyboard.device as a harmless key-up. */
+static void kq_push(u8 c)
+{
+	u8 n = (u8)((kq_head + 1) % KQ), i, j;
+	if (n == kq_tail) {
+		if (!(c & 0x80)) return;
+		for (i = kq_head; i != kq_tail; ) {
+			i = (u8)((i + KQ - 1) % KQ);
+			if (!(kq[i] & 0x80)) break;
+		}
+		if (kq[i] & 0x80) return;        /* only break codes queued (not with KQ > twice the keys) */
+		for (j = i; (u8)((j + 1) % KQ) != kq_head; j = (u8)((j + 1) % KQ)) kq[j] = kq[(j + 1) % KQ];
+		kq_head = j;
+		n = (u8)((kq_head + 1) % KQ);
+	}
+	kq[kq_head] = c;
+	kq_head = n;
+}
 static int ctrl_down, cmd_down;
 volatile u8 mouse_x, mouse_y, mouse_left, mouse_right;
 
@@ -109,7 +131,7 @@ static void key_event(u8 code)
 	}
 	a = adb2ami[k];
 	if (a == 0xff) return;
-	if ((u8)(kq_head + 1) % 32 != kq_tail) { kq[kq_head] = (u8)(a | up); kq_head = (u8)((kq_head + 1) % 32); }
+	kq_push((u8)(a | up));
 	adb_keys_c++;
 }
 
@@ -186,7 +208,7 @@ int key_pop(void)
 	int r;
 	if (kq_head == kq_tail) return -1;
 	r = kq[kq_tail];
-	kq_tail = (u8)((kq_tail + 1) % 32);
+	kq_tail = (u8)((kq_tail + 1) % KQ);
 	return r;
 }
 
@@ -313,5 +335,7 @@ void adb_init(void)
 	x = VIA1[vSR]; (void)x;
 	astate = A_IDLE;
 	last_cmd = 0;
-	adb_start(0x2c);                                       /* Talk R0, keyboard */
+	/* Talk R0 to the mouse first: a button held or pressed through a ColdReboot is reported by the
+	 * first transaction, before Early Startup Control reads PRA bit 6 */
+	adb_start(0x3c);
 }

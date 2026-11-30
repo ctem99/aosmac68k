@@ -128,11 +128,11 @@ cb_GetCompat:				/* -> d0 mask: the board's one format (card.c card_formats) */
 cb_ResolvePC:				/* a0 bi, a1 ModeInfo, d0 clock -> d0 index */
 	move.b	#98, MI_Numerator(%a1)
 	move.b	#14, MI_Denominator(%a1)
-	move.l	#30240000, MI_PixelClock(%a1)
+	move.l	card_pclk, MI_PixelClock(%a1)
 	moveq	#0, %d0
 	rts
-cb_GetPC:				/* -> d0 Hz (Mac 640x480 67 Hz dot clock) */
-	move.l	#30240000, %d0
+cb_GetPC:				/* -> d0 Hz: the dot clock of the Mac's mode (card.c mac_timing) */
+	move.l	card_pclk, %d0
 	rts
 cb_zero:
 	moveq	#0, %d0
