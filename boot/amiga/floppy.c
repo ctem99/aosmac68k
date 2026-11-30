@@ -15,7 +15,8 @@
  * leaves the drive (EJECT, or another IMAGE), unless NOSAVE. The drive's filesystem is flushed
  * first (ACTION_FLUSH), so what DOS holds is on the disk.
  * Workbench: icons selected with the tool (or a project whose default tool is Floppy) go into
- * DF0:, DF1:, ... in order; started alone, a file requester chooses the image for DF0:.
+ * DF0:, DF1:, ... in order; started alone, a file requester chooses the image for DF0:. The disk's
+ * icon on Workbench shows the result; a failure is shown in a requester.
  * Position independent, one hunk, no relocations (bench/mkhunk.py): the strings are arrays in
  * one structure, pointers are made at run time. */
 typedef unsigned char u8;
@@ -74,7 +75,8 @@ static u32 ca(void *b, s32 lvo, u32 d0, u32 d1, u32 a0, u32 a1)
 static u32 dc(s32 lvo, u32 d1, u32 d2, u32 d3, u32 d4)
 { u32 r[12] = { 0, d1, d2, d3, d4 }; return lvocall(dos, lvo, r); }
 
-static int wb;                          /* started from Workbench: messages in a requester */
+static int wb;                          /* started from Workbench: failures in a requester */
+static int failed;
 static char msg[400];
 static u32 mlen;
 static void put(const char *s) { while (*s && mlen < sizeof msg - 1) msg[mlen++] = *s++; msg[mlen] = 0; }
@@ -83,7 +85,7 @@ static void flush_msg(void)
 {
 	if (!mlen) return;
 	if (!wb) dc(-948, (u32)msg, 0, 0, 0);                         /* PutStr */
-	else {
+	else if (failed) {
 		void *ib = (void *)ca(exec, -552, 37, 0, 0, (u32)S.intuition);
 		if (ib) {
 			u32 es[5] = { 20, 0, (u32)S.title, (u32)S.fmt, (u32)S.gadget }, args[1] = { (u32)msg }, r[12] = { 0 };
@@ -93,7 +95,7 @@ static void flush_msg(void)
 			ca(exec, -414, 0, 0, 0, (u32)ib);
 		}
 	}
-	mlen = 0; msg[0] = 0;
+	mlen = 0; msg[0] = 0; failed = 0;
 }
 static void put_drive(int u) { char d[5] = { 'D', 'F', (char)('0' + u), ':', 0 }; put(d); }
 static void put_ioerr(void)
@@ -215,6 +217,7 @@ out:
 	if (lock) dc(-90, lock, 0, 0, 0);
 	if (b) ca(exec, -210, ADF_SIZE, 0, 0, (u32)b);
 	td_close(&t);
+	if (!ok) failed = 1;
 	return ok ? 0 : -1;
 }
 
