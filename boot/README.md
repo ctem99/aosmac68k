@@ -35,6 +35,14 @@ exec (DESIGN.md D3, D4).
 - SysError IDs from stage 1: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read,
   105 SCSI status, 106 payload magic.
 
+## Keyboard and mouse (ADB)
+
+Command = Right Amiga, Option = Alt, F11 = Left Amiga (ADB keyboards send one code for both
+Command keys), Help = Help, Del (forward delete) = Del, F1-F10 and the keypad as on an Amiga.
+Control-click = right mouse button; a second mouse button (two-button ADB mice, qemu) is the right
+button too. `make KEYLOG=1 O=out/keylog` builds a test cartridge that logs every key and
+mouse-button change on the console (cart/adb.c).
+
 ## Early Startup Control and boot settings
 
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the

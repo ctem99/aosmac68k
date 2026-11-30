@@ -12,6 +12,8 @@ RELFLAGS = $(if $(filter 1,$(RELEASE)),-DRELEASE)
 # release builds scan what they produce (tests/scan.py, "Trace scan" below); a hit fails the build
 SCAN     = $(if $(filter 1,$(RELEASE)),$(PY) tests/scan.py,@true)
 CFLAGS += $(RELFLAGS)
+# make KEYLOG=1 O=out/keylog: test build that logs every ADB key and mouse-button change (cart/adb.c)
+CFLAGS += $(if $(filter 1,$(KEYLOG)),-DKEYLOG)
 # Output directory and chip set. "make" = $(O)/ with the AGA chip set presented (Alice/Lisa ids,
 # -DCHIPSET_AGA); "make ocs" = the same sources with the OCS chip set: a separate BlueSCSI image,
 # out/ocs/HD00_512.hda (and out/ocs/vecs.elf).
@@ -158,6 +160,16 @@ out/sertest: bench/sertest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/sertest.elf out/sertest.bin
 	$(PY) bench/mkhunk.py out/sertest.bin $@
 .PHONY: sertest
+
+# bench/clocktest: system time (timer.device GetSysTime) on the console every 2 s, for a drift
+# measurement against the host clock; run it from S:User-Startup ("Run >NIL: clocktest")
+clocktest: out/clocktest
+out/clocktest: bench/clocktest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/clocktest.c -o out/clocktest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/clocktest.elf out/clocktest.o
+	$(OBJCOPY) -O binary out/clocktest.elf out/clocktest.bin
+	$(PY) bench/mkhunk.py out/clocktest.bin $@
+.PHONY: clocktest
 
 # bench/joytest: game pad layer test (ReadJoyPort(1), JOY1DAT, CIA-A PRA, POTINP to the serial
 # console); copy it to a test disk and run it from S:User-Startup ("Run >NIL: joytest")

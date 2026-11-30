@@ -281,11 +281,25 @@ void pra_apply(void)
 	u8 ddr = CIAA(2);
 	CIAA(0) = (u8)((CIAA(0) & ddr) | (pra_pins & ~ddr & 0xC0) | (CIAA(0) & ~ddr & 0x3F));
 }
-static void tod_inc(volatile u8 *lo, volatile u8 *mid, volatile u8 *hi, u32 n)
+static u32 tod_inc(volatile u8 *lo, volatile u8 *mid, volatile u8 *hi, u32 n)
 {
 	u32 t = ((u32)*hi << 16 | (u32)*mid << 8 | *lo) + n;
 	*lo = (u8)t; *mid = (u8)(t >> 8); *hi = (u8)(t >> 16);
+	return t & 0xFFFFFF;
 }
+
+/* CIA-A TOD: the 50 Hz power-line tick (HRM; A2000 J300 default), from VIA time, and its ALRM
+ * interrupt. graphics finds the counter running (cpwrup.c: TODA_SAFE), so timer.device keeps the
+ * system time as TOD ticks x 20 ms (timer/main.asm SetTOD, vblank.asm GetSTTOD) and relies on the
+ * alarm it sets at $001000 (main.asm "start the counters") to fold the count into TD_SYSTIME and
+ * clear it (TOD_Int, TODIncSTTOD). Before, the TOD counted frames (50.215 Hz here: the system time
+ * ran 0.43 % fast, 15.5 s an hour) and no alarm was ever raised: the count kept growing, and past
+ * 3276800 ticks (18 hours) Tics2Time's divu.w by 50 overflows, so the system time read garbage.
+ * The alarm value cannot be seen here (the CIA page is plain RAM: the alarm and the counter share
+ * the cells, written in one go with CRB bit 7 set and cleared), so it is the one Kickstart's
+ * timer.device writes. */
+#define TODA_ALARM 0x001000
+static u32 toda_acc;
 
 /* ICR heuristic (v0, until the D2 MMU trap): the ICR cell holds what we last wrote (flags, plus
  * bit 7 when an enabled flag is pending). A different value means software wrote a mask command
@@ -417,20 +431,29 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 
 	/* Real elapsed time from VIA1 T2 (free-running down-counter at 783360 Hz), so virtual time keeps
 	 * pace with the wall clock whatever the tick rate: PAL lines 15625/s (783360/15625 = 50.1 VIA
-	 * clocks per line), CIA E-clock 709379 Hz (= 0.9056 VIA clocks, 927/1024). */
+	 * clocks per line), CIA E-clock 709379 Hz (= 0.9056 VIA clocks, 59347/65536). */
 	{
 		u32 d = via_elapsed(), lines, cdec, render = 0;
 		/* T2 is 16 bits (83.7 ms): deltas up to 60000 (76 ms) are real time. The old 25 ms clamp
 		 * dropped time whenever a tick was held off longer (e.g. a full redraw in the tick). */
 		if (d > 60000) d = 60000;                 /* clamp catch-up after a long stall */
 		t2_acc += d; lines = t2_acc / 50; t2_acc -= lines * 50;
-		cia_acc += d * 927; cdec = cia_acc >> 10; cia_acc &= 1023;
+		/* 709379 / 783360 = 0.9055594 = 59347 / 65536 (+1.3 ppm). It was 927 / 1024 (0.9052734):
+		 * the virtual CIAs, and with them timer.device's E-clock based system time, ran 316 ppm
+		 * slow, so the Workbench clock fell behind by about 1.1 s an hour (27 s a day).
+		 * d <= 60000: d * 59347 + 65535 < 2^32. */
+		cia_acc += d * 59347; cdec = cia_acc >> 16; cia_acc &= 0xffff;
 		if (cdec > 0xffff) cdec = 0xffff;
 		tick_timer(&CIAA(4), &CIAA(5), &CIAA(0xE), &ta_a, &pend_a, 0x01, (u16)cdec);
 		tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
 		tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
 		tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
 		tod_inc(&CIAB(8), &CIAB(9), &CIAB(0xA), lines);   /* CIA-B TOD counts HSYNC */
+		toda_acc += d * 5;                                   /* 783360 / 50 = 78336 / 5 VIA clocks per tick */
+		while (toda_acc >= 78336) {
+			toda_acc -= 78336;
+			if (tod_inc(&CIAA(8), &CIAA(9), &CIAA(0xA), 1) == TODA_ALARM) pend_a |= 0x04;   /* ICR ALRM */
+		}
 		audio_tick(d);                                       /* Paula (paula.c): manual-mode words on the wall clock */
 		if (dev_tick) dev_tick(d);                           /* Mac-native devices (cart/devices/): periodic work, IPL 6 */
 
@@ -440,7 +463,6 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			frames_c++;
 			vbl_pend = 1;
 			intreq |= 0x0020;                          /* VERTB */
-			tod_inc(&CIAA(8), &CIAA(9), &CIAA(0xA), 1);   /* CIA-A TOD counts VSYNC */
 			if (frames_c % render_div == 0) render = 1;
 		}
 		if (render) { render_due = 1; render_wait = 0; }
