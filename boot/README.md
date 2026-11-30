@@ -150,6 +150,30 @@ ColdReboot keeps. The cartridge adds the SCSI bus as macscsi.device finds it (ID
 DaynaPORT devices). The menu reads it through the call table (version 2) and logs it on the console
 when it opens.
 
+### Ghosting and Automatic (helpers for every page)
+
+What this machine or configuration cannot do is ghosted (cart/bootmenu/bootmenu.c, section
+"aos31mac68k: ghosting"). Helpers, for every page including later ones:
+
+| Helper | Use |
+|---|---|
+| `GhostGadget(gd, gadget, ghost, label)` | a whole gadget: GA_Disabled, gadtools' own rendering; after CompletePage, or at creation with GA_Disabled |
+| `GhostEntries(gd, gadget, kind, &ng, labels, spacing, mask, active)` | single entries of an MX_KIND or CYCLE_KIND gadget: bit n of mask = entry n; ng is the NewGadget the gadget was made from, spacing its GTMX_Spacing, active the entry it shows. Call right after creating the gadget, before CompletePage |
+| `GhostEvent(gd, gadget, &code)` | called by EventLoop for every GADGETDOWN/GADGETUP: a ghosted MX entry is refused (the gadget returns to its entry, TRUE), a cycle gadget moves on to the next entry it can take in the direction it was turned (FALSE, code corrected) |
+| `capVideo()`, `capSerial()` | capability checks on the capability table (no table: TRUE) |
+
+- Single entries are drawn over with Intuition's ghost pattern ($8888/$2222, pen 1, JAM1). The pattern is
+  drawn after every refresh of the page (CompletePage) and after every event on the gadget. PreparePage
+  forgets the registrations of the page before (at most 8 per page).
+- An entry that cannot be chosen is never shown as the active one: the page shows the entry that
+  takes effect instead (Picasso96 without a video chip: Disabled).
+- In use: Serial Options... without a serial port (whole gadget), Picasso96 Enabled without a video chip
+  (single entry), Display Mode without the video driver's mode list (whole gadget).
+- Every ghosting is logged on the console (`[bootmenu] ghosted: <label> (id <gadget id>)`), and every
+  refused choice (`[bootmenu] refused: ghosted entry`).
+- Test builds with faked capabilities: `make O=out/capsfake S2FLAGS=-DCAPS_FAKE=c[CAPS_SERIAL]=0,c[CAPS_VIDEO]=0`
+  (stage 2 changes the table after caps_fill; test "ghost").
+
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
 of that RAM by address: chip RAM $0-$1FFFFF, the fast RAM ranges, and the reserved ranges (CIA space
@@ -416,6 +440,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
+| ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in

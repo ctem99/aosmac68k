@@ -531,6 +531,9 @@ void stage2_main(u32 base, u32 scsi_id)
 	}
 
 	caps_fill(caps);
+#ifdef CAPS_FAKE
+	{ u32 *c = caps; CAPS_FAKE; }   /* test builds (make S2FLAGS=-DCAPS_FAKE=...): capabilities changed, e.g. c[CAPS_SERIAL]=0 */
+#endif
 	kv("[s2] capabilities: machine ", caps[CAPS_MACH]); kv(" cpu ", caps[CAPS_CPU]); kv(" fpu ", caps[CAPS_FPU]);
 	kv(" mmu ", caps[CAPS_MMU]); kv(" sound ", caps[CAPS_SND]); kv(" bits ", caps[CAPS_SNDBITS]);
 	kv(" video ", caps[CAPS_VIDEO]); kv(" depths ", caps[CAPS_DEPTHS]); kv(" vram ", caps[CAPS_VRAM]);

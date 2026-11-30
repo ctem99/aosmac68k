@@ -42,6 +42,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
              writes); then C:Floppy, bench/fdtest (trackdisk.device commands, DOS on DF1:), the disk
              written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
+  ghost      rom: faked capabilities (no serial port, no video chip; make S2FLAGS=-DCAPS_FAKE=...):
+             Serial Options... ghosted, Picasso96 Enabled ghosted and its click refused, Disabled applied
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
@@ -258,6 +260,46 @@ def t_menu(args, d):
         no_bad(q)
     os.remove(img)
     return 'Picasso96 Disabled and Memory 16 MB applied via ColdReboot; no module: logged, Workbench'
+
+
+def t_ghost(args, d):
+    """ghosting with faked capabilities: a boot image whose stage 2 reports no serial port and no video
+    chip (make S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (a click opens nothing), Hardware
+    Options shows Picasso96 Enabled ghosted and Disabled chosen, a click on Enabled is refused; Use,
+    Boot: Mac.card off after the ColdReboot"""
+    o = os.path.join(OUT, 'capsfake')
+    sh(['make', '-s', '-C', BOOT, '-j8', 'O=' + o, 'S2FLAGS=-DCAPS_FAKE=c[CAPS_SERIAL]=0,c[CAPS_VIDEO]=0',
+        os.path.join(o, 'HD00_512.hda')])
+    hdf = prep_hdf(args, d)
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('ghost', d, scsi(0, os.path.join(o, 'HD00_512.hda')) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0)
+        check(q.wait_log(r'\[bootmenu\] ghosted: Serial Options\.\.\. \(id 18\)', 10), 'Not ghosted: Serial Options...')
+        time.sleep(2)
+        q.screendump(os.path.join(d, 'main.ppm'))
+        n = len(q.log())
+        check(q.click(320, 277, shot), 'Not clicked: Serial Options...')
+        time.sleep(1)
+        check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
+        m = q.wait_log(r'\[bootmenu\] ghosted: Enabled \(id 30\)', 10, start=n)
+        check(m, 'Not ghosted: Picasso96 Enabled (or Serial Options... opened its page)')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'hardware.ppm'))
+        n = len(q.log())
+        check(q.click(448, 149, shot), 'Not clicked: Picasso96 Enabled')
+        check(q.wait_log(r'\[bootmenu\] refused: ghosted entry', 5, start=n), 'Not refused: Picasso96 Enabled')
+        check(q.click(111, 355, shot), 'Not clicked: Use')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        check(q.wait_log(r'boot settings[^\n]*Mac\.card off', 30, start=m.start()), 'Not applied: Picasso96 Disabled')
+        no_bad(q)
+    return 'Serial Options... and Picasso96 Enabled ghosted, the click refused, Disabled applied'
 
 
 def tone(path):
@@ -752,7 +794,7 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
-         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu)]
+         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost)]
 
 
 def main():

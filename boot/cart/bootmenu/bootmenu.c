@@ -254,6 +254,9 @@ static const struct TextAttr topazAttr =
 
 
 static BOOL joyPage;        /* aos31mac68k: the Joystick Options page is up (raw keys assign keys) */
+static UWORD ghostN;        /* aos31mac68k: entries ghosted on this page (GhostEntries) */
+static struct Gadget *serGad;  /* aos31mac68k: main page, Serial Options... */
+static BOOL capVideo(VOID), capSerial(VOID);
 
 #define WIDTH  640
 #define HEIGHT 200
@@ -734,6 +737,7 @@ static VOID PreparePage(struct GlobalData *gd, struct NewGadget *ng, STRPTR titl
     PutText(gd,title,0,13,WIDTH,2);
    
     joyPage = FALSE;
+    ghostN  = 0;
 
     gadgets = CreateContext(&gd->gd_LastAdded);
 
@@ -750,11 +754,161 @@ static VOID PreparePage(struct GlobalData *gd, struct NewGadget *ng, STRPTR titl
 /*****************************************************************************/
 
 
+/* aos31mac68k: ghosting, for every page (README.md "Ghosting and Automatic"). What this machine or
+ * configuration cannot do is ghosted:
+ *  - a whole gadget: GhostGadget, gadtools' own rendering (GA_Disabled);
+ *  - single entries of an MX or cycle gadget, which gadtools cannot ghost one by one: GhostEntries
+ *    registers the gadget, the entries' mask and the NewGadget it was made from. The entries are
+ *    drawn over with the pattern Intuition ghosts disabled gadgets with ($8888/$2222 in pen 1, JAM1;
+ *    intuition/ghost, AmigaOS 3.1) after every refresh of the page, and a choice of one is refused
+ *    in GhostEvent: an MX gadget returns to its entry, a cycle gadget moves on to the next entry it
+ *    can take, in the direction it was turned.
+ * PreparePage forgets the registrations of the page before. */
+#define GHOST_MAX 8
+struct Ghost
+{
+    struct Gadget *gh_Gad;
+    STRPTR        *gh_Labels;
+    ULONG          gh_Mask;             /* bit n: entry n ghosted */
+    WORD           gh_Left, gh_Top, gh_Width, gh_Height;
+    UWORD          gh_Kind, gh_Spacing, gh_Active, gh_N;
+};
+static struct Ghost ghosts[GHOST_MAX];
+static UWORD        ghostN;
+static UWORD        ghostPat[] = { 0x8888, 0x2222 };
+
+static VOID GhostGadget(struct GlobalData *gd, struct Gadget *g, BOOL ghost, STRPTR label)
+{
+    if (!g)
+        return;
+    GT_SetGadgetAttrs(g,window,NULL,GA_Disabled,ghost,TAG_DONE);
+#ifndef RELEASE
+    if (ghost)
+    {
+        char b[12];
+        puts_("[bootmenu] ghosted: ");
+        puts_(label);
+        sprintf(b," (id %ld)",(LONG)g->GadgetID);
+        puts_(b);
+        puts_("\n");
+    }
+#endif
+}
+
+static VOID GhostDraw(struct GlobalData *gd, struct Ghost *gh)
+{
+struct RastPort *rp = &screen->RastPort;
+UWORD            i, step = gh->gh_Spacing + 8;      /* gadtools mx.c: font height + GTMX_Spacing */
+
+    SetAPen(rp,1);
+    SetDrMd(rp,JAM1);
+    rp->AreaPtrn = ghostPat;
+    rp->AreaPtSz = 1;
+    for (i = 0; i < gh->gh_N; i++)
+    {
+        if (!(gh->gh_Mask & (1 << i)))
+            continue;
+        if (gh->gh_Kind == MX_KIND)             /* knob (17 x 9) and the label right of it */
+            RectFill(rp,gh->gh_Left,gh->gh_Top + i * step,
+                     gh->gh_Left + 17 + 8 + TextLength(rp,gh->gh_Labels[i],strlen(gh->gh_Labels[i])) - 1,
+                     gh->gh_Top + i * step + 8);
+        else if (i == gh->gh_Active)            /* cycle: its face while a ghosted entry shows */
+            RectFill(rp,gh->gh_Left + 20,gh->gh_Top + 2,gh->gh_Left + gh->gh_Width - 3,gh->gh_Top + gh->gh_Height - 3);
+    }
+    rp->AreaPtrn = NULL;
+    rp->AreaPtSz = 0;
+}
+
+static VOID GhostRefresh(struct GlobalData *gd)
+{
+UWORD i;
+
+    for (i = 0; i < ghostN; i++)
+        GhostDraw(gd,&ghosts[i]);
+}
+
+/* entries of the MX or cycle gadget g (made from ng, with these labels, GTMX_Spacing spacing, entry
+ * active shown) that cannot be chosen: bit n of mask = entry n */
+static VOID GhostEntries(struct GlobalData *gd, struct Gadget *g, UWORD kind, struct NewGadget *ng,
+                         STRPTR *labels, UWORD spacing, ULONG mask, UWORD active)
+{
+struct Ghost *gh;
+
+    if (!g || !mask || ghostN >= GHOST_MAX)
+        return;
+    gh = &ghosts[ghostN++];
+    gh->gh_Gad     = g;
+    gh->gh_Labels  = labels;
+    gh->gh_Mask    = mask;
+    gh->gh_Kind    = kind;
+    gh->gh_Left    = ng->ng_LeftEdge;
+    gh->gh_Top     = ng->ng_TopEdge;
+    gh->gh_Width   = ng->ng_Width;
+    gh->gh_Height  = ng->ng_Height;
+    gh->gh_Spacing = spacing;
+    gh->gh_Active  = active;
+    for (gh->gh_N = 0; labels[gh->gh_N]; gh->gh_N++)
+        ;
+#ifndef RELEASE
+    {
+        char  b[12];
+        UWORD i;
+        puts_("[bootmenu] ghosted:");
+        for (i = 0; i < gh->gh_N; i++)
+            if (mask & (1 << i))
+            {
+                puts_(" ");
+                puts_(labels[i]);
+            }
+        sprintf(b," (id %ld)",(LONG)ng->ng_GadgetID);
+        puts_(b);
+        puts_("\n");
+    }
+#endif
+}
+
+/* a choice of a registered gadget: TRUE = refused (the gadget is back on an entry it can take);
+ * *code is the entry in effect */
+static BOOL GhostEvent(struct GlobalData *gd, struct Gadget *g, UWORD *code)
+{
+struct Ghost *gh;
+UWORD         i, n, c = *code;
+BOOL          fwd;
+
+    for (i = 0; i < ghostN && ghosts[i].gh_Gad != g; i++)
+        ;
+    if (i == ghostN)
+        return FALSE;
+    gh = &ghosts[i];
+    n  = gh->gh_N;
+    if (c >= n || !(gh->gh_Mask & (1 << c)))
+    {
+        gh->gh_Active = c;
+        GhostDraw(gd,gh);
+        return FALSE;
+    }
+    if (gh->gh_Kind == MX_KIND)
+        c = gh->gh_Active;
+    else
+    {
+        fwd = c == (gh->gh_Active + 1) % n;
+        for (i = 0; i < n && (gh->gh_Mask & (1 << c)); i++)
+            c = fwd ? (c + 1) % n : (c + n - 1) % n;
+    }
+    gh->gh_Active = c;
+    GT_SetGadgetAttrs(g,window,NULL,gh->gh_Kind == MX_KIND ? GTMX_Active : GTCY_Active,c,TAG_DONE);
+    GhostDraw(gd,gh);
+    *code = c;
+    puts_("[bootmenu] refused: ghosted entry\n");
+    return gh->gh_Kind == MX_KIND;
+}
+
 static VOID CompletePage(struct GlobalData *gd)
 {
     AddGList(window,gadgets,-1,-1,NULL);
     RefreshGList(gadgets,window,NULL,-1);
     GT_RefreshWindow(window,NULL);
+    GhostRefresh(gd);
 }
 
 
@@ -819,6 +973,7 @@ struct NewGadget ng;
     ng.ng_GadgetText = MSG_SER;
     ng.ng_GadgetID   = MAIN_SER_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+    serGad = gd->gd_LastAdded;
 
     ng.ng_TopEdge    = 158;
     ng.ng_GadgetText = MSG_HWD;
@@ -834,6 +989,7 @@ struct NewGadget ng;
 
    
     CompletePage(gd);
+    GhostGadget(gd,serGad,!capSerial(),MSG_SER);        /* no serial port */
 }
 
 
@@ -1113,6 +1269,10 @@ volatile ULONG *c = BMC_HAS(caps) ? (volatile ULONG *)bmc->caps : NULL;
 
     return c && c[CAPS_ID] == CAPS_MAGIC && c[CAPS_VER] >= 1 ? c : NULL;
 }
+
+/* what the capability table says this machine lacks (no table: nothing) */
+static BOOL capVideo(VOID)  { volatile ULONG *c = Caps(); return !c || c[CAPS_VIDEO] != 0; }
+static BOOL capSerial(VOID) { volatile ULONG *c = Caps(); return !c || c[CAPS_SERIAL] != 0; }
 
 #ifndef RELEASE
 static VOID CapsLog(VOID)
@@ -1455,7 +1615,7 @@ static VOID OurButtons(struct GlobalData *gd, struct NewGadget *ng, UWORD useID)
 static VOID HwPage(struct GlobalData *gd)
 {
 struct NewGadget ng;
-ULONG dact;
+ULONG dact, pact;
 char  sum[24];
 
     dact = hwDisplay();
@@ -1493,12 +1653,16 @@ char  sum[24];
     ng.ng_LeftEdge   = 440;
     ng.ng_GadgetText = MSG_HW_P96;
     ng.ng_GadgetID   = HW_P96_ID;
+    pact = hwKept ? hwKeep[1] : (HWINFO[17] >> 8) & 1;
+    if (!capVideo())
+        pact = 1;                               /* Enabled needs a video chip: Disabled */
     ourGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
                                       GTMX_Labels,     enableLabels,
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     hwKept ? hwKeep[1] : (HWINFO[17] >> 8) & 1,
+                                      GTMX_Active,     pact,
                                       TAG_DONE);
+    GhostEntries(gd,ourGad[2],MX_KIND,&ng,enableLabels,5,capVideo() ? 0 : 1,pact);
 
     ng.ng_LeftEdge   = 260;
     ng.ng_TopEdge    = 137;
@@ -1526,6 +1690,7 @@ char  sum[24];
                                     GTBB_FrameType, BBFT_RIDGE,
                                     TAG_DONE);
     CompletePage(gd);
+    GhostGadget(gd,ourGad[3],!dmLabels[1],MSG_HW_DISPLAY);   /* no video driver mode list: only the Mac's own mode */
 }
 
 /* "Save": the settings block of the boot disk (bootcfg.h) through macscsi.device; 0 = done */
@@ -2359,6 +2524,10 @@ STRPTR               state;
             else if ((class == IDCMP_MOUSEMOVE || class == IDCMP_GADGETDOWN) && gad && gad->GadgetID == MEM_SIZE_ID)
             {
                 MemSlider(gd,icode);
+            }
+            else if ((class == IDCMP_GADGETUP || class == IDCMP_GADGETDOWN) && gad && GhostEvent(gd,gad,&icode))
+            {
+                /* a ghosted entry: refused (GhostEvent) */
             }
             else if (class == IDCMP_GADGETUP)
             {
