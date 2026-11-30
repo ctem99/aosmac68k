@@ -31,6 +31,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   hwprobe    rom: bench/hwprobe SYSTEM, CART, TEST and SCSI reports in S:Probe
   profile    rom: P held during the stage 2 countdown: Mac profile.txt/.bin on the HFS partition
   crash      rom: bench/crashtest: three crash report entries (at once, after 10 s, at the next start)
+  diag       rom: Early Startup Control, Hardware Diagnostic...: Diagnostics.txt/.bin on the HFS partition
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -458,10 +459,40 @@ def t_crash(args, d):
     return '3 entries: written at once, after 10 s, at the next start'
 
 
+def t_diag(args, d):
+    """Early Startup Control, Hardware Diagnostic...: the diagnostic run (level 2) without DOS; its page
+    shows the parts' results, Diagnostics.txt/.bin hold its sections"""
+    hdf = prep_hdf(args, d)
+    img = boot_copy(d)
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('diag', d, scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        check(q.click(320, 308, shot), 'Not clicked: Hardware Diagnostic...')
+        m = q.wait_log(r'\[diag\] report (written|not)[^\n]*', 90)
+        check(m and 'written to' in m.group(0), 'Not written: Diagnostics (%s)' % (m.group(0) if m else 'no line'))
+        time.sleep(2)
+        q.screendump(os.path.join(d, 'hwdiag.ppm'))
+    text = reports(img, '--show', 'Diagnostics.txt')
+    with open(os.path.join(d, 'Diagnostics.txt'), 'w') as f: f.write(text)
+    want = ['Diagnostics (level 2', '== Hand-off ==', '== CPU and MMU ==', 'TC $00008000', '== Memory list ==',
+            '== RAM test ==', 'errors: 0', '== Mac chips ==', 'VIA1:', 'timer 2 counting', '== Timer ==', '== ADB ==',
+            '== SCSI bus ==', 'ID 0: type 0', '== Resident modules ==', '"exec.library"', '== Diagnostic table ==',
+            '== Crash report entries ==', '== Summary ==', 'Part memory: working', 'Part SCSI bus: working', '== End ==']
+    miss = [w for w in want if w not in text]
+    check(not miss, 'Not in Diagnostics.txt: %s' % miss)
+    dump = reports(img, '--dump', 'Diagnostics.bin')
+    check('DIAG version 1' in dump and 'HWIN: 256 bytes' in dump and 'DXCE' in dump, 'Not complete: Diagnostics.bin (%s)' % dump[:200])
+    return 'Diagnostics.txt %d lines, page shown' % text.count('\n')
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release),
-         ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile), ('crash', 'rom', t_crash)]
+         ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile), ('crash', 'rom', t_crash),
+         ('diag', 'rom', t_diag)]
 
 
 def main():

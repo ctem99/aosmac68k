@@ -936,6 +936,24 @@ int scsi_raw(int id, int write, u32 lba, u32 n, u8 *buf, int force)
 	return -2;
 }
 
+/* One command for the diagnostic run (diagrun.c, from the Early Startup Control: a task, DOS not
+ * started): under the device's semaphore when the device exists, straight to the chip before. A CHECK
+ * CONDITION is answered with REQUEST SENSE and the command sent once more. Returns 0 and the status
+ * byte in *st, or E_*. */
+int scsi_diag(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u8 *st)
+{
+	u32 act;
+	int r, t;
+	if (!devb) { if (!esp_ok) esp_init(); return esp_cmd_dir(id, cdb, clen, buf, len, &act, st, DIR_ANY); }
+	for (t = 0; t < 2; t++) {
+		u8 sense[18];
+		u32 sa;
+		r = scsi_once(&devb->u[id & 7], cdb, clen, buf, len, &act, st, sense, 18, &sa, DIR_ANY);
+		if (r || *st != 2) break;
+	}
+	return r;
+}
+
 /* diagnostic table part (diag.h) */
 #include "diag.h"
 static const struct dx_ent dx_scsi[] = { DX_V(D_ESP_OK, esp_ok, DG_SCSI), DX_V(D_NBOOTVOL, nbootvol, DG_SCSI) };
