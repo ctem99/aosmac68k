@@ -15,3 +15,5 @@ boot/runs/
 *.log
 __pycache__/
 .DS_Store
+# agent worktrees
+.claude/
