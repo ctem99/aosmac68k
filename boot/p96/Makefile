@@ -16,4 +16,5 @@ $(O)/Mac.card: card.S card.c card.h card.ld elf2hunk.py $(O)/offs.h
 	$(CC) $(CFLAGS) -include $(O)/offs.h -c card.S -o $(O)/cards.o
 	$(CC) $(CFLAGS) -c card.c -o $(O)/cardc.o
 	$(LD) -q -T card.ld -o $(O)/card.elf $(O)/cards.o $(O)/cardc.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	python3 -I ../net/chkautoinc.py $(O)/card.elf
 	python3 -I elf2hunk.py $(O)/card.elf $@

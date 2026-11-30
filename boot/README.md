@@ -319,7 +319,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
 | menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Memory Options..., 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
 | sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
-| serial | Mac ROM | bench/sertest + bench/sertest_host.py (modem port on TCP), scenario main: every check PASS |
+| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS |
 | joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
 | multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
@@ -336,6 +336,17 @@ screendump and PPM comparison, pointer placement, key and mouse input, log waiti
 tests/qemu.py. A failed test runs once more (--retries; the Mac ROM boot on qemu stops at the
 happy Mac now and then, more often with several Mac ROM runs starting together); the failed run's
 files stay in out/tests/<test>.run1/. --update-refs stores new reference screens.
+
+Layout test: `make layouttest TEST_HDF=<hdf>` (= python3 -I tests/layout.py) runs tests of the suite (--only,
+serial by default) on cartridges with perturbed memory layouts: base, N bytes of code in cart/vecs.c, and an
+N-byte array at the end of the cartridge's .bss, N = 16, 32, 64, 4096 (--pads). Each layout is built and
+tested in its own copy of boot/ (out/layout/<layout>/); out/layout/summary.txt holds the result and the
+addresses of cart_data, vbr_tab, istack and cart_bss_end per layout. A result that differs between layouts
+points at a memory fault (a variable on a write-protected page, a stack running into its neighbour, a read
+of memory never written) rather than at timing.
+
+Build checks: net/chkautoinc.py checks every compiled binary (cartridge, stage 2, Mac.card, the net and bench
+programs) for the m68k-elf-gcc 16.2 -O2 auto-increment miscompile, in the functions of its symbol table only.
 
 ## Releases
 
