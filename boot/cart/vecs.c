@@ -424,21 +424,23 @@ static u32 via_elapsed(void)
  * on VBR 0 when a program reads the custom page (chip.c acc_fault_c), possibly with interrupts
  * masked for longer than a tick. The tick's own state is left as it is. */
 /* Copper writes to INTREQ ($09C; HRM "Copper": the copper writes registers $80 and up, and a MOVE
- * to INTREQ is how a copper list raises COPER or signals a program). The display model runs the list
+ * to INTREQ is how a copper list raises COPER or signals a program), and to INTENA ($09A) and
+ * DMACON ($096), which programs switch from their list at a line. The display model runs the list
  * once per frame (copper_run); these moves take effect when the beam reaches their line: in the tick
  * as the line count passes them (ci_apply), and on VBR 0 when a program reads the custom page with
  * interrupts masked (beam_live). WHDLoad restores the display through a copper list that ends with
  * MOVE $8004,INTREQ and waits for that bit at IPL 7. */
 #define MAXCI 16
-static u16 ci_line[MAXCI], ci_val[MAXCI];
+static u16 ci_line[MAXCI], ci_val[MAXCI], ci_reg[MAXCI];
 static int ci_n, ci_next;
 static u32 ci_lc = 1;                 /* COP1LC of the list the moves come from (1: none parsed) */
 static void ci_apply(u32 v)
 {
 	int any = 0;
 	if (!((dmacon & 0x0280) == 0x0280)) return;  /* DMAEN + COPEN */
-	while (ci_next < ci_n && ci_line[ci_next] <= v) {
-		u16 w = ci_val[ci_next++];
+	while (ci_next < ci_n && ci_line[ci_next] <= v && (dmacon & 0x0280) == 0x0280) {
+		u16 w = ci_val[ci_next], r = ci_reg[ci_next++];
+		if (r != 0x09C) { custom_write(r, w); continue; }      /* INTENA, DMACON: as a CPU write */
 		intreq = (w & 0x8000) ? (u16)(intreq | (w & 0x7FFF)) : (u16)(intreq & ~w);
 		any = 1;
 	}
@@ -552,7 +554,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 
 		vpos_c += lines;
 		while (vpos_c >= 312) {
-			ci_apply(311);                             /* the rest of the frame's copper INTREQ moves */
+			ci_apply(311);                             /* the rest of the frame's copper moves */
 			ci_next = 0;
 			vpos_c -= 312;
 			frames_c++;
@@ -1330,7 +1332,7 @@ static u32 copper_run(void)
 			if (reg == 0x082) c1 = (c1 & 0xFFFF0000) | b;
 			if (reg == 0x084) c2 = (c2 & 0xFFFF) | ((u32)b << 16);
 			if (reg == 0x086) c2 = (c2 & 0xFFFF0000) | b;
-			if (reg == 0x09C && ci_n < MAXCI) { ci_line[ci_n] = line; ci_val[ci_n] = b; ci_n++; }
+			if ((reg == 0x09C || reg == 0x09A || reg == 0x096) && ci_n < MAXCI) { ci_line[ci_n] = line; ci_val[ci_n] = b; ci_reg[ci_n] = reg; ci_n++; }
 			ev[n].line = line; ev[n].reg = reg; ev[n].val = b; n++;
 		} else if (!(b & 1)) {
 			u16 v = (u16)((a >> 8) & 0xFF), L;
