@@ -278,8 +278,14 @@ static void timer_write(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struc
 u8 pra_pins = 0xC0;                     /* /FIR1, /FIR0 pin levels (1 = released) */
 void pra_apply(void)
 {
-	u8 ddr = CIAA(2);
-	CIAA(0) = (u8)((CIAA(0) & ddr) | (pra_pins & ~ddr & 0xC0) | (CIAA(0) & ~ddr & 0x3F));
+	volatile u8 *pra = &CIAA(0);
+	u8 ddr = CIAA(2), val;
+	int i;
+	val = (u8)((*pra & ddr) | (pra_pins & ~ddr & 0xC0) | (*pra & ~ddr & 0x3F));
+	/* CIA-A decodes A11-A8 only (odd addresses): $BFE003, $BFE005 ... $BFE0FF read as PRA too, and
+	 * software polls the fire buttons there (Deluxe Galaga 2.6: btst #7,$BFE0FF until the button is
+	 * up). The cells are plain RAM, so every alias gets the read value. */
+	for (i = 0; i < 0x100; i += 2) pra[i] = val;
 }
 static u32 tod_inc(volatile u8 *lo, volatile u8 *mid, volatile u8 *hi, u32 n)
 {
