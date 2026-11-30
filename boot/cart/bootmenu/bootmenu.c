@@ -1,6 +1,8 @@
 /* aos31mac68k: fork of the AmigaOS 3.1 Early Startup Control (v40_src/kickstart/bootmenu/bootmenu.c,
- * 40.x), built with GCC (bm_gcc.h, bm_lvo.h) as a cartridge RomTag that replaces the ROM's "bootmenu"
- * module (cart/devices/romdev.c; bm_tag.S: same name, priority -50, RTF_COLDSTART). Unchanged: its
+ * 40.x), built with GCC (bm_gcc.h, bm_lvo.h) as a module on the boot disk: the extension's resident
+ * stub "bootmenu" (bm_stub.c, bm_tag.S: the name, priority -50 and RTF_COLDSTART of the ROM's module,
+ * which cart/devices/romdev.c disables) loads it only when the mouse button is held or the menu left
+ * its RomTag for this start, and calls bm_main with its call table (bm_calls.h). Unchanged: its
  * pages, functions and the KickTag/ColdReboot mechanism. Changed: the left mouse button alone opens
  * it (the Mac has one button), the main page holds three more buttons, and three pages were added
  * in the same style: Hardware Options (chip set, memory, Picasso96), Memory Options (reached from
@@ -54,6 +56,32 @@
 #include <hardware/dmabits.h>
 #include "bm_gcc.h"
 #include "../floppy/fdf.h"
+#include "bm_calls.h"
+
+/* the Kickstart extension's entries and data, through the stub's call table (bm_calls.h) */
+static const struct bm_calls *bmc;
+#define HWINFO                    (bmc->hwinfo)
+#define chip_set                  (*bmc->chip_set)
+#define joy_on                    (*bmc->joy_on)
+#define MEMINFO                   ((struct mem_info *)bmc->mem_info)
+#define adb_from_amiga(r)         bmc->adb_from_amiga(r)
+#define diag_run(r)               bmc->diag_run(r)
+#define fd_menu_info(u, n, l)     bmc->fd_menu_info(u, n, l)
+#define fd_menu_eject(u)          bmc->fd_menu_eject(u)
+#define fd_menu_protect(u, w)     bmc->fd_menu_protect(u, w)
+#define fd_load_scsi(u, i, w)     bmc->fd_load_scsi(u, i, w)
+#define fd_scsi_images()          bmc->fd_scsi_images()
+#define fdf_search(p, s, t, l, m, f) bmc->fdf_search(p, s, t, l, m, f)
+#define fdf_stopped()             bmc->fdf_stopped()
+#define fdf_volume(f)             bmc->fdf_volume(f)
+#define fdf_load(u, f, w)         bmc->fdf_load(u, f, w)
+#ifdef RELEASE
+#define puts_(s) ((void)(s))
+#define dec_(v) ((void)(v))
+#else
+#define puts_(s)                  bmc->puts(s)
+#define dec_(v)                   bmc->dec(v)
+#endif
 
 
 /*****************************************************************************/
@@ -224,7 +252,6 @@ static const struct TextAttr topazAttr =
 
 
 static BOOL joyPage;        /* aos31mac68k: the Joystick Options page is up (raw keys assign keys) */
-extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 
 #define WIDTH  640
 #define HEIGHT 200
@@ -598,7 +625,7 @@ struct BMConfig *config = gd->gd_Config;
     config->bc_RomTag.rt_MatchTag      = &config->bc_RomTag;
     config->bc_RomTag.rt_EndSkip       = &config->bc_KickMem;
     config->bc_RomTag.rt_Pri           = -50;
-    config->bc_RomTag.rt_Name          = MSG_MAIN_TITLE;
+    config->bc_RomTag.rt_Name          = (STRPTR)bmc->title;   /* the stub's copy: this module is gone at the next start */
 /*  config->bc_RomTag.rt_Flags         = 0;
  *  config->bc_RomTag.rt_Version       = 0;
  *  config->bc_RomTag.rt_Type          = NT_UNKNOWN;
@@ -1008,7 +1035,6 @@ ULONG             tag;
 /* Hardware Diagnostic (machine reports, level 2): cart/diagrun.c runs the Kickstart extension's probes
  * and writes Diagnostics.txt/.bin on the boot disk; the page lists each part's result in the layout
  * of the Expansion Board Diagnostic page above. Continue returns to the main page. */
-extern int diag_run(UBYTE *res);
 static VOID HwDiagPage(struct GlobalData *gd)
 {
 static STRPTR parts[] = { "Memory", "SCSI Bus", "VIA1", "VIA2", "SCC", "Sound Chip", "ADB", "VIA1 Timer", MSG_HWD_REPORT };
@@ -1048,23 +1074,12 @@ ULONG            i;
  * ColdReboot that ends this menu. "Save" also writes them to the settings block of the boot disk
  * (bootcfg.h, HWINFO[23] = its LBA) through macscsi.device, where stage 2 reads them at Mac startup. */
 
-#define HWINFO ((volatile ULONG *)0x00F7F000)
 #define HW_MAGIC 0x414F5348
 #define DM_MAX 11                          /* video mode list and packing as bootcfg.h DM() */
 #define DM_W(m) ((m) >> 20)
 #define DM_H(m) (((m) >> 8) & 0xFFF)
 #define DM_D(m) ((m) & 0xFF)
 #define HW_DM_SLOT(i) ((i) < 4 ? 44 + (i) : 56 + (i) - 4)
-extern int chip_set;                       /* cart/chip.c: 0 OCS, 1 ECS, 2 AGA */
-extern volatile UBYTE joy_on;              /* cart/adb.c joystick layer */
-extern int adb_from_amiga(UBYTE raw);
-#ifdef RELEASE
-#define puts_(s) ((void)(s))
-#define dec_(v) ((void)(v))
-#else
-extern void puts_(const char *s);
-extern void dec_(ULONG v);
-#endif
 
 static STRPTR chipLabels[]    = { MSG_HW_ORIGINAL, MSG_HW_ECS, MSG_HW_AGA, NULL };
 static STRPTR enableLabels[]  = { MSG_ENABLED, MSG_DISABLED, NULL };
@@ -1120,7 +1135,6 @@ struct mem_info
     ULONG n, lo[16], hi[16], used[16];
     ULONG fast_max, fast_used;
 };
-extern struct mem_info mem_info;
 
 #define MEM_LINES 72
 #define MEM_TIER_MIN 0x00100000
@@ -1154,7 +1168,7 @@ static ULONG MemStep(ULONG i)               /* Custom: 512 KB .. 3.5 MB, then 4 
 
 static ULONG MemValue(ULONG i)              /* the last level is the maximum itself */
 {
-    return i + 1 >= memLevels ? mem_info.fast_max : MemStep(i);
+    return i + 1 >= memLevels ? MEMINFO->fast_max : MemStep(i);
 }
 
 static ULONG MemLevelOf(ULONG v)
@@ -1181,7 +1195,7 @@ static VOID MemSummary(char *out)           /* the setting in effect, for Hardwa
 {
 ULONG l = hwValid() ? HWINFO[18] : 0xFFFFFFFF;
 
-    if (l == 0xFFFFFFFF || (mem_info.fast_max && l >= mem_info.fast_max))
+    if (l == 0xFFFFFFFF || (MEMINFO->fast_max && l >= MEMINFO->fast_max))
         strcpy(out, MSG_HW_MAXIMUM);
     else if (!l)
         strcpy(out, MSG_HW_CHIPONLY);
@@ -1202,7 +1216,7 @@ static VOID MemLine(struct GlobalData *gd, STRPTR fmt, STRPTR a, STRPTR s, STRPT
 /* the listview lines: the Mac's RAM ranges, the totals, then every part of that RAM by address */
 static VOID MemFill(struct GlobalData *gd)
 {
-struct mem_info *m = &mem_info;
+struct mem_info *m = MEMINFO;
 ULONG  plo[MEM_LINES], phi[MEM_LINES], t, total = 0, i, j, k, n = 0;
 STRPTR pname[MEM_LINES], tn;
 char   a[24], s[16], name[16];
@@ -1272,7 +1286,7 @@ static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_
 /* the choices from the maximum; -> the active one for HWINFO[18] */
 static ULONG MemChoices(VOID)
 {
-ULONG max = mem_info.fast_max, t1, t2, l, i, n = 0, act;
+ULONG max = MEMINFO->fast_max, t1, t2, l, i, n = 0, act;
 
     MemSize(memLabelText[2], max);
     sprintf(memLabelText[0], MSG_MEM_MAXIMUM, memLabelText[2]);
@@ -1486,30 +1500,9 @@ char  sum[24];
 /* "Save": the settings block of the boot disk (bootcfg.h) through macscsi.device; 0 = done */
 static LONG SettingsIO(struct GlobalData *gd, UWORD cmd, ULONG *b)
 {
-struct MsgPort   *mp;
-struct IOStdReq  *io;
-LONG              err = -1;
-
     if (!hwValid() || !HWINFO[23])
         return -1;
-    if (mp = CreateMsgPort())
-    {
-        if (io = (struct IOStdReq *)CreateIORequest(mp,sizeof(struct IOStdReq)))
-        {
-            if (!OpenDevice("macscsi.device",HWINFO[16],(struct IORequest *)io,0))
-            {
-                io->io_Command = cmd;
-                io->io_Data    = b;
-                io->io_Length  = 512;
-                io->io_Offset  = HWINFO[23] * 512;
-                err = DoIO((struct IORequest *)io);
-                CloseDevice((struct IORequest *)io);
-            }
-            DeleteIORequest((struct IORequest *)io);
-        }
-        DeleteMsgPort(mp);
-    }
-    return err;
+    return bmc->disk_io(cmd == CMD_WRITE,HWINFO[23],1,b);
 }
 
 /* File picker: a page that finds files on the boot partitions before DOS runs (cart/floppy/
@@ -1528,7 +1521,7 @@ LONG              err = -1;
 #define PICK_TEXT   72
 struct PickScope { UBYTE ps_Flags, ps_Pad; char ps_Folder[30]; };
 struct PickRec   { ULONG pr_Magic, pr_Sum; struct PickScope pr_Scope[PICK_SLOTS]; };
-#define PICKREC ((struct PickRec *)0x00F7F700)
+#define PICKREC ((struct PickRec *)((ULONG)HWINFO + 0x700))   /* $F7F700 */
 struct PickSpec
 {
     UBYTE   ps_Slot;                       /* its PickScope */
@@ -1827,11 +1820,6 @@ static const struct PickSpec adfPick = { 0, MSG_PK_ADF, "Floppies", AdfTest };
  * Disk, the image of a SCSI disk of 1760 blocks (trackdisk.c fd_scsi_images) or an ADF file of a
  * Floppies drawer (floppy/adffile.c: the boot partition, the Mac's HFS boot partition); Write Protected.
  * Use changes the drives at once; the disks stay in them across the Boot ColdReboot. */
-extern int  fd_menu_info(int u, char *name, int len);
-extern void fd_menu_eject(int u);
-extern void fd_menu_protect(int u, int wp);
-extern int  fd_load_scsi(int u, int id, int wp);
-extern ULONG fd_scsi_images(void);
 static STRPTR         fdDriveLabels[] = { "1 Drive", "2 Drives", "3 Drives", "4 Drives", NULL };
 #define FD_ENTRIES 12                       /* the disk in it, No Disk, 7 SCSI IDs, the file chosen, Image File..., NULL */
 #define FD_PICKED  (-4)
@@ -2818,4 +2806,18 @@ struct BMConfig          *config;
     CloseLibrary(UtilityBase);
 
     return(0);
+}
+
+
+/*****************************************************************************/
+
+
+/* aos31mac68k: the module's entry, called by the stub (bm_stub.c) at the first byte of the load file
+ * (bm_mod.ld puts .text.entry first) with the extension's call table */
+__attribute__((section(".text.entry"))) ULONG bm_main(const struct bm_calls *t)
+{
+    if (t->magic != BMC_MAGIC || t->version < BMC_VERSION)
+        return 0;
+    bmc = t;
+    return BootMenuInit();
 }

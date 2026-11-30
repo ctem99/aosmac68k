@@ -15,10 +15,11 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   wb_rom     rom, single image: Workbench with Mac.card (SetSwitch on), no Alert or exception, screen
              against tests/ref/wb_rom.ppm.gz, S:Boot.log on the boot partition with the console text
   wb_bench   bench: Workbench with Mac.card, no Alert or exception, screen against tests/ref/wb_bench
-  menu       rom: Early Startup Control opened with the mouse button held; Hardware Options,
-             Picasso96 Disabled, Memory Options (16 MB, Use), Use, Boot; after the ColdReboot the
-             settings line says Mac.card off and a 16 MB fast RAM limit, the fast RAM total is 16 MB,
-             and no SetSwitch follows
+  menu       rom: Early Startup Control opened with the mouse button held (the menu module read from
+             the boot disk first); Hardware Options, Picasso96 Disabled, Memory Options (16 MB, Use),
+             Use, Boot; after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM
+             limit, the fast RAM total is 16 MB, and no SetSwitch follows; then a boot disk without
+             the module (module table cleared) with the button held: the log line, DH0 boots
   sound      bench: bench/audtest plays a 998.6 Hz tone for 1.00 s; qemu's WAV output checked for
              pitch (2 %) and duration (15 %)
   serial     rom: bench/sertest with bench/sertest_host.py over the modem port (TCP), scenario main
@@ -26,7 +27,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              shows up, down, left, right and red in turn
   multiview  rom: MultiView with an IFF ILBM picture from S:User-Startup: window with its colours on
              the screen, no Alert or exception
-  reboot     rom: bench/reboot calls ColdReboot from S:User-Startup; the second boot reaches Workbench
+  reboot     rom: bench/reboot calls ColdReboot from S:User-Startup; the second boot reaches Workbench;
+             no menu module is loaded on either start
   sprites    bench: bench/sprtest draws all 8 sprites (DMA and manual mode, attached pairs,
              priorities, dual playfield, AGA colour banks); every display pixel of each phase and the
              CLXDAT values checked against bench/check_sprtest.py
@@ -202,8 +204,10 @@ def t_menu(args, d):
     shot = os.path.join(d, 'p.ppm')
     with Q.Qemu('menu', d, rom_args(hdf)) as q:
         check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        n = len(q.log())
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        check(q.wait_log(r'\[bootmenu\] menu module: \d+ bytes from block \d+\n', 5, start=n), 'Not loaded: menu module')
         q.mouse_button(0); time.sleep(2)
         check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
@@ -229,7 +233,24 @@ def t_menu(args, d):
         time.sleep(20)
         check('SetSwitch on' not in q.log()[after:], 'Not applied: Mac.card started after the reboot')
         no_bad(q)
-    return 'Picasso96 Disabled and Memory 16 MB applied via ColdReboot'
+    # a boot disk without the module: the module table block (bm_calls.h BMOD_TABLE, 2 blocks before the
+    # settings block, the payload partition's last block) cleared
+    img = boot_copy(d)
+    start, count = apm_partition(img, b'AOS31_Payload')
+    with open(img, 'r+b') as f:
+        f.seek((start + count - 3) * 512)
+        check(f.read(4) == b'BMOD', 'Not found: module table of the boot image')
+        f.seek((start + count - 3) * 512); f.write(bytes(512))
+    with Q.Qemu('menu-nomod', os.path.join(d, 'nomod'), scsi(0, img) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown (no module)')
+        q.mouse_button(1)
+        m = q.wait_log(r'\[bootmenu\] Not loaded: menu module \(no module table on the boot disk\)', 60)
+        check(m, 'Not logged: boot disk without the menu module')
+        q.mouse_button(0)
+        check(q.wait_log(r'SetSwitch on', 90, start=m.start()), 'Not reached: Workbench without the menu module')
+        no_bad(q)
+    os.remove(img)
+    return 'Picasso96 Disabled and Memory 16 MB applied via ColdReboot; no module: logged, Workbench'
 
 
 def tone(path):
@@ -356,7 +377,8 @@ def t_reboot(args, d):
         check(q.wait_log(r'SetSwitch on', 60, start=m.start()), 'Not reached: Workbench after the reboot')
         time.sleep(3)
         no_bad(q)
-    return 'second boot reached Workbench'
+        check('[bootmenu] menu module' not in q.log(), 'Loaded: menu module without the mouse button')
+    return 'second boot reached Workbench, no menu module loaded'
 
 
 def t_sprites(args, d):

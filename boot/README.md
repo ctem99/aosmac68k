@@ -99,9 +99,8 @@ inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images w
 ## Early Startup Control and boot settings
 
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
-button state over in HWINFO[22]): the cartridge's fork of Kickstart 3.1's Early Startup Control
-(cart/bootmenu/, built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module)
-opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory: the
+button state over in HWINFO[22]): the fork of Kickstart 3.1's Early Startup Control (cart/bootmenu/,
+built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module) opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory: the
 setting in effect and Memory Options..., Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
 video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory Options
 (reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
@@ -117,6 +116,29 @@ Mac.card offers the mode the Mac runs in to Picasso96: 8 bits CLUT, 16 bits R5G5
 A8R8G8B8. With the debug console disabled, stage 2 and the
 cartridge print nothing. The mouse button held through a ColdReboot (Boot included) opens the
 menu again, as at any reset of an Amiga.
+
+The menu is a module on the boot disk, not part of the cartridge:
+
+- The cartridge keeps a resident stub, RomTag "bootmenu" (cart/bootmenu/bm_stub.c, bm_tag.S; priority
+  -50, RTF_COLDSTART, as the ROM's). At cold start it reads the mouse button (CIA-A PRA bit 6) and looks
+  for the RomTag the menu leaves for the start after its ColdReboot. With neither it returns, and no
+  menu code is loaded.
+- Otherwise it reads the module through macscsi.device (no DOS) and relocates it into allocated memory.
+  The module is `$(O)/bootmenu.mod`: bootmenu.c linked at 0 (bm_mod.ld), an AmigaDOS load file of one
+  HUNK_CODE with HUNK_RELOC32 (p96/elf2hunk.py), about 37 KB with its zeroed data.
+- The stub then calls the module's entry (bm_main, the first byte) with a call table and frees the
+  module when it returns. The menu's own path ends with ColdReboot.
+- `mkimage.py --menu` puts the module into the payload partition after the part stage 1 loads. The
+  module table block, 2 blocks before the settings block, records its first block, block count, length
+  and checksum (cart/bootmenu/bm_calls.h). A disk without the module boots on, with the log line
+  `[bootmenu] Not loaded: menu module (no module table on the boot disk)`.
+- Call table (struct bm_calls, bm_calls.h): everything the menu uses from the cartridge goes through it,
+  so the module and the cartridge are built separately. It holds the handoff page (HWINFO), the
+  RomTag name the menu leaves for the next start, block I/O on the boot disk (settings block), the
+  console, the chip set, the joystick layer, the memory figures, Hardware Diagnostic, the floppy
+  drives and the file picker's reader (cart/floppy/fdf.h). The table carries a version and its size.
+  An entry is only added at the end, and BMC_VERSION counts up with it.
+  A module refuses a table older than its own version.
 
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part

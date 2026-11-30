@@ -7,10 +7,17 @@ Layout (absolute blocks):
   64..95   driver partition, copied verbatim from the donor (A/UX 3.1 disk: "Macintosh" Apple_Driver)
   96..     Apple_HFS "aos31mac68k" (hformat'ed, boot blocks = stage1.bin)
   ...      "aos31mac68k payload" (stage2 + cartridge + Kickstart), read by stage 1 with SCSI READ(10);
-           its last block is the boot settings block (bootcfg.h; zero = nothing saved), written only
-           by "Save" in the Early Startup Control (cart/bootmenu/)
+           then the Early Startup Control module (--menu); its last three blocks are the module table,
+           the report table and the boot settings block (bootcfg.h; zero = nothing saved), written
+           only by "Save" in the Early Startup Control (cart/bootmenu/)
 
 usage: mkimage.py donor.img stage1.bin stage2.bin cart.bin ks.rom alloc_bytes out.hda [amiga_partition.hdf] [--release]
+                  [--menu bootmenu.mod]
+
+--menu: the Early Startup Control module (cart/bootmenu/bm_calls.h), an AmigaDOS load file. It goes
+into the payload partition after the part stage 1 loads; the module table block (BMOD_TABLE = 2 blocks
+before the settings block) records its blocks for the cartridge's stub. Without it the table block is
+zero and the menu does not open.
 
 --release (make RELEASE=1): partition and HFS volume names without working names ("AmigaOS", "AmigaOS
 Boot"); the partition types stay, macscsi.device and stage 1 look for them.
@@ -27,7 +34,13 @@ import os, struct, subprocess, sys, tempfile
 B = 512
 HFS_START, HFS_BLOCKS = 96, 8192          # 4 MB HFS partition
 release = '--release' in sys.argv
-argv = [a for a in sys.argv if a not in ('--release', '--profile-always')]
+argv = list(sys.argv)
+menu = None
+if '--menu' in argv:
+    i = argv.index('--menu')
+    menu = open(argv[i + 1], 'rb').read()
+    del argv[i:i + 2]
+argv = [a for a in argv if a not in ('--release', '--profile-always')]
 donor, s1p, s2p, cartp, ksp, alloc_s, out = argv[1:8]
 amiga = argv[8] if len(argv) > 8 and argv[8] else None
 HFS_NAME, PAY_NAME = (b'AmigaOS', b'AmigaOS Boot') if release else (b'aos31mac68k', b'aos31mac68k payload')
@@ -59,10 +72,22 @@ struct.pack_into('>IIIIII', payload, 8, file_len + 16 + PROFILE_ROOM, cart_off, 
 
 
 pay_blocks = (file_len + B - 1) // B
-pay_part = ((pay_blocks + 2 + 2047) // 2048) * 2048      # + the report table and boot settings blocks
+menu_len = len(menu or b'')
+menu = (menu or b'') + b'\0' * (-menu_len % B)
+mod_blocks = len(menu) // B
+RESERVED = 3                # module table, report table, boot settings
+pay_part = ((pay_blocks + mod_blocks + RESERVED + 2047) // 2048) * 2048
 PAY_START = HFS_START + HFS_BLOCKS
 CFG_LBA = PAY_START + pay_part - 1
 RPT_LBA = CFG_LBA - 1
+MOD_TABLE_LBA = CFG_LBA - 2
+MOD_LBA = PAY_START + pay_blocks
+modt = bytearray(B)
+if menu:
+    assert menu[:4] == struct.pack('>I', 0x3F3), 'menu module: not an AmigaDOS load file'
+    struct.pack_into('>6I', modt, 0, 0x424D4F44, 1, MOD_LBA, mod_blocks, menu_len,
+                     ~sum(struct.unpack('>%dI' % (len(menu) // 4), menu)) & 0xFFFFFFFF)
+    struct.pack_into('>I', modt, 508, ~sum(struct.unpack('>127I', modt[:508])) & 0xFFFFFFFF)
 struct.pack_into('>I', payload, 32, CFG_LBA)
 total = PAY_START + pay_part
 AMI_START = AMI_BLOCKS = 0
@@ -201,6 +226,8 @@ img[64 * B:HFS_START * B] = head[64 * B:HFS_START * B]
 img[HFS_START * B:PAY_START * B] = hfs
 img[PAY_START * B:PAY_START * B + file_len] = payload
 img[RPT_LBA * B:(RPT_LBA + 1) * B] = rpt
+img[MOD_LBA * B:MOD_LBA * B + len(menu)] = menu
+img[MOD_TABLE_LBA * B:(MOD_TABLE_LBA + 1) * B] = modt
 with open(out, 'wb') as f:
     f.write(img)
     if amiga:
@@ -210,6 +237,6 @@ with open(out, 'wb') as f:
                 if not chunk:
                     break
                 f.write(chunk)
-print('image %s: %d blocks (%.1f MB); HFS %d+%d; payload LBA %d, %d blocks, %d bytes; cart %d bytes at +%#x, ks at +%#x; report table LBA %d; settings LBA %d%s'
-      % (out, total, total * B / 1048576, HFS_START, HFS_BLOCKS, PAY_START, pay_blocks, file_len, len(cart), cart_off, ks_off, RPT_LBA, CFG_LBA,
+print('image %s: %d blocks (%.1f MB); HFS %d+%d; payload LBA %d, %d blocks, %d bytes; cart %d bytes at +%#x, ks at +%#x; menu module LBA %d, %d blocks; report table LBA %d; settings LBA %d%s'
+      % (out, total, total * B / 1048576, HFS_START, HFS_BLOCKS, PAY_START, pay_blocks, file_len, len(cart), cart_off, ks_off, MOD_LBA, mod_blocks, RPT_LBA, CFG_LBA,
          ('; AOS31_FFS partition LBA %d, %d blocks' % (AMI_START, AMI_BLOCKS)) if amiga else ''))
