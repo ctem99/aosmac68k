@@ -55,6 +55,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   paula      rom: bench/paulaser drives Paula's serial registers on the modem port (polled, TBE and RBF
              interrupts, UARTBRK, SERPER 112 as 31250 with a MIDI Clock, the 64-character queue and
              OVRUN) against bench/paulaser_host.py
+  camd       rom: camd.library 40.5 and the macmidi CAMD driver (amiga/midi_install.py); bench/camdtest
+             against bench/camdtest_host.py: plain interface and MIDI Timepiece ($F5 addressing)
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
@@ -542,6 +544,32 @@ def t_paula(args, d):
     return '%d host checks, Amiga side without errors; SERPER 112 in MIDI mode' % len(passes)
 
 
+def t_camd(args, d):
+    """the CAMD driver amiga/macmidi.c: camd.library 40.5 (Aminet mus/midi/camd40) and DEVS:Midi/macmidi
+    installed by amiga/midi_install.py; bench/camdtest against bench/camdtest_host.py on the modem
+    port: the plain interface (port 0) and the MIDI Timepiece ports with $F5 addressing both ways; a
+    settings block (version 5) sets MIDI Clock 1 MHz"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'camdtest'), 'c/camdtest')], ['Run >NIL: camdtest'])
+    sh(PY + [os.path.join(BOOT, 'amiga', 'midi_install.py'), hdf])
+    img = boot_copy(d)
+    settings_block(img, {2: 3, 3: 0, 5: 2, 6: 0x5B575658, 7: 0x31524C41, 8: 0x23454EFF, 9: 0x000A0000, 48: 0x00FF0BFF, 49: 1}, version=5)
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    with Q.Qemu('camd', d, scsi(0, img) + scsi(1, hdf), extra_serial=ser) as q:
+        r = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'camdtest_host.py'), 'tcp:127.0.0.1:%d' % port,
+                                 '--wait', '240', '--log', os.path.join(d, 'host.log')],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+        with open(os.path.join(d, 'host.txt'), 'w') as f: f.write(r.stdout)
+        m = q.wait_log(r'\[camdtest\] done, errors ([0-9a-f]{8})', 60)
+        fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
+        passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
+        check(r.returncode == 0 and passes, 'Not passed (host): %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
+        check(m and m.group(1) == '00000000', 'Not passed (Amiga side): %s' % (m.group(0) if m else 'no "done" line'))
+        no_bad(q)
+    os.remove(img)
+    return '%d host checks, Amiga side without errors' % len(passes)
+
+
 def t_joystick(args, d):
     import re
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'joytest'), 'c/joytest')], ['Run >NIL: joytest'])
@@ -976,7 +1004,7 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
-         ('midi', 'rom', t_midi), ('paula', 'rom', t_paula)]
+         ('midi', 'rom', t_midi), ('paula', 'rom', t_paula), ('camd', 'rom', t_camd)]
 
 
 def main():
@@ -997,8 +1025,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest paulaser joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'paulaser', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest'],
+        print('build: make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

@@ -294,6 +294,32 @@ RawPutChar) find Paula's serial registers on the SCC channel that Serial Options
 - The debug console shares the printer port: Paula Serial on Printer Port with Debug Console Enabled
   mixes the two.
 
+### CAMD driver
+
+`make macmidi` builds out/macmidi, a CAMD driver (amiga/macmidi.c) for MIDI interfaces on the Mac
+serial ports, on top of serial.device's MIDI mode. `python3 -I amiga/midi_install.py <hdf>` puts it on
+a Workbench volume image as DEVS:Midi/macmidi together with LIBS:camd.library 40.5 (Aminet
+mus/midi/camd40; CAMD_LHA = the archive). camd.library loads it when it is first opened; programs
+link to the clusters macmidi.out.<n> and macmidi.in.<n>:
+
+| Port | Interface |
+|---|---|
+| 0 | modem port, bytes as they are |
+| 1 | printer port, bytes as they are (serial.device unit 1: Debug Console Disabled) |
+| 2-9 | MIDI Timepiece on the modem port, its MIDI ports 1-8 |
+| 10 | MIDI Timepiece on the modem port: output to all its ports; input from its other sources |
+| 11-18, 19 | the same on the printer port |
+
+- A serial port runs either one plain interface or a MIDI Timepiece; opening the other kind while one
+  is open fails. Opening a port without a MIDI Clock for its serial port fails (31250 refused).
+- MIDI Timepiece addressing as in Linux sound/drivers/mtpav.c: $F5 n selects port n for the bytes that
+  follow, in both directions; a data byte after a port change gets the port's last status byte
+  again; real-time bytes go to the current input port. The first open sends $F5 p $FE for p = 0-7
+  (the interface's smart routing mode).
+- One exec task per serial port in use (priority 20) keeps a read on serial.device and writes what
+  ActivateXmit announces; camd.library's transmit and receive functions are called inside
+  Disable()/Enable(), as from an interrupt.
+
 ## Floppy drives
 
 There is no floppy hardware; DF0:-DF3: are disk images of 880 KB (ADF, 901120 bytes) in RAM
@@ -511,7 +537,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest paulaser joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest; the release test also
+tests/run.py builds everything (make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -538,6 +564,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
 | midi | Mac ROM | stage 2 measures no TRxC clock on qemu's SCC; Serial Options shows MIDI Clock Automatic (None) and Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save, Boot; after the ColdReboot serial.device has the clock for both ports and sertest_host.py scenario midi passes (31250 accepted, 30000 refused, 2048 bytes each way and MIDI messages at 31250: qemu ignores the clock source, so the data path at the nominal rate); the saved block is version 5 and the next Mac startup hands the setting over |
 | paula | Mac ROM | bench/paulaser (Paula's serial registers on the modem port) against bench/paulaser_host.py, with a version 5 settings block that sets MIDI Clock 1 MHz: polled SERDAT/SERDATR at 9600, 1024 bytes in through the RBF interrupt (CRC-32) and echoed through the TBE interrupt, ADKCON UARTBRK on WR5, SERPER 112 in MIDI mode with a MIDI stream echoed, 100 bytes into the 64-character queue (the rest lost, OVRUN) |
+| camd | Mac ROM | amiga/midi_install.py (camd.library 40.5, DEVS:Midi/macmidi), MIDI Clock 1 MHz in a version 5 settings block; bench/camdtest against bench/camdtest_host.py: plain interface (note on, note off and SysEx out, a note on in), MIDI Timepiece (smart routing mode at the first open; $F5 port selection with the status byte again after a change; input from ports 1 and 3 into separate links, a timing clock included) |
 | auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A; with $C00, MIDI Clock and Paula Serial, which a version 4 block does not hold); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,

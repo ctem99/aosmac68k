@@ -245,6 +245,16 @@ out/paulaser: bench/paulaser.c bench/mkhunk.py stage2.ld cart/diag.h | out
 	$(PY) bench/mkhunk.py out/paulaser.bin $@
 .PHONY: paulaser
 
+# bench/camdtest: the CAMD driver amiga/macmidi.c through camd.library, against bench/camdtest_host.py
+camdtest: out/camdtest
+out/camdtest: bench/camdtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/camdtest.c -o out/camdtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/camdtest.elf out/camdtest.o
+	$(CHKAI) out/camdtest.elf
+	$(OBJCOPY) -O binary out/camdtest.elf out/camdtest.bin
+	$(PY) bench/mkhunk.py out/camdtest.bin $@
+.PHONY: camdtest
+
 # bench/clocktest: system time (timer.device GetSysTime) on the console every 2 s, for a drift
 # measurement against the host clock; run it from S:User-Startup ("Run >NIL: clocktest")
 clocktest: out/clocktest
@@ -287,6 +297,16 @@ out/ShutDown: amiga/shutdown.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/shutdown.elf out/shutdown.bin
 	$(PY) bench/mkhunk.py out/shutdown.bin $@
 .PHONY: shutdown
+
+# amiga/macmidi.c: CAMD driver for MIDI interfaces on the Mac serial ports (DEVS:Midi/macmidi; one hunk
+# with RELOC32, amiga/macmidi.ld, p96/elf2hunk.py); amiga/midi_install.py <hdf> installs it with camd.library
+macmidi: out/macmidi
+out/macmidi: amiga/macmidi.c amiga/macmidi.ld p96/elf2hunk.py | out
+	$(CC) $(CFLAGS) -fno-auto-inc-dec -fomit-frame-pointer -c amiga/macmidi.c -o out/macmidi.o
+	$(LD) -q -T amiga/macmidi.ld -o out/macmidi.elf out/macmidi.o $($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(CHKAI) out/macmidi.elf
+	$(PY) p96/elf2hunk.py out/macmidi.elf $@ > /dev/null
+.PHONY: macmidi
 
 # amiga/floppy.c: the Floppy command (disk images into the floppy drives DF0:-DF3:, cart/floppy/);
 # amiga/install.py <hdf> puts it on a Workbench volume
