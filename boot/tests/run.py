@@ -32,6 +32,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   profile    rom: P held during the stage 2 countdown: Mac profile.txt/.bin on the HFS partition
   crash      rom: bench/crashtest: three crash report entries (at once, after 10 s, at the next start)
   diag       rom: Early Startup Control, Hardware Diagnostic...: Diagnostics.txt/.bin on the HFS partition
+  snapshot   rom: HWProbe SOFTWARE, REPORTS, SNAPSHOT, PROFILE: S:Probe and Snapshot.txt on the HFS partition
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -488,11 +489,45 @@ def t_diag(args, d):
     return 'Diagnostics.txt %d lines, page shown' % text.count('\n')
 
 
+def t_snapshot(args, d):
+    """level 3: HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE from S:User-Startup (P held during the countdown,
+    so the Mac profile exists); S:Probe/Software.txt and Snapshot.txt, the copies of the level 1 files, and
+    Snapshot.txt on the HFS partition of the boot disk"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
+                   ['MakeDir S:Probe', 'HWProbe SOFTWARE', 'HWProbe REPORTS', 'HWProbe SNAPSHOT QUIET', 'HWProbe PROFILE',
+                    'Echo >SER: done'])
+    img = boot_copy(d)
+    with Q.Qemu('snapshot', d, scsi(0, img, snapshot=False) + scsi(1, hdf, snapshot=False)) as q:
+        check(q.wait_log(r'taking over', 90), 'Not reached: stage 2 countdown')
+        q.sendkey('p', 2500)
+        check(q.wait_log(r'done', 900, ch='A'), 'Not finished: HWProbe runs (no "done" on serial.device unit 0)')
+        no_bad(q)
+    reps = {}
+    for n in ('Software.txt', 'Snapshot.txt', 'Reports.txt', 'Mac profile.txt'):
+        p = os.path.join(d, n)
+        if os.path.exists(p): os.remove(p)
+        subprocess.run([XDF, hdf, 'read', 's/Probe/' + n, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        check(os.path.exists(p), 'Not written: S:Probe/%s' % n)
+        reps[n] = open(p, encoding='latin-1').read()
+    sw = ['Resident modules', 'exec.library', 'Trap and exception code of tasks', 'CPU vectors through the vector layer',
+          'Amiga table: $', '(to the Amiga table)', 'Memory lists and fragmentation', 'Crash report log']
+    miss = [w for w in sw if w not in reps['Software.txt']]
+    check(not miss, 'Not in S:Probe/Software.txt: %s' % miss)
+    sn = ['Snapshot (level 3', 'Level 1: Mac profile.txt', 'Mac profile (level 1', 'Level 2: Diagnostics.txt',
+          'Level 2: Crash report.txt', 'Level 3: probe sets', 'Tasks (', 'Resident modules', 'MMU translation', 'SCSI ID 0']
+    miss = [w for w in sn if w not in reps['Snapshot.txt']]
+    check(not miss, 'Not in S:Probe/Snapshot.txt: %s' % miss)
+    check('Machine: Quadra 800' in reps['Mac profile.txt'], 'Not copied: Mac profile.txt by REPORTS')
+    hfs = reports(img, '--show', 'Snapshot.txt')
+    check('Snapshot (level 3' in hfs and 'Level 3: probe sets' in hfs, 'Not written: Snapshot.txt on the HFS partition')
+    return 'Software.txt, Snapshot.txt (%d KB, also on the HFS partition), level 1 copied' % (len(reps['Snapshot.txt']) >> 10)
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release),
          ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile), ('crash', 'rom', t_crash),
-         ('diag', 'rom', t_diag)]
+         ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot)]
 
 
 def main():

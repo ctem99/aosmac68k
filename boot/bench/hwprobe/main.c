@@ -2,7 +2,8 @@
 #include "hwp.h"
 
 static const u16 kw_cmd[] = { K_RB, K_RW, K_RL, K_WB, K_WW, K_WL, K_DUMP, K_REGS, K_CPU, K_SCRIPT, K_HELP, K_FLOPPY,
-	K_SOUND, K_SERIAL, K_TIMERS, K_ADB, K_SCSI, K_DAYNA, K_CACHE, K_CART, K_SYSTEM, K_TEST, K_BOOTLOG, K_ALL };
+	K_SOUND, K_SERIAL, K_TIMERS, K_ADB, K_SCSI, K_DAYNA, K_CACHE, K_CART, K_SYSTEM, K_TEST, K_BOOTLOG, K_ALL,
+	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE };
 
 static int tokenize(char *s, char **tok, int max)
 {
@@ -129,6 +130,10 @@ static int run_line(char *line, int depth)
 	case K_TEST: run_set(cmd, set_test, S_SET_TEST); break;
 	case K_BOOTLOG: set_bootlog(); break;
 	case K_ALL: O.all = 1; run_set(cmd, set_all, S_SET_ALL); if (!brk()) set_bootlog(); break;
+	case K_SOFTWARE: run_set(cmd, set_software, S_SET_SOFTWARE); break;
+	case K_REPORTS: run_set(cmd, set_reports, S_SET_REPORTS); break;
+	case K_SNAPSHOT: run_set(cmd, set_snapshot, S_SET_SNAPSHOT); if (!brk() && !O.to) snap_to_hfs(rep_path); break;
+	case K_PROFILE: cmd_profile(np ? pos[0] : 0); break;
 	}
 	out_flush();
 	O = keep;
