@@ -15,10 +15,8 @@
  * Board memory is the Mac framebuffer itself, and the cartridge's chipset renderer draws into it
  * while a chipset screen is in front: SetSwitch(off) saves the RTG screen's board memory to a buffer
  * (allocated in InitCard) and SetSwitch(on) puts it back when the same bitmap returns. What P96 draws
- * into that bitmap while it is hidden is lost (it lands under the chipset picture). Known leftover:
- * rtg.library keeps its soft-sprite pointer up to date in board memory while switched off, so the
- * pixels it saved under the pointer are chipset pixels; when the pointer first moves after the
- * switch back, a pointer-sized patch of them is left until that area is redrawn.
+ * into that bitmap while it is hidden is lost (it lands under the chipset picture). rtg.library's
+ * soft sprite, drawn into board memory while switched off, is handled in set_switch.
  * Single instance, never expunged: static data is fine here. */
 #include "card.h"
 
@@ -92,6 +90,37 @@ static void put_dec(char **p, u32 v)
 	while (n) *(*p)++ = t[--n];
 }
 
+/* Apple's video timings (Apple Display Video Timing; Linux drivers/video/fbdev/macmodes.c):
+ * pixel clock, horizontal active/front porch/sync/back porch, vertical the same. 640x480 is the
+ * 13" RGB / 12" mode the Quadra 800's DAFB runs: 30.24 MHz, 864 x 525, 35.0 kHz, 66.67 Hz. */
+static const struct { u16 w, h, hfp, hs, hbp, vfp, vs, vbp; u32 pclk; } mac_modes[] = {
+	{  512, 384, 16,  32,  80, 1, 3, 19,  15667200 },   /* 12" monochrome/RGB, 60.15 Hz */
+	{  640, 480, 64,  64,  96, 3, 3, 39,  30240000 },   /* 13"/14" RGB, 66.67 Hz */
+	{  640, 870, 32,  80,  80, 3, 3, 42,  57283200 },   /* 15" portrait, 75.08 Hz */
+	{  800, 600, 40, 128,  88, 1, 4, 23,  40000000 },   /* SVGA (VESA), 60.32 Hz */
+	{  832, 624, 32,  64, 224, 1, 3, 39,  57283200 },   /* 16" RGB, 74.55 Hz */
+	{ 1024, 768, 32,  96, 176, 3, 3, 30,  80000000 },   /* 19" RGB, 74.93 Hz */
+	{ 1152, 870, 32, 128, 144, 3, 3, 39, 100000000 },   /* 21" RGB, 75.06 Hz */
+};
+u32 card_pclk = 30240000;                /* card.S ResolvePixelClock / GetPixelClock */
+static void mac_timing(struct ModeInfo *m, u32 w, u32 h)
+{
+	u32 i, ht, vt, hfp, hs, vfp, vs, pclk;
+	for (i = 0; i < sizeof mac_modes / sizeof mac_modes[0]; i++)
+		if (mac_modes[i].w == w && mac_modes[i].h == h) break;
+	if (i < sizeof mac_modes / sizeof mac_modes[0]) {
+		hfp = mac_modes[i].hfp; hs = mac_modes[i].hs; vfp = mac_modes[i].vfp; vs = mac_modes[i].vs;
+		ht = w + hfp + hs + mac_modes[i].hbp; vt = h + vfp + vs + mac_modes[i].vbp; pclk = mac_modes[i].pclk;
+	} else {                             /* another size (qemu -g): the 640x480 proportions, 66.67 Hz */
+		ht = (w * 27 / 20 + 7) & ~7u; vt = h * 35 / 32;
+		hfp = (ht - w) * 2 / 7; hs = (ht - w) * 2 / 7; vfp = 3; vs = 3;
+		pclk = ht * vt / 3 * 200;
+	}
+	m->HorTotal = (u16)ht; m->HorBlankSize = (u16)(ht - w); m->HorSyncStart = (u16)hfp; m->HorSyncSize = (u16)hs;
+	m->VerTotal = (u16)vt; m->VerBlankSize = (u16)(vt - h); m->VerSyncStart = (u16)vfp; m->VerSyncSize = (u16)vs;
+	m->PixelClock = pclk;
+}
+
 int init_card(struct BoardInfo *bi)
 {
 	volatile u32 *ri = RTGINFO;
@@ -139,13 +168,15 @@ int init_card(struct BoardInfo *bi)
 	bi->SetDPMSLevel = cb_nop;
 	bi->ResetChip = cb_nop;
 
-	/* the one mode: timing fields are placeholders (as uaegfx fills them), the Mac sets the timing */
+	/* the one mode: the Mac (boot ROM / qemu) programs the timing; the card describes it, since
+	 * rtg.library derives the refresh the display database and ScreenMode show from it
+	 * (PixelClock / (HorTotal x VerTotal)): with total = visible size, 640x480 at 30.24 MHz said
+	 * "99Hz". mac_timing() gives the Apple timing of the resolution the Mac runs. */
 	mode.Active = 1;
 	mode.Width = (u16)w; mode.Height = (u16)h; mode.Depth = (u8)(bpp == 1 ? 8 : bpp == 2 ? 15 : 32);
-	mode.HorTotal = (u16)w; mode.HorBlankSize = 1; mode.HorSyncSize = 1;
-	mode.VerTotal = (u16)h; mode.VerBlankSize = 1; mode.VerSyncSize = 1;
+	mac_timing(&mode, w, h);
 	mode.Numerator = 98; mode.Denominator = 14;
-	mode.PixelClock = 30240000;
+	card_pclk = mode.PixelClock;
 
 	res.P96ID[0] = 'P'; res.P96ID[1] = '9'; res.P96ID[2] = '6'; res.P96ID[3] = '-'; res.P96ID[4] = '0'; res.P96ID[5] = ':';
 	p = res.Name; *p++ = 'M'; *p++ = 'a'; *p++ = 'c'; *p++ = ':';
@@ -236,7 +267,19 @@ u32 set_switch(struct BoardInfo *bi, int state)
 	if (state) {
 		int back = saved && bi->VisibleBitMap == saved_bm;
 		RTGINFO[RI_ACTIVE] = 1;            /* renderer out first, then our picture and colours */
-		if (back) copy32((volatile u32 *)bi->MemoryBase, save, save_size);
+		if (back) {
+			copy32((volatile u32 *)bi->MemoryBase, save, save_size);
+			/* rtg.library hides its soft sprite before SetSwitch(off), so the saved picture is clean,
+			 * but shows it again afterwards into board memory that is the chipset picture by then:
+			 * the bitmap's BitMapExtra says BMEF_SPRITESAVED with a save buffer full of chipset
+			 * pixels (seen: flags $6001 at SetSwitch(on)). After SetSwitch(on) rtg.library hides
+			 * (restores that buffer: a pointer-sized patch of the chipset screen) and shows the
+			 * sprite again. With the clean picture back, nothing is saved under a sprite: the flag
+			 * goes, the hide restores nothing and the show saves the restored picture.
+			 * BitMapExtra.Flags at +44 (boardinfo.h: MinNode, HashChain, Match, BitMap, BoardInfo,
+			 * MemChunk, RenderInfo (12), Width, Height). */
+			if (bi->BitMapExtra) *(volatile u16 *)((u8 *)bi->BitMapExtra + 44) &= (u16)~BMEF_SPRITESAVED;
+		}
 		saved = 0;
 		if (clut) dafb_load(&bi->CLUT[0][0], 256);
 		dbg(back ? "[Mac.card] SetSwitch on, restored bm " : "[Mac.card] SetSwitch on, bm ");

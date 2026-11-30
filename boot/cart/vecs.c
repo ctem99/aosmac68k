@@ -21,8 +21,8 @@ static void dx_fill(void);
 #define vACR  0x1600
 #define vIFR  0x1A00
 #define vIER  0x1C00
-#define CIAA(n) (*(volatile u8 *)(0x00BFE001 + (n) * 0x100))
-#define CIAB(n) (*(volatile u8 *)(0x00BFD000 + (n) * 0x100))
+#define CIAA(n) (ciaa_p[(n) * 0x100])
+#define CIAB(n) (ciab_p[(n) * 0x100])
 
 extern void l6_handler(void);
 extern volatile u8 icr_taken_a, icr_taken_b;
@@ -216,13 +216,24 @@ static void scc_init(void)
 }
 
 /* ---- virtual CIA v0 ----
- * One l6_handler tick = 2 PAL lines; E-clock 709379 Hz / 7833.6 Hz ~= 91 counts per tick.
- * A value written by Amiga code (cell differs from what we last left) (re)starts a timer whose
- * control register has START or RUNMODE(one-shot) set, as a 6526 starts on a TxHI write in
- * one-shot mode. Underflow sets the pending ICR flag; a one-shot timer then stops.
- * A written value is also the timer latch (reset value $FFFF): on underflow in continuous mode,
- * and on a FORCE LOAD strobe (CRA/CRB bit 4, reads back 0), an 8520 loads the counter from the
- * latch (8520 data sheet, interval timers; HRM 8520 timers), not from $FFFF. */
+ * The registers are memory cells the tick (VIA1, 3916.8 Hz) keeps up to date; reads by Amiga code
+ * are plain reads. With the MMU on, the two CIA pages are write-protected like the custom page
+ * (chip.c): every write by Amiga code arrives in cia_write(), so the 8520's write semantics hold
+ * however often or with whatever value a register is written (8520 data sheet, interval timers;
+ * HRM 8520 timers; WinUAE cia.cpp):
+ *  - TxLO/TxHI writes go to the latch (reset value $FFFF); a TxHI write loads the counter from the
+ *    latch when the timer is stopped, and in one-shot mode (RUNMODE, bit 3) always, starting it
+ *    (START then reads back 1). A running continuous timer keeps counting: the counter cells get
+ *    their count back.
+ *  - FORCE LOAD (CRA/CRB bit 4, a strobe that reads back 0) loads the counter from the latch.
+ *  - A timer counts while START (bit 0) is set, and only then: clearing START stops it and the
+ *    counter holds its value. (Before, a write was inferred from a changed cell, and a stopped timer
+ *    went on counting: a one-shot timer restarted with the count it held was never seen to restart.)
+ *  - Underflow sets the pending ICR flag and reloads the counter from the latch; a one-shot timer
+ *    then stops (START cleared).
+ *  - ICR writes set or clear mask bits (bit 7 SET/CLR) at once; the cell keeps the read value.
+ *  - CIA-A PRA/DDRA writes: the input bits read the pins at once (pra_apply).
+ * E-clock 709379 Hz: 927/1024 counts per VIA T2 clock (vecs_service1). */
 struct ciat { u8 run; u16 last, lat; };
 static struct ciat ta_a = { 0, 0, 0xffff }, tb_a = { 0, 0, 0xffff }, ta_b = { 0, 0, 0xffff }, tb_b = { 0, 0, 0xffff };
 
@@ -230,14 +241,12 @@ static void tick_timer(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struct
 {
 	u16 v = (u16)((*hi << 8) | *lo);
 	u8 c = *cr;
-	if (v != t->last) t->lat = v;
-	if (c & 0x10) { v = t->lat; c &= (u8)~0x10; *cr = c; }
-	if (v != t->last && (c & 0x09)) t->run = 1;
-	if (c & 0x01) t->run = 1;
+	if (c & 0x10) { v = t->lat; c &= (u8)~0x10; *cr = c; }       /* FORCE LOAD (cia_write handles it at once) */
+	t->run = c & 0x01;                                          /* START clear: stopped, the counter holds */
 	if (t->run) {
 		if (v <= dec) {
 			*pend |= flag;
-			if (c & 0x08) { t->run = 0; *cr = (u8)(c & ~1); v = 0; }
+			if (c & 0x08) { t->run = 0; *cr = (u8)(c & ~1); v = t->lat; }   /* one-shot: reload, stop */
 			else v = (u16)(t->lat - (u32)(dec - v) % ((u32)t->lat + 1));
 		} else {
 			v = (u16)(v - dec);
@@ -247,11 +256,53 @@ static void tick_timer(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struct
 	t->last = v;
 }
 
-static void tod_inc(volatile u8 *lo, volatile u8 *mid, volatile u8 *hi, u32 n)
+/* a write by Amiga code to timer register lo/hi of timer t (control register cr): the byte w is in
+ * the cell now; latch, counter and START as an 8520 has them after that write */
+static void timer_write(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struct ciat *t, int is_hi, u8 w)
+{
+	u16 cnt = t->last;
+	u8 c = *cr;
+	t->lat = is_hi ? (u16)((t->lat & 0x00FF) | (w << 8)) : (u16)((t->lat & 0xFF00) | w);
+	if (is_hi && (!(c & 0x01) || (c & 0x08))) {
+		cnt = t->lat;
+		if (c & 0x08) { *cr = (u8)(c | 0x01); t->run = 1; }
+	}
+	*lo = (u8)cnt; *hi = (u8)(cnt >> 8);
+	t->last = cnt;
+}
+
+/* CIA-A PRA bits 7-6 (/FIR1, /FIR0) are inputs from the game ports. A write to PRA lands in the
+ * cell, bits 7-6 included, and a program that turns a fire line into an output, drives it and turns
+ * it back into an input (the CD32 pad clocking of lowlevel.library ReadJoyPort: bset ddra, bclr/bset
+ * pra, bclr ddra, then it reads the fire button) left its last output level there, where a real
+ * 8520 reads the pin again (pull-up: released): with the joystick layer off, port 2's fire bit read
+ * "pressed" until the next tick. pra_apply puts the pin levels back: on every tick, and at once
+ * after each PRA/DDRA write (cia_write). Output bits (DDRA set) keep what the program wrote. */
+u8 pra_pins = 0xC0;                     /* /FIR1, /FIR0 pin levels (1 = released) */
+void pra_apply(void)
+{
+	u8 ddr = CIAA(2);
+	CIAA(0) = (u8)((CIAA(0) & ddr) | (pra_pins & ~ddr & 0xC0) | (CIAA(0) & ~ddr & 0x3F));
+}
+static u32 tod_inc(volatile u8 *lo, volatile u8 *mid, volatile u8 *hi, u32 n)
 {
 	u32 t = ((u32)*hi << 16 | (u32)*mid << 8 | *lo) + n;
 	*lo = (u8)t; *mid = (u8)(t >> 8); *hi = (u8)(t >> 16);
+	return t & 0xFFFFFF;
 }
+
+/* CIA-A TOD: the 50 Hz power-line tick (HRM; A2000 J300 default), from VIA time, and its ALRM
+ * interrupt. graphics finds the counter running (cpwrup.c: TODA_SAFE), so timer.device keeps the
+ * system time as TOD ticks x 20 ms (timer/main.asm SetTOD, vblank.asm GetSTTOD) and relies on the
+ * alarm it sets at $001000 (main.asm "start the counters") to fold the count into TD_SYSTIME and
+ * clear it (TOD_Int, TODIncSTTOD). Before, the TOD counted frames (50.215 Hz here: the system time
+ * ran 0.43 % fast, 15.5 s an hour) and no alarm was ever raised: the count kept growing, and past
+ * 3276800 ticks (18 hours) Tics2Time's divu.w by 50 overflows, so the system time read garbage.
+ * The alarm value cannot be seen here (the CIA page is plain RAM: the alarm and the counter share
+ * the cells, written in one go with CRB bit 7 set and cleared), so it is the one Kickstart's
+ * timer.device writes. */
+#define TODA_ALARM 0x001000
+static u32 toda_acc;
 
 /* ICR heuristic (v0, until the D2 MMU trap): the ICR cell holds what we last wrote (flags, plus
  * bit 7 when an enabled flag is pending). A different value means software wrote a mask command
@@ -265,6 +316,35 @@ static void icr_track(volatile u8 *cell, u8 *mask, u8 lastw)
 	u8 v = *cell;
 	if (v != lastw) {
 		if (v & 0x80) *mask |= (u8)(v & 0x1f); else *mask &= (u8)~(v & 0x1f);
+	}
+}
+
+/* chip.c, after a write by Amiga code to CIA b (0 = A, 1 = B) register reg; v = the byte written
+ * (in the cell now). Runs at IPL 7 (access-fault/trace handlers): no tick in between. */
+void cia_write(int b, u32 reg, u8 v)
+{
+	volatile u8 *c = b ? ciab_p : ciaa_p;
+	struct ciat *ta = b ? &ta_b : &ta_a, *tb = b ? &tb_b : &tb_a;
+	u8 *mask = b ? &mask_b : &mask_a;
+	switch (reg) {
+	case 0: case 2: if (!b) pra_apply(); break;
+	case 4: timer_write(&c[0x400], &c[0x500], &c[0xE00], ta, 0, v); break;
+	case 5: timer_write(&c[0x400], &c[0x500], &c[0xE00], ta, 1, v); break;
+	case 6: timer_write(&c[0x600], &c[0x700], &c[0xF00], tb, 0, v); break;
+	case 7: timer_write(&c[0x600], &c[0x700], &c[0xF00], tb, 1, v); break;
+	case 13:
+		if (v & 0x80) *mask |= (u8)(v & 0x1f); else *mask &= (u8)~(v & 0x1f);
+		c[0xD00] = b ? lastw_b : lastw_a;        /* reads give the interrupt flags, not the mask */
+		break;
+	case 14: case 15:
+		if (v & 0x10) {                          /* FORCE LOAD strobe */
+			struct ciat *t = reg == 14 ? ta : tb;
+			u32 o = reg == 14 ? 0x400 : 0x600;
+			c[o] = (u8)t->lat; c[o + 0x100] = (u8)(t->lat >> 8); t->last = t->lat;
+			c[reg * 0x100] = (u8)(v & ~0x10);
+		}
+		if (!(v & 0x01)) (reg == 14 ? ta : tb)->run = 0;
+		break;
 	}
 }
 
@@ -339,32 +419,44 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	}
 	icr_track(&CIAA(0xD), &mask_a, lastw_a);
 	icr_track(&CIAB(0xD), &mask_b, lastw_b);
-	/* A delivered flag is dropped once the ICR read stub reports it consumed (icr_taken_*), or
-	 * 8 ticks (~2 ms) after delivery for readers that do not go through the stubs. Dropping it on
-	 * the very next tick lost CIA interrupts whenever that tick (or an ADB shift-register
-	 * interrupt) nested before cia.resource read ICR: timer.device then never completed and
-	 * trackdisk/strap hung at boot. */
+	/* A delivered flag is dropped once the ICR read stub reports it consumed (icr_taken_*), or after
+	 * 8 dispatches of the interrupt that no stub read answered (readers that do not go through the
+	 * stubs). Counted in dispatches, not ticks: while the Amiga side cannot take the interrupt
+	 * (Disable(), a handler at level 2 or above) a pending flag stays; counted in ticks, a key's
+	 * SP flag was dropped after 2 ms of that and the key event lost, a key-up included (the key
+	 * then stayed down and repeated). Dropping a flag on the very next tick lost CIA interrupts
+	 * whenever that tick (or an ADB shift-register interrupt) nested before cia.resource read
+	 * ICR: timer.device then never completed and trackdisk/strap hung at boot. */
 	if (icr_taken_a) { pend_a &= (u8)~icr_taken_a; icr_taken_a = 0; deliv_a = 0; }
-	else if (deliv_a && ++deliv_a > 8) { pend_a = 0; deliv_a = 0; }
+	else if (deliv_a > 8) { pend_a = 0; deliv_a = 0; }
 	if (icr_taken_b) { pend_b &= (u8)~icr_taken_b; icr_taken_b = 0; deliv_b = 0; }
-	else if (deliv_b && ++deliv_b > 8) { pend_b = 0; deliv_b = 0; }
+	else if (deliv_b > 8) { pend_b = 0; deliv_b = 0; }
 
 	/* Real elapsed time from VIA1 T2 (free-running down-counter at 783360 Hz), so virtual time keeps
 	 * pace with the wall clock whatever the tick rate: PAL lines 15625/s (783360/15625 = 50.1 VIA
-	 * clocks per line), CIA E-clock 709379 Hz (= 0.9056 VIA clocks, 927/1024). */
+	 * clocks per line), CIA E-clock 709379 Hz (= 0.9056 VIA clocks, 59347/65536). */
 	{
 		u32 d = via_elapsed(), lines, cdec, render = 0;
 		/* T2 is 16 bits (83.7 ms): deltas up to 60000 (76 ms) are real time. The old 25 ms clamp
 		 * dropped time whenever a tick was held off longer (e.g. a full redraw in the tick). */
 		if (d > 60000) d = 60000;                 /* clamp catch-up after a long stall */
 		t2_acc += d; lines = t2_acc / 50; t2_acc -= lines * 50;
-		cia_acc += d * 927; cdec = cia_acc >> 10; cia_acc &= 1023;
+		/* 709379 / 783360 = 0.9055594 = 59347 / 65536 (+1.3 ppm). It was 927 / 1024 (0.9052734):
+		 * the virtual CIAs, and with them timer.device's E-clock based system time, ran 316 ppm
+		 * slow, so the Workbench clock fell behind by about 1.1 s an hour (27 s a day).
+		 * d <= 60000: d * 59347 + 65535 < 2^32. */
+		cia_acc += d * 59347; cdec = cia_acc >> 16; cia_acc &= 0xffff;
 		if (cdec > 0xffff) cdec = 0xffff;
 		tick_timer(&CIAA(4), &CIAA(5), &CIAA(0xE), &ta_a, &pend_a, 0x01, (u16)cdec);
 		tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
 		tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
 		tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
 		tod_inc(&CIAB(8), &CIAB(9), &CIAB(0xA), lines);   /* CIA-B TOD counts HSYNC */
+		toda_acc += d * 5;                                   /* 783360 / 50 = 78336 / 5 VIA clocks per tick */
+		while (toda_acc >= 78336) {
+			toda_acc -= 78336;
+			if (tod_inc(&CIAA(8), &CIAA(9), &CIAA(0xA), 1) == TODA_ALARM) pend_a |= 0x04;   /* ICR ALRM */
+		}
 		audio_tick(d);                                       /* Paula (paula.c): manual-mode words on the wall clock */
 		if (dev_tick) dev_tick(d);                           /* Mac-native devices (cart/devices/): periodic work, IPL 6 */
 
@@ -374,7 +466,6 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			frames_c++;
 			vbl_pend = 1;
 			intreq |= 0x0020;                          /* VERTB */
-			tod_inc(&CIAA(8), &CIAA(9), &CIAA(0xA), 1);   /* CIA-A TOD counts VSYNC */
 			if (frames_c % render_div == 0) render = 1;
 		}
 		if (render) { render_due = 1; render_wait = 0; }
@@ -405,18 +496,14 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	 * with interrupts disabled (e.g. graphics.library at $F87CB6). */
 	CW(0x006) = (u16)((vpos_c << 8) | (u16)(t2_acc * 227 / 50));
 
-	CIAA(0xD) = lastw_a = (u8)(pend_a ? (0x80 | pend_a) : 0);   /* ICR read value: IR bit + flags */
-	CIAB(0xD) = lastw_b = (u8)(pend_b ? (0x80 | pend_b) : 0);
-
 	adb_tick();
 	/* inputs (adb.c): mouse counters and buttons, one key per handshake into CIA-A SDR + SP flag */
 	{
 		static u32 key_ticks;
 		u32 pb = joy_bits, pr = (pb >> JOY_RIGHT) & 1, pl = (pb >> JOY_LEFT) & 1;   /* joystick layer: port 2 */
 		int ml = mouse_left, mr = mouse_right;
-		u8 ddr, in;
-		ddr = CIAA(2); in = (u8)(((pb >> JOY_RED) & 1 ? 0 : 0x80) | (ml ? 0 : 0x40));   /* /FIR1 = red, /FIR0 = left */
-		CIAA(0) = (u8)((CIAA(0) & ddr) | (in & ~ddr & 0xC0) | (CIAA(0) & ~ddr & 0x3F));
+		pra_pins = (u8)(((pb >> JOY_RED) & 1 ? 0 : 0x80) | (ml ? 0 : 0x40));   /* /FIR1 = red, /FIR0 = left */
+		pra_apply();
 		CW(0x016) = (u16)(0x5500 & ~(mr ? 0x0400 : 0) & ~((pb >> JOY_BLUE) & 1 ? 0x4000 : 0));   /* POTINP: DATLY = right, DATRY = blue */
 		CW(0x00A) = (u16)((mouse_y << 8) | mouse_x);                          /* JOY0DAT */
 		CW(0x00C) = (u16)((pr << 1) | (pl << 9) | (((pb >> JOY_DOWN) & 1) ^ pr) | ((((pb >> JOY_UP) & 1) ^ pl) << 8));   /* JOY1DAT (HRM) */
@@ -431,6 +518,11 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			}
 		}
 	}
+	/* ICR read value: IR bit + flags. Written after the key delivery above: written before it, the
+	 * cell lacked the SP flag the same tick raised the interrupt for, so cia.resource's read in
+	 * that interrupt found no SP and the delivery timeout below could drop the key. */
+	CIAA(0xD) = lastw_a = (u8)(pend_a ? (0x80 | pend_a) : 0);
+	CIAB(0xD) = lastw_b = (u8)(pend_b ? (0x80 | pend_b) : 0);
 	/* CIA ICR state -> INTREQ (PORTS = CIA-A, EXTER = CIA-B); the server chain clears INTREQ */
 	/* Raise the CIA interrupt for any pending flag, not only the ones the inferred ICR mask
 	 * enables: the mask is only seen as the last value in the RAM cell per tick, so two mask writes
@@ -463,8 +555,11 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 				}
 				if (b != last_bit || !((ir_in >> b) & 1)) same_c = 0;
 				last_bit = b;
-				if (b == 3) deliv_a = 1;
-				if (b == 13) deliv_b = 1;
+				/* a dispatch counts only with CIA flags pending: PORTS is also raised for the
+				 * Mac-native devices' replies (romdev.c), and counted without a flag those
+				 * dispatches made the next CIA-A flag look 8 dispatches old at once */
+				if (b == 3 && pend_a && deliv_a < 255) deliv_a++;
+				if (b == 13 && pend_b && deliv_b < 255) deliv_b++;
 				if (b == 5) vbl_pend = 0;
 				disp_sr = (u16)(0x2000 | (lev[b] << 8));
 				return b;
@@ -534,6 +629,27 @@ static int patch_goaway(void)
 	return 0;
 }
 
+/* Boot setting "Chip Only" (HWINFO[18] = 0): no memory but chip RAM. Exec's cold start sizes the
+ * A500-style "$C00000" memory itself (coldstart.asm sizeExtMem, $C00000-$DC0000 in 256 KB blocks:
+ * romconstants.i EXT_MEM_LOWER/UPPER) before any module runs, and on the Mac that range is RAM, so
+ * it found 1.5 MB there whatever the setting. For Chip Only the call is replaced by "suba.l a4,a4"
+ * (A4 = 0: MaxExtMem 0, cs_NoExtMem), for the other settings it is put back; the 8 MB limit counts
+ * that memory (add_fast_ram). Same 2 bytes, checksum refit by ks_checksum. 1 = done. */
+static int patch_extmem(int chip_only)
+{
+	static const u16 pat[6] = { 0x41F9, 0x00C0, 0x0000, 0x43F9, 0x00DC, 0x0000 };  /* lea $C00000,a0; lea $DC0000,a1 */
+	volatile u16 *p;
+	int i;
+	for (p = (volatile u16 *)0x00F80000; p < (volatile u16 *)0x00F80800; p++) {
+		for (i = 0; i < 6 && p[i] == pat[i]; i++) ;
+		if (i == 6 && (p[6] == 0x615E || p[6] == 0x99CC) && p[7] == 0x2D4C) {   /* bsr.s sizeExtMem; move.l a4,MaxExtMem(a6) */
+			p[6] = chip_only ? 0x99CC : 0x615E;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 /* ---- hooks ---- */
 /* Mac-native replacements for Kickstart modules (cart/devices/): disable the ROM module of the same
  * name in the RAM copy of Kickstart before exec scans for RomTags. Weak: absent until implemented. */
@@ -546,17 +662,26 @@ extern void romdev_patch(void) __attribute__((weak));
  * anything writes a cartridge variable. */
 #define DATA_COPY_MAGIC 0x41435044   /* 'ACPD' */
 extern u32 cart_data[], cart_data_end[], cart_bss_end[], cart_copy[];
+static int cart_restart;              /* this start is a ColdReboot of the same Mac boot */
 static void cart_state(void)
 {
 	volatile u32 *d = cart_data, *c = cart_copy, *p;
 	u32 i, n = (u32)(cart_data_end - cart_data);
+	u8 ml, mr;
 	if (HWINFO[63] != DATA_COPY_MAGIC) {
 		for (i = 0; i < n; i++) c[i] = d[i];
 		HWINFO[63] = DATA_COPY_MAGIC;
 		return;
 	}
+	/* The mouse buttons are physical state, not cartridge state: an ADB mouse reports a button only
+	 * when it changes, so one held through the reboot is never reported again. Keep what the last
+	 * reports said (a real Amiga reads the button lines live at every reset: bootmenu's check of
+	 * PRA bit 6 then sees it held and opens the Early Startup Control again). */
+	ml = mouse_left; mr = mouse_right;
 	for (i = 0; i < n; i++) d[i] = c[i];
 	for (p = cart_data_end; p < cart_bss_end; p++) *p = 0;
+	mouse_left = ml; mouse_right = mr;
+	cart_restart = 1;
 }
 
 void vecs_early(void)
@@ -601,6 +726,11 @@ void vecs_early(void)
 		}
 		if (romdev_patch) romdev_patch();
 		if (patch_goaway()) puts_("[vecs] ColdReboot/CrashReset: IPL 7, data cache pushed and off before RESET\n");
+		if (have_hw && HWINFO[1] >= 3) {
+			int co = HWINFO[18] == 0;
+			if (!patch_extmem(co)) puts_("[vecs] $C00000 memory sizing not found: Chip Only cannot hide it\n");
+			else if (co) puts_("[vecs] Chip Only: exec's $C00000 memory sizing skipped\n");
+		}
 		ks_checksum();
 		__asm__ volatile("cpusha %%bc" ::: "memory");
 		puts_("[vecs] ICR reads rewritten to read-clear stubs: "); hex((u32)n, 2); puts_("\n");
@@ -647,12 +777,28 @@ void alert_report(u32 num, u32 caller)
 	puts_("[alert] Alert("); hex(num, 8); puts_(") from "); hex(caller, 8); puts_("\n");
 }
 
+/* Level 3 (GLUE A/UX mapping) is the on-board Ethernet, a DP83932 SONIC at $50F0A000 (qemu q800.c
+ * SONIC_BASE, it_shift 2: 16-bit registers at 4-byte steps; Linux macsonic.c: "All onboard cards are
+ * at offset 2 with 32 bit DMA", i.e. register n at +4n+2). Nothing here uses it; whatever the Mac left running is silenced at the source the
+ * first time it interrupts (only then: a machine without the chip never interrupts at level 3):
+ * IMR (reg 4) = 0 masks every source, ISR (reg 5) bits are cleared by writing 1s, CR (reg 0) RST
+ * (bit 7) puts the chip into software reset, which halts transmit, receive and their DMA
+ * (DP83932 data sheet: CR, IMR, ISR). Its interrupt line then stays low. */
+#define SONIC_REG(n) (*(volatile u16 *)(0x50F0A000 + (n) * 4 + 2))
+static void sonic_quiet(void)
+{
+	SONIC_REG(4) = 0;                    /* IMR: all sources masked */
+	SONIC_REG(5) = 0x7FFF;               /* ISR: acknowledge everything pending */
+	SONIC_REG(0) = 0x0080;               /* CR: RST, the chip halts */
+}
+
 void macirq_report(u32 fv)
 {
 	u32 lvl = ((fv & 0xfff) - 0x60) >> 2;
 	lvl &= 7;
-	if (macirq_count[lvl]++ == 0) { puts_("[vecs] Mac interrupt at level "); hex(lvl, 1); puts_(" (first)\n"); }
+	if (macirq_count[lvl]++ == 0) { puts_("[vecs] Mac interrupt at level "); hex(lvl, 1); puts_(lvl == 3 ? " (first; Ethernet: masked, acknowledged and reset at the SONIC)\n" : " (first)\n"); }
 	if (lvl == 2) { volatile u8 *v2 = (volatile u8 *)HWINFO[10]; v2[0x1C00] = 0x7f; v2[0x1A00] = 0x7f; }
+	if (lvl == 3) sonic_quiet();
 	if (lvl == 4) { volatile u8 *c = (volatile u8 *)(scc + 2); *c = 9; *c = 0; *c = 0; *c = 0x38; }  /* MIE off, reset IUS */
 }
 
@@ -667,8 +813,9 @@ static void heartbeat(u32 pc, u32 ipl)
 	for (i = 2; i < 6; i++) if (macirq_count[i]) { puts_(" irq"); hex(i, 1); puts_("="); hex(macirq_count[i], 6); }
 	if (l5_c) { puts_(" snd "); hex(l5_c, 6); }
 	if (exc_count) { puts_(" exc "); hex(exc_count, 4); }
-	puts_(" wr "); hex(wfaults_c, 6); puts_(" blit "); hex(blits_c, 5); puts_(" big "); hex(bigblits_c, 5); puts_(" aud "); hex(aud_irqs_c, 5); puts_(" dma "); hex(dmacon, 4);
-	if (paula_under_c) { puts_(" aund "); hex(paula_under_c, 4); }	if (cmfaults_c) { puts_(" movem "); hex(cmfaults_c, 4); }
+	puts_(" wr "); hex(wfaults_c, 6); puts_(" ciaw "); hex(ciafaults_c, 6); puts_(" blit "); hex(blits_c, 5); puts_(" big "); hex(bigblits_c, 5); puts_(" aud "); hex(aud_irqs_c, 5); puts_(" dma "); hex(dmacon, 4);
+	if (paula_under_c) { puts_(" aund "); hex(paula_under_c, 4); }
+	if (cmfaults_c) { puts_(" movem "); hex(cmfaults_c, 4); }
 	if (trfaults_c) { puts_(" traced "); hex(trfaults_c, 6); }
 	if (super_probe_c) { puts_(" mmuprobe "); hex(super_probe_c, 2); }
 	{ u32 cacr; __asm__ volatile("movec %%cacr, %0" : "=d"(cacr)); puts_(" cacr "); hex(cacr, 8); }   /* tick: supervisor */
@@ -738,8 +885,11 @@ static void add_mem(u32 lo, u32 size)
 }
 static void add_fast_ram(void)
 {
-	u32 eb = *(volatile u32 *)4, n, total = 0, have = 0;
+	u32 eb = *(volatile u32 *)4, n, total = 0, have = 0, ext;
 	int i, k, ranges = 0;
+	ext = *(volatile u32 *)(eb + 0x4E);              /* MaxExtMem: end of exec's own $C00000 memory, 0 = none */
+	ext = ext > 0x00C00000 ? ext - 0x00C00000 : 0;
+	total = ext;                                     /* the boot settings' limit counts it (patch_extmem) */
 	res_n = 0;
 	res_add(0, 0x00200000);
 	res_add(0x00A00000, 0x01000000);
@@ -772,6 +922,7 @@ static void add_fast_ram(void)
 	puts_("[vecs] RAM summary: "); dec_((u32)ck_n); puts_(" chunk(s), "); dec_(have >> 20); puts_(" MB mapped (RAM size ");
 	dec_(ram_size >> 20); puts_(" MB); "); dec_((u32)ranges); puts_(" fast range(s) added, fast RAM total ");
 	dec_(total >> 10); puts_(" KB");
+	if (ext) { puts_(" (with exec's $C00000 memory, "); dec_(ext >> 10); puts_(" KB)"); }
 	if (fast_limit != 0xFFFFFFFF) { puts_(" (boot settings: at most "); dec_(fast_limit >> 10); puts_(" KB)"); }
 	puts_("\n");
 }
@@ -795,7 +946,10 @@ static void boot_settings(void)
 	joy_layout = (u8)((f >> 12) & 3);
 	if (joy_layout > 2) joy_layout = 2;
 	joy_on = (f >> 9) & 1;
-	if (HWINFO[22] & 2) { mouse_left = 1; puts_("[vecs] Mac mouse button held at takeover\n"); }   /* its release is an ADB change */
+	/* the loader's reading of the Mac mouse button holds for the takeover only; after a ColdReboot the
+	 * live ADB state carried over by cart_state counts */
+	if (!cart_restart && (HWINFO[22] & 2)) { mouse_left = 1; puts_("[vecs] Mac mouse button held at takeover\n"); }   /* its release is an ADB change */
+	if (cart_restart && (mouse_left | mouse_right)) puts_("[vecs] mouse button held through the reboot\n");
 	puts_("[vecs] boot settings ("); puts_(src_name[(f >> 16) & 3]); puts_("): chip set "); puts_(cs_name[f & 3]);
 	puts_(", fast RAM "); if (fast_limit == 0xFFFFFFFF) puts_("all"); else { dec_(fast_limit >> 10); puts_(" KB max"); }
 	puts_(rtg_off ? ", P96 Mac.card off" : ", P96 Mac.card on"); puts_(", joystick layer ");
@@ -1171,6 +1325,59 @@ static u32 half24(u32 c)
 	return c | (c << 4);
 }
 
+/* ECS Denise super-hires (ECS chip set only; Lisa shows SHRES colours plainly). Denise looks up one
+ * colour register for two super-hires pixels together: of the 4 pixels in a lores pixel, pixels 0
+ * and 2 index register (p2 << 2) | p0, pixels 1 and 3 register (p3 << 2) | p1; the first of the
+ * pair shows the upper 2 bits of each gun of that register, the second the lower 2 bits, each
+ * widened to 4 bits (WinUAE drawing.cpp get_shres_pix: (rgb & 0xccc) | >> 2, (rgb & 0x333) << 2).
+ * graphics.library knows this and loads "scrambled" colours on ECS (newcolorstuff.asm
+ * scramble_table, HRM p. 302: register (b << 2) | a = upper bits of pen a, lower bits of pen b), so
+ * every pen shows its own colour at 2 bits per gun; read plainly, those registers mix two pens (the
+ * Workbench title bar came out teal). Sprites the same with registers 16-31, a sprite pixel
+ * (70 ns) covering a half (pixels 0-1 or 2-3); a sprite in the first half clears the playfield
+ * pixels 0-1 of the lookup, one in the second half all four (drawing.cpp denise_ecsshres_pixel).
+ * The renderer maps such lines to the colour indexes 64-127 (ecs_shres_line), whose colours
+ * ecs_shres_pal puts into the palette / CLUT: 64 + n upper and 80 + n lower bits of register n,
+ * 96 + n and 112 + n the same of register 16 + n. */
+static u32 ecs_shres24(u32 c, int lo)
+{
+	u32 r = 0, s, n;
+	for (s = 0; s < 24; s += 8) {
+		n = (c >> (s + 4)) & 15;                 /* the register's 4-bit gun */
+		n = lo ? (n & 3) << 2 : n & 12;
+		n |= n >> 2;
+		r |= (n * 17) << s;
+	}
+	return r;
+}
+static void ecs_shres_pal(u32 *d, const u32 *s)  /* d[64..127] from the colour registers s[0..31] */
+{
+	u32 i;
+	for (i = 0; i < 16; i++) {
+		d[64 + i] = ecs_shres24(s[i], 0); d[80 + i] = ecs_shres24(s[i], 1);
+		d[96 + i] = ecs_shres24(s[16 + i], 0); d[112 + i] = ecs_shres24(s[16 + i], 1);
+	}
+}
+static void ecs_shres_line(u8 *L, int w)        /* L: playfield 0-3, sprite pixels 16 + colour */
+{
+	int k, j;
+	for (k = 0; k < w; k += 4) {
+		u8 p[4], sa, sb, f[4];
+		for (j = 0; j < 4; j++) p[j] = k + j < w ? L[k + j] : 0;
+		sa = p[0] >= 16 ? p[0] - 16 : p[1] >= 16 ? p[1] - 16 : 0;
+		sb = p[2] >= 16 ? p[2] - 16 : p[3] >= 16 ? p[3] - 16 : 0;
+		for (j = 0; j < 4; j++) f[j] = p[j] >= 16 ? 0 : p[j] & 3;
+		if (sa) f[0] = f[1] = 0;
+		if (sb) f[0] = f[1] = f[2] = f[3] = 0;
+		p[0] = (u8)(64 + ((f[2] << 2) | f[0])); p[2] = (u8)(p[0] + 16);
+		p[1] = (u8)(64 + ((f[3] << 2) | f[1])); p[3] = (u8)(p[1] + 16);
+		sa &= 3; sb &= 3;
+		if (sa) p[0] = p[1] = (u8)(96 + ((sb << 2) | sa));
+		if (sb) p[2] = p[3] = (u8)(112 + ((sb << 2) | sa));
+		for (j = 0; j < 4 && k + j < w; j++) L[k + j] = p[j];
+	}
+}
+
 #define MAXW 2048                                /* pixels in one fetched line (super-hires overscan is < 1500) */
 
 /* AGA additions (active in the AGA build only; WinUAE custom.cpp/drawing.cpp, AGA guide):
@@ -1321,6 +1528,7 @@ void vecs_render(void)
 		for (i = 0; i < 256; i++) dsig = sig_add(dsig, refpal[i]);
 		dsig = sig_add(dsig, s_bg24);
 		if (ehb0 && !s_multi) for (i = 0; i < 32; i++) refpal[32 + i] = half24(refpal[i]);    /* for the CLUT */
+		if (chip_ecs && !chip_aga) ecs_shres_pal(refpal, refpal);                                  /* ECS super-hires */
 		if (colev) for (i = 0; i < 256; i++) if (aga_pal[i] != fpal[i]) { aga_pal[i] = fpal[i]; pal_gen++; }
 		last_gen = pal_gen;
 		clut_chk = 1;
@@ -1472,6 +1680,11 @@ void vecs_render(void)
 			if (!direct && !ham && (!palok || pal_ehb != ehb)) {
 				for (i = 0; i < 256; i++) pal[i] = pix24(lp[i]);
 				if (ehb) for (i = 0; i < 32; i++) pal[32 + i] = pix24(half24(lp[i]));
+				if (chip_ecs && !chip_aga)                  /* ECS super-hires (ecs_shres_pal) */
+					for (i = 0; i < 16; i++) {
+						pal[64 + i] = pix24(ecs_shres24(lp[i], 0)); pal[80 + i] = pix24(ecs_shres24(lp[i], 1));
+						pal[96 + i] = pix24(ecs_shres24(lp[16 + i], 0)); pal[112 + i] = pix24(ecs_shres24(lp[16 + i], 1));
+					}
 				palok = 1; pal_ehb = ehb;
 				if (!s_multi) { pal_valid = 1; pal_key = dsig; }
 			}
@@ -1511,6 +1724,7 @@ void vecs_render(void)
 				} else {
 					u8 *L = raw + skip;
 					for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
+					if (res == 2 && chip_ecs && !chip_aga) ecs_shres_line(L, w);
 					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
 					for (rr = r0; rr < r1; rr++) out_line(fb + (u32)rr * fbrow, ox, wd, xs, L + cx, pal);
 				}

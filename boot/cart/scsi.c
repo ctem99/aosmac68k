@@ -12,7 +12,14 @@
  *
  * Exec side: units 0-6 = SCSI IDs; CMD_READ/CMD_WRITE (+TD_READ64/TD_WRITE64 below 4 GB),
  * TD_GETGEOMETRY, HD_SCSICMD, and the usual no-op trackdisk commands. Commands run synchronously
- * in the caller's task under a SignalSemaphore.
+ * in the device task under a SignalSemaphore.
+ * HD_SCSICMD (devices/scsidisk.h, struct SCSICmd) is complete enough for SCSI-direct drivers such as
+ * a DaynaPORT SANA-II driver: data direction from scsi_Flags (SCSIF_READ), variable-length transfers
+ * (scsi_Actual = what the target sent or took), one attempt only (no retry: a network WRITE must not
+ * be sent twice), SCSIF_AUTOSENSE (REQUEST SENSE into scsi_SenseData, scsi_SenseActual), errors
+ * HFERR_SelTimeout (no target), HFERR_Phase (bus timeout / phase error), HFERR_BadStatus. Non-disk
+ * devices (e.g. a DaynaPORT, type 3 processor) are probed with INQUIRY + TEST UNIT READY only and are
+ * never mounted.
  *
  * Boot: a disk whose block 0 starts with "DOS" (a plain partition image, e.g. a WinUAE HDF) is
  * mounted whole as DHn with MakeDosNode and AddBootNode, the way Kickstart's own scsi.device does
@@ -97,8 +104,13 @@ static void esp_init(void)
 #define E_TIMEOUT   -2
 #define E_PHASE     -3
 
-/* One command, polled. dir_in: data phase reads into buf. Returns 0 and the SCSI status byte. */
-static int esp_cmd(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *actual, u8 *status)
+/* One command, polled. The data phase follows the target; dir limits what buf is used for:
+ * DIR_ANY both ways (block I/O), DIR_IN data-out sends zeros, DIR_OUT data-in is discarded.
+ * Returns 0 and the SCSI status byte, or E_*. *actual = bytes moved to/from buf. */
+#define DIR_ANY 0
+#define DIR_IN  1
+#define DIR_OUT 2
+static int esp_cmd_dir(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *actual, u8 *status, int dir)
 {
 	u8 st, ir;
 	u32 done = 0;
@@ -121,13 +133,13 @@ static int esp_cmd(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *actua
 			EW(CMD, C_TI);
 			if (esp_wait(&st, &ir)) goto timeout;
 			n = ER(FFLAGS) & 0x1f;
-			while (n--) { u8 b = ER(FIFO); if (done < len) buf[done] = b; done++; }
+			while (n--) { u8 b = ER(FIFO); if (done < len && dir != DIR_OUT) buf[done] = b; done++; }
 			continue;
 		}
 		if (ph == PH_DO) {
 			u32 n = 0, left;
 			EW(CMD, C_FLUSH);
-			while (n < 16 && done + n < len) { EW(FIFO, buf[done + n]); n++; }
+			while (n < 16 && done + n < len) { EW(FIFO, dir == DIR_IN ? 0 : buf[done + n]); n++; }
 			if (!n) EW(FIFO, 0);                    /* target wants more than we have: pad */
 			EW(CMD, C_TI);
 			if (esp_wait(&st, &ir)) goto timeout;
@@ -138,7 +150,7 @@ static int esp_cmd(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *actua
 		if (ph == PH_ST) {
 			u32 n;
 			n = ER(FFLAGS) & 0x1f;                  /* leftover data-in byte (qemu) */
-			while (n--) { u8 b = ER(FIFO); if (done < len) buf[done] = b; done++; }
+			while (n--) { u8 b = ER(FIFO); if (done < len && dir != DIR_OUT) buf[done] = b; done++; }
 			EW(CMD, C_ICCS);
 			if (esp_wait(&st, &ir)) goto timeout;
 			n = ER(FFLAGS) & 0x1f;
@@ -175,6 +187,11 @@ phase:
 	esp_init();
 	*actual = done > len ? len : done;
 	return E_PHASE;
+}
+
+static int esp_cmd(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *actual, u8 *status)
+{
+	return esp_cmd_dir(id, cdb, clen, buf, len, actual, status, DIR_ANY);
 }
 
 /* ---------------- units ---------------- */
@@ -232,6 +249,14 @@ static void probe(int id)
 	for (i = 0; i < 28 && i + 8 < act; i++) u->vendor[i] = (char)((buf[8 + i] >= 32 && buf[8 + i] < 127) ? buf[8 + i] : ' ');
 	u->vendor[i] = 0;
 	for (i = 0; i < 10; i++) cdb[i] = 0;
+	if (u->type != 0 && u->type != 5 && u->type != 7) {
+		/* not a block device (DaynaPORT = 3, processor): TEST UNIT READY only, which also takes
+		 * a pending UNIT ATTENTION (do_scsi fetches the sense), so the first command of a
+		 * SCSI-direct driver is not answered with CHECK CONDITION */
+		(void)do_scsi(id, cdb, 6, buf, 0, &act, &st);
+		u->present = 1;
+		return;
+	}
 	cdb[0] = 0x25;                                     /* READ CAPACITY(10) */
 	if (do_scsi(id, cdb, 10, buf, 8, &act, &st) == 0 && st == 0 && act == 8) {
 		u->blocks = (((u32)buf[0] << 24) | ((u32)buf[1] << 16) | ((u32)buf[2] << 8) | buf[3]) + 1;
@@ -273,6 +298,9 @@ static int rw_blocks(int id, int write, u32 lba, u32 count, u8 *buf, u32 *act)
 void dev_open_c(u32 base, u32 io, u32 unit, u32 flags)
 {
 	(void)flags;
+#ifdef SCSI_TRACE
+	puts_("[scsi] open unit "); hex(unit, 2); puts_("\n");
+#endif
 	if (unit > 6 || !devb->u[unit].present) { IO_ERROR(io) = (u8)-1; L32(io + 20) = 0; return; }
 	IO_UNIT(io) = (u32)&devb->u[unit];
 	L32(io + 20) = base;                             /* io_Device */
@@ -341,11 +369,39 @@ static void perform(u32 io)
 		break;
 	}
 	case 28: {                                        /* HD_SCSICMD: struct SCSICmd */
+		/* scsi_Data +0, scsi_Length +4, scsi_Actual +8, scsi_Command +12, scsi_CmdLength +16,
+		 * scsi_CmdActual +18, scsi_Flags +20, scsi_Status +21, scsi_SenseData +22,
+		 * scsi_SenseLength +26, scsi_SenseActual +28 (devices/scsidisk.h) */
 		u32 sc = IO_DATA(io), a = 0;
-		u8 st = 0xff;
-		int r = do_scsi(id, (const u8 *)L32(sc + 12), W16(sc + 16), (u8 *)L32(sc + 0), L32(sc + 4), &a, &st);
-		L32(sc + 8) = a; W16(sc + 18) = W16(sc + 16); B8(sc + 21) = st; W16(sc + 28) = 0;
-		err = r ? 45 : (st ? 45 : 0);
+		u16 clen;
+		u8 st = 0xff, fl;
+		int r;
+		if (!sc || IO_LENGTH(io) < 30 || (clen = W16(sc + 16)) == 0 || clen > 16) { err = -4 /* IOERR_BADLENGTH */; break; }
+		fl = B8(sc + 20);
+		W16(sc + 28) = 0;
+		ObtainSem(devb->sem);
+		r = esp_cmd_dir(id, (const u8 *)L32(sc + 12), clen, (u8 *)L32(sc + 0), L32(sc + 4), &a, &st,
+		                (fl & 1) ? DIR_IN : DIR_OUT);          /* SCSIF_READ : SCSIF_WRITE */
+		if (!r && st == 2 && (fl & 2) && L32(sc + 22) && W16(sc + 26)) {   /* SCSIF_AUTOSENSE */
+			u8 rs[6] = { 0x03, 0, 0, 0, 0, 0 }, st2;
+			u32 n = W16(sc + 26), a2 = 0;
+			rs[4] = (u8)(n > 255 ? 255 : n);
+			if (esp_cmd_dir(id, rs, 6, (u8 *)L32(sc + 22), n, &a2, &st2, DIR_IN) == 0 && st2 == 0)
+				W16(sc + 28) = (u16)a2;
+		}
+		ReleaseSem(devb->sem);
+#ifdef SCSI_TRACE
+		{
+			const u8 *c = (const u8 *)L32(sc + 12);
+			u32 k;
+			puts_("[scsi] HD_SCSICMD id "); hex((u32)id, 1); puts_(" cdb");
+			for (k = 0; k < clen; k++) { puts_(" "); hex(c[k], 2); }
+			puts_(" fl "); hex(fl, 2); puts_(" len "); hex(L32(sc + 4), 4); puts_(" act "); hex(a, 4);
+			puts_(" st "); hex(st, 2); puts_(" r "); hex((u32)r & 0xff, 2); puts_("\n");
+		}
+#endif
+		L32(sc + 8) = a; W16(sc + 18) = clen; B8(sc + 21) = st;
+		err = r == E_NOTARGET ? 44 /* HFERR_SelTimeout */ : r ? 42 /* HFERR_Phase */ : st ? 45 /* HFERR_BadStatus */ : 0;
 		act = 30;                                 /* sizeof(struct SCSICmd) */
 		break;
 	}
