@@ -99,6 +99,7 @@ struct unit {
 	u16 tc;
 	u8 wr11, wr14;                           /* clock sources (BRG or TRxC), BRG enable */
 	u8 midiclk, midi;                        /* MIDI Clock of the port (0 None, 1-3: 0.5, 1, 2 MHz); in use */
+	u8 wr1, paula;                           /* interrupt enables; channel driven by Paula's serial registers */
 	u8 *rb, *nrb;                            /* receive ring; nrb: new ring, swapped in at IPL 7 */
 	u32 rbsize, nrbsize;
 	volatile u32 rb_h, rb_t;                 /* written by the tick (h) and by readers (t) */
@@ -110,7 +111,7 @@ struct unit {
 	u32 brk_left;                            /* VIA clocks left of the break in progress (brk) */
 };
 static struct unit un[2];
-static u8 unit1_ok;
+static u8 unit1_ok, ps_ch;                  /* ps_ch: Paula's serial port, SCC channel (0 A, 1 B) */
 static u32 def_baud = 9600;
 u32 mser_rx_c, mser_tx_c, mser_irq_c, mser_rxi_c;   /* characters received, sent; SCC interrupts, characters
                                                       * the interrupt drained */
@@ -147,7 +148,8 @@ static u32 chan_sv(u32 a)
 	wreg(u, 3, u->wr3);
 	wreg(u, 5, u->wr5);
 	wreg(u, 15, 0x00);                       /* no ext/status latching: RR0 follows the lines */
-	wreg(u, 1, 0x10);                        /* receive interrupt on every character or special condition */
+	wreg(u, 1, u->wr1);                      /* receive interrupt on every character or special condition ($10);
+	                                          * Paula's serial port: and the Tx interrupt ($12) */
 	wreg(u, 9, 0x0A);                        /* MIE, NV (WR9 is shared by both channels) */
 	*u->ctl = 0x10; *u->ctl = 0x10; *u->ctl = 0x30;      /* reset ext/status (twice), error reset */
 	if (u->nrb) {
@@ -160,11 +162,13 @@ static u32 chan_sv(u32 a)
 /* ---- tick side ---- */
 static void rx_err(struct unit *u, u8 e) { if (!u->err) { u->err_pos = u->rb_h; u->err = e; } }
 
+static void ps_rx(u8 c, u8 r1);
 static void rx_char(struct unit *u, u8 c, u8 r1, u8 r0)
 {
 	u32 h, nx;
 	mser_rx_c++;
 	if (in_irq) mser_rxi_c++;
+	if (u->paula) { ps_rx(c, r1); return; }
 	if (r1 & 0x20) { u->ovr = 1; rx_err(u, SerErr_LineErr); }   /* overrun: characters lost before this one */
 	if (r1 & 0x40) {                                             /* framing error */
 		if (!c && ((r0 | u->rr0) & 0x80)) return;               /* the NUL a break leaves in the FIFO */
@@ -183,6 +187,7 @@ static void rx_char(struct unit *u, u8 c, u8 r1, u8 r0)
 	u->rb_h = nx;
 }
 
+static void ps_status(struct unit *u, u8 r0);
 void macser_rx(void)                         /* romdev.c dev_tick: every VIA tick, IPL 6, also under dev_lock;
                                               * vecs.c putc1 while the tick waits on the console; macser_irq;
                                               * chip.c during a long blit (IPL 7) */
@@ -206,6 +211,7 @@ void macser_rx(void)                         /* romdev.c dev_tick: every VIA tic
 		}
 		r0 = *u->ctl;
 		*u->ctl = 0x10;                                      /* reset ext/status interrupts */
+		if (u->paula) { ps_status(u, r0); continue; }
 		if ((r0 & 0x80) && !(u->rr0 & 0x80)) { u->rbrk = 1; rx_err(u, SerErr_DetectedBreak); }
 		u->rr0 = r0;
 		f = fill(u);
@@ -229,6 +235,7 @@ void macser_rx(void)                         /* romdev.c dev_tick: every VIA tic
  * gets its interrupts switched off. More than SCC_STORM interrupts between two ticks: master
  * interrupt enable off, the tick drains alone. Returns the INTREQ bit to dispatch into the Amiga side,
  * or -1. */
+static void ps_tbe(void);
 #define SCC_STORM 2000
 static u32 irq_tick;
 static u8 storm;
@@ -242,15 +249,19 @@ int macser_irq(int ipl)
 	macser_rx();
 	in_irq = 0;
 	*un[0].ctl = 3; ip = *un[0].ctl;
-	for (k = 0; k < 2; k++)
+	for (k = 0; k < 2; k++) {
 		if (((ip >> (k ? 0 : 3)) & 7) && !un[k].on) { wreg(&un[k], 1, 0x00); *un[k].ctl = 0x10; *un[k].ctl = 0x30; (void)*un[k].dat; }
+		if (un[k].paula && ((ip >> (k ? 0 : 3)) & 2)) { *un[k].ctl = 0x28; ps_tbe(); }   /* Tx empty: reset Tx IP */
+	}
 	if (++irq_tick > SCC_STORM && !storm) { storm = 1; wreg(&un[0], 9, 0x00); }
 	/* reset highest IUS, through both channels: qemu (hw/char/escc.c escc_update_irq) drives one line
 	 * per channel with the state of both and updates only the line of the channel a register access
 	 * names, so the other line stays raised after the condition cleared (q800 ORs the lines); on the
 	 * Z85C30 the command acts on the chip and no IUS is set without an interrupt acknowledge cycle */
 	*un[0].ctl = 0x38; *un[1].ctl = 0x38;
-	return -1;
+	if (!un[ps_ch].paula) return -1;
+	k = vecs_disp(ipl, 11);                  /* RBF (level 5), else TBE (level 1), into the Amiga side now */
+	return k >= 0 ? k : vecs_disp(ipl, 0);
 }
 
 /* move buffered input into a read request (dev_lock held, or the tick with dev_lock clear); 1 = done */
@@ -284,7 +295,7 @@ void macser_tick(u32 d)                      /* romdev.c dev_tick: IPL 6, dev_lo
 	for (k = 0; k < 2; k++) {
 		struct unit *u = &un[k];
 		struct ioser *io;
-		if (!u->on) continue;
+		if (!u->on || u->paula) continue;
 		while ((io = u->rq_h) && serve(u, io)) { if (!(u->rq_h = NEXT(io))) u->rq_t = 0; dev_done(io); }
 		if ((io = u->brk)) {                                 /* break in progress */
 			if (u->brk_left > d) { u->brk_left -= d; continue; }
@@ -312,6 +323,118 @@ void macser_tick(u32 d)                      /* romdev.c dev_tick: IPL 6, dev_lo
 			if (io->s.actual >= io->s.length) { if (!(u->wq_h = NEXT(io))) u->wq_t = 0; dev_done(io); }
 		}
 	}
+}
+
+/* ---- Paula's serial port ----
+ * Programs that drive the Amiga serial port themselves (MIDI sequencers, terminal programs, exec's
+ * RawPutChar) write SERPER ($032) and SERDAT ($030), read SERDATR ($018) and take the TBE (INTREQ
+ * bit 0, level 1) and RBF (bit 11, level 5) interrupts (Amiga Hardware Reference Manual, "Interface
+ * Hardware: Serial Interface"; custom register list). Here they drive the SCC channel ps_ch (Serial
+ * Options ▸ Paula Serial, HWINFO[48] bit 20), through chip.c custom_write at IPL 7:
+ *  - the first SERPER or SERDAT write takes the channel while serial.device has that unit closed
+ *    (while it is open the writes are dropped and counted); serial.device's first open takes it back;
+ *  - SERPER: bit rate = 3546895 / (period + 1) (PAL colour clock); 31250 within 3 % (periods 109-115,
+ *    PAL and NTSC values) on a port with a MIDI Clock uses the TRxC clock as serial.device's MIDI mode
+ *    does; every other rate the baud rate generator's nearest (TC = 115200 / rate - 2, at most 57600).
+ *    8 data bits, 1 stop bit: SERDAT's low 8 bits go out, bits above them are stop bits on Paula too
+ *    (a 7-bit frame then reads as 8 bits with bit 7 set); LONG (bit 15, 9 bits) sends 8;
+ *  - SERDAT: the character into the Tx buffer; SERDATR TBE and TSRE clear. The SCC's Tx interrupt
+ *    (WR1 $12) when the buffer is empty again sets TBE in SERDATR and INTREQ, as Paula does when the
+ *    character moves to its shift register; TSRE = RR1 bit 0 (all sent), at every drain;
+ *  - received characters wait in a queue of 64 (Paula holds 1): the first goes into SERDATR with RBF
+ *    (bits 9-8 stop bits, 0 after a framing error) and INTREQ RBF; clearing INTREQ RBF (paula_ser_ack)
+ *    loads the next one and sets RBF again. OVRUN with the character after a loss (SCC overrun or a
+ *    full queue). RXD (bit 11) low while the SCC sees a break (RR0 bit 7);
+ *  - ADKCON UARTBRK (bit 11): WR5 send break;
+ *  - TBE and RBF are dispatched into the Amiga side by the SCC interrupt itself (vecs_disp) when the
+ *    interrupted code is below their level, else by the next VIA tick. */
+static u16 ps_dr = 0x3800, ps_per;           /* SERDATR as programs read it (TBE, TSRE, RXD at rest); SERPER */
+static u8 ps_q[64], ps_qs[64];               /* received characters waiting, the RR1 status of each */
+static volatile u8 ps_h, ps_t, ps_ovr;
+u32 ps_rx_c, ps_tx_c, ps_drop_c;
+
+static void ps_cell(void) { CW(0x018) = ps_dr; }
+static void ps_load(void)                    /* IPL 7: the next character into SERDATR, RBF set */
+{
+	u8 c, r1;
+	if (ps_h == ps_t || (ps_dr & 0x4000)) return;
+	c = ps_q[ps_t]; r1 = ps_qs[ps_t]; ps_t = (u8)((ps_t + 1) & 63);
+	ps_dr = (u16)((ps_dr & 0x3800) | 0x4000 | (ps_ovr ? 0x8000 : 0) | (r1 & 0x40 ? 0 : 0x0300) | c);
+	ps_ovr = 0;
+	intreq |= 0x0800; CW(0x01E) = intreq;
+	ps_cell();
+}
+static void ps_rx(u8 c, u8 r1)
+{
+	u16 s = ipl7();
+	u8 nx = (u8)((ps_h + 1) & 63);
+	ps_rx_c++;
+	if (r1 & 0x20) ps_ovr = 1;               /* SCC overrun: characters lost before this one */
+	if (nx == ps_t) ps_ovr = 1;              /* queue full: this one lost */
+	else { ps_q[ps_h] = c; ps_qs[ps_h] = r1; ps_h = nx; ps_load(); }
+	ipl_set(s);
+}
+static void ps_tbe(void)                     /* IPL 7: the Tx buffer is empty again */
+{
+	if (ps_dr & 0x2000) return;
+	ps_dr |= 0x2000;
+	intreq |= 0x0001; CW(0x01E) = intreq;
+	ps_cell();
+}
+static void ps_status(struct unit *u, u8 r0)    /* every drain: TBE, TSRE, RXD */
+{
+	u16 s = ipl7(), d = ps_dr;
+	u8 r1;
+	*u->ctl = 1; r1 = *u->ctl;
+	if (r0 & 4) ps_tbe();
+	ps_dr = (u16)((ps_dr & ~0x1800) | (r1 & 1 ? 0x1000 : 0) | (r0 & 0x80 ? 0 : 0x0800));
+	if (ps_dr != d) ps_cell();
+	ipl_set(s);
+}
+static void ps_setup(struct unit *u)         /* IPL 7: the channel for Paula's serial port, as SERPER says */
+{
+	u32 baud = 3546895u / ((ps_per & 0x7FFF) + 1u), tc;
+	u8 mclk = baud >= 30300 && baud <= 32200 ? u->midiclk : 0;
+	tc = (115200 + baud / 2) / baud;
+	tc = tc > 2 ? tc - 2 : 0;
+	u->tc = (u16)(tc > 0xFFFF ? 0xFFFF : tc);
+	u->wr4 = (u8)(mclk ? (u8)(mclk << 6) | 0x04 : 0x44);
+	u->wr3 = 0xC1; u->wr5base = 0x6A; u->wr1 = 0x12;
+	u->wr11 = mclk ? 0x28 : 0x50; u->wr14 = mclk ? 0x00 : 0x01;
+	u->serflags = SERF_XDISABLED; u->rmask = u->tmask = 0xFF; u->rpar = u->tpar = 0;
+	u->midi = mclk; u->baud = baud; u->rxoff = u->txoff = u->stopped = u->xchar = 0;
+	if (!u->paula) { puts_("[dev] Paula serial port on SCC "); puts_(ps_ch ? "B" : "A"); puts_("\n"); }
+	u->paula = 1;
+	chan_sv((u32)u);
+	u->on = 1;
+	if (mclk) { puts_("[dev] Paula serial port: MIDI mode, TRxC x"); dec_(8u << mclk); puts_("\n"); }
+	ps_dr |= 0x3000;
+	ps_cell();
+}
+void paula_ser(u32 off, u16 v)               /* chip.c custom_write: SERPER, SERDAT; IPL 7 */
+{
+	struct unit *u = &un[ps_ch];
+	if (u->opens) { ps_drop_c++; return; }   /* serial.device has the channel */
+	if (off == 0x032) { ps_per = v; ps_setup(u); return; }
+	if (!u->paula) ps_setup(u);
+	*u->dat = (u8)v;
+	ps_tx_c++;
+	ps_dr &= (u16)~0x3000;
+	ps_cell();
+}
+void paula_ser_ack(void)                     /* chip.c custom_write: INTREQ RBF cleared; IPL 7 */
+{
+	if (!un[ps_ch].paula) return;
+	ps_dr &= (u16)~0x4000;
+	ps_cell();
+	ps_load();
+}
+void paula_ser_brk(int on)                   /* chip.c custom_write: ADKCON UARTBRK changed; IPL 7 */
+{
+	struct unit *u = &un[ps_ch];
+	if (!u->paula) return;
+	u->wr5 = (u8)(on ? u->wr5 | 0x10 : u->wr5 & ~0x10);
+	wreg(u, 5, u->wr5);
 }
 
 /* ---- task side ---- */
@@ -376,6 +499,7 @@ static s8 apply(struct unit *u, const struct ioser *p, u8 f)
 	              ((f & SERF_PARTY_ON) && !ms ? 0x01 | (f & SERF_PARTY_ODD ? 0 : 0x02) : 0));
 	u->wr11 = mclk ? 0x28 : 0x50;
 	u->wr14 = mclk ? 0x00 : 0x01;
+	u->wr1 = 0x10;
 	u->midi = mclk;
 	if (mclk) { puts_("[dev] serial.device: MIDI mode, TRxC x"); dec_(8u << mclk); puts_("\n"); }
 	u->wr3 = (u8)(rxb[p->readlen + ms - 5] | 0x01);          /* Rx enable */
@@ -473,6 +597,7 @@ u32 macser_open(u32 base, struct ioser *io, u32 unit, u32 flags)
 		if (!(u->serflags & SERF_SHARED) || !(io->serflags & SERF_SHARED)) e = SerErr_DevBusy;
 	} else {                                                          /* first open: boot defaults */
 		struct ioser p;
+		if (u->paula) { rtc_super(quiet_sv, (u32)u); u->paula = 0; }  /* Paula's serial port lets go of the channel */
 		defaults(&p);
 		u->stopped = u->txoff = u->rxoff = u->xchar = 0;
 		u->ovr = u->rbrk = u->wbrk = 0;
@@ -592,11 +717,14 @@ u32 macser_init(void)
 	un[1].ctl = (volatile u8 *)(scc + 0); un[1].dat = (volatile u8 *)(scc + 4);
 	unit1_ok = hw && (cfg & 3) == 1;
 	un[0].midiclk = (u8)((cfg >> 16) & 3); un[1].midiclk = (u8)((cfg >> 18) & 3);
+	ps_ch = (u8)((cfg >> 20) & 1);
+	ps_dr = 0x3800; ps_h = ps_t = 0; ps_cell();         /* SERDATR at rest: TBE, TSRE, RXD high */
 	def_baud = bi < sizeof baudtab / sizeof baudtab[0] ? baudtab[bi] : 9600;
 	puts_("[dev] serial.device 40.1: unit 0 modem port (SCC A), unit 1 printer port (SCC B) ");
 	puts_(unit1_ok ? "available" : "off (debug console on)");
 	puts_(", receive interrupt; default baud "); dec_(def_baud);
-	puts_(", MIDI Clock "); dec_(un[0].midiclk); puts_("/"); dec_(un[1].midiclk); puts_("\n");
+	puts_(", MIDI Clock "); dec_(un[0].midiclk); puts_("/"); dec_(un[1].midiclk);
+	puts_(", Paula serial port on SCC "); puts_(ps_ch ? "B\n" : "A\n");
 	return dev_add(macser_vectors, ser_name, ser_id, 36);
 }
 
@@ -612,6 +740,9 @@ static const struct dx_ent dx_serial[] = {
 	DX_F(D_S_RR0, un, rr0, DG_SERIAL), DX_V(D_UNIT1_OK, unit1_ok, DG_SERIAL), DX_V(D_DEF_BAUD, def_baud, DG_SERIAL),
 	DX_V(D_SER_RX, mser_rx_c, DG_SERIAL), DX_V(D_SER_TX, mser_tx_c, DG_SERIAL),
 	DX_F(D_S_WR11, un, wr11, DG_SERIAL), DX_F(D_S_MIDICLK, un, midiclk, DG_SERIAL), DX_F(D_S_MIDI, un, midi, DG_SERIAL),
+	DX_F(D_S_PAULA, un, paula, DG_SERIAL), DX_V(D_PS_CH, ps_ch, DG_SERIAL), DX_V(D_PS_DR, ps_dr, DG_SERIAL),
+	DX_V(D_PS_PER, ps_per, DG_SERIAL), DX_V(D_PS_RX, ps_rx_c, DG_SERIAL), DX_V(D_PS_TX, ps_tx_c, DG_SERIAL),
+	DX_V(D_PS_DROP, ps_drop_c, DG_SERIAL),
 	DX_V(D_SER_IRQ, mser_irq_c, DG_SERIAL), DX_V(D_SER_RXI, mser_rxi_c, DG_SERIAL), DX_V(D_SER_STORM, storm, DG_SERIAL),
 };
 const struct dx_part dx_part_serial = { dx_serial, DX_N(dx_serial) };

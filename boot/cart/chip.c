@@ -259,6 +259,10 @@ static void blit_start(int h, int w)
 /* Paula's audio channels: paula.c (custom_write hands over DMACON, AUDxPER/VOL/DAT, INTREQ acks).
  * Paula's disk DMA: cart/floppy/drive.c (DSKLEN; weak: optional). */
 extern void fd_dsklen(u16 v) __attribute__((weak));
+/* Paula's serial port: cart/devices/serial.c (SERPER, SERDAT, INTREQ RBF acks, ADKCON UARTBRK; weak) */
+extern void paula_ser(u32 off, u16 v) __attribute__((weak));
+extern void paula_ser_ack(void) __attribute__((weak));
+extern void paula_ser_brk(int on) __attribute__((weak));
 
 
 /* ---------------- register semantics ---------------- */
@@ -283,10 +287,18 @@ void custom_write(u32 off, u16 v)
 	case 0x09C:
 		s = sr_raise(); intreq = (u16)(setclr(intreq, v) & 0x7fff); CW(0x01E) = intreq; CW(0x09C) = v;
 		if (!(v & 0x8000) && (v & 0x0780)) paula_ack(v);
+		if (!(v & 0x8000) && (v & 0x0800) && paula_ser_ack) paula_ser_ack();
 		sr_restore(s);
 		break;
 	case 0x09E:
-		s = sr_raise(); adkcon = (u16)(setclr(adkcon, v) & 0x7fff); CW(0x010) = adkcon; CW(0x09E) = v; sr_restore(s);
+		s = sr_raise();
+		{ u16 old = adkcon; adkcon = (u16)(setclr(adkcon, v) & 0x7fff);
+		  if (((old ^ adkcon) & 0x0800) && paula_ser_brk) paula_ser_brk(adkcon & 0x0800); }   /* UARTBRK */
+		CW(0x010) = adkcon; CW(0x09E) = v; sr_restore(s);
+		break;
+	case 0x030: case 0x032:                                  /* SERDAT, SERPER: Paula's serial port on the SCC */
+		CW(off) = v;
+		if (paula_ser) { s = sr_raise(); paula_ser(off, v); sr_restore(s); }
 		break;
 	case 0x024:                                              /* DSKLEN: two writes with DMAEN start the disk DMA */
 		CW(0x024) = v;
@@ -457,6 +469,7 @@ static int strobe(u32 off, u16 *sent)
 	case 0x024: *sent = 0x1A5A; return 1;   /* DSKLEN: the same value twice starts the DMA (DMA off, length $1A5A: unused) */
 	case 0x096: case 0x09A: case 0x09C: case 0x09E: *sent = 0; return 1;
 	case 0x0AA: case 0x0BA: case 0x0CA: case 0x0DA: *sent = 0xF5A5; return 1;     /* AUDxDAT: every write plays */
+	case 0x030: *sent = 0xF5A5; return 1;   /* SERDAT: every write sends a character (two equal ones in a row) */
 	}
 	if (off >= 0x140 && off < 0x180 && ((off & 6) == 2 || (off & 6) == 4)) { *sent = 0xF5A5; return 1; }   /* SPRxCTL/SPRxDATA: (dis)arm */
 	if (off >= 0x180 && off < 0x1C0) { *sent = 0xF5A5; return 1; }

@@ -265,9 +265,34 @@ Ports"). Most drive 1 MHz (x32 = 31250 baud), some 0.5 MHz (x16) or 2 MHz (x64).
   31250 (WR4 x16, x32 or x64). Without a clock 31250 is refused (SerErr_BaudMismatch): the baud rate
   generator cannot make 31250 within 2.5 % from 3.6864 MHz.
 - Serial Options ▸ Paula Serial: Automatic, Modem Port, Printer Port (gadget 161; HWINFO[48] bit 20):
-  the SCC channel behind Paula's serial registers SERDAT, SERDATR and SERPER.
+  the SCC channel behind Paula's serial registers ("Paula's serial port" below).
 - The debug console (printer port) sends text a MIDI interface would pass to the MIDI devices: with
   a MIDI interface measured on the printer port, Debug Console Automatic resolves to Disabled.
+
+### Paula's serial port
+
+Programs that drive the Amiga serial port themselves (MIDI sequencers, terminal programs, exec's
+RawPutChar) find Paula's serial registers on the SCC channel that Serial Options ▸ Paula Serial names
+(cart/devices/serial.c, "Paula's serial port"; chip.c custom_write):
+
+- The first SERPER or SERDAT write takes the channel while serial.device has that unit closed; while
+  serial.device has it open the writes are dropped (counted in the diagnostic table), and
+  serial.device's first open takes the channel back.
+- SERPER: 3546895 / (period + 1) baud (PAL colour clock), made by the baud rate generator (nearest
+  rate, at most 57600); 31250 within 3 % (periods 109-115, PAL and NTSC values) on a port with a MIDI
+  Clock comes from the TRxC clock, as in serial.device's MIDI mode. 8 data bits and 1 stop bit:
+  SERDAT's low 8 bits go out (a 7-bit frame then has bit 7 set, a second stop bit); LONG sends 8 bits.
+- SERDAT clears SERDATR TBE and TSRE; the SCC's Tx interrupt sets TBE in SERDATR and INTREQ (level 1)
+  when the Tx buffer is empty again, as Paula does when the character moves to its shift register.
+  TSRE follows RR1 "all sent".
+- Received characters wait in a queue of 64 (Paula holds one): SERDATR shows the first with RBF and
+  INTREQ RBF (level 5); clearing INTREQ RBF loads the next one. OVRUN comes with the character after
+  a loss (SCC overrun or a full queue). RXD reads low while the SCC sees a break.
+- ADKCON UARTBRK sends a break (WR5 bit 4).
+- TBE and RBF are dispatched by the SCC interrupt itself when the interrupted code is below their
+  level, else by the next VIA tick.
+- The debug console shares the printer port: Paula Serial on Printer Port with Debug Console Enabled
+  mixes the two.
 
 ## Floppy drives
 
@@ -486,7 +511,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest; the release test also
+tests/run.py builds everything (make all p96 audtest sertest paulaser joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -512,6 +537,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
 | midi | Mac ROM | stage 2 measures no TRxC clock on qemu's SCC; Serial Options shows MIDI Clock Automatic (None) and Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save, Boot; after the ColdReboot serial.device has the clock for both ports and sertest_host.py scenario midi passes (31250 accepted, 30000 refused, 2048 bytes each way and MIDI messages at 31250: qemu ignores the clock source, so the data path at the nominal rate); the saved block is version 5 and the next Mac startup hands the setting over |
+| paula | Mac ROM | bench/paulaser (Paula's serial registers on the modem port) against bench/paulaser_host.py, with a version 5 settings block that sets MIDI Clock 1 MHz: polled SERDAT/SERDATR at 9600, 1024 bytes in through the RBF interrupt (CRC-32) and echoed through the TBE interrupt, ADKCON UARTBRK on WR5, SERPER 112 in MIDI mode with a MIDI stream echoed, 100 bytes into the 64-character queue (the rest lost, OVRUN) |
 | auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A; with $C00, MIDI Clock and Paula Serial, which a version 4 block does not hold); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,

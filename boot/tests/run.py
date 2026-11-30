@@ -52,6 +52,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              1 MHz saved; after the ColdReboot bench/sertest_host.py scenario midi (31250 baud through
              the TRxC clock setting; qemu ignores the clock: the data path at the nominal rate); the
              version 5 settings block handed over at the next Mac startup
+  paula      rom: bench/paulaser drives Paula's serial registers on the modem port (polled, TBE and RBF
+             interrupts, UARTBRK, SERPER 112 as 31250 with a MIDI Clock, the 64-character queue and
+             OVRUN) against bench/paulaser_host.py
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
@@ -311,12 +314,12 @@ def t_ghost(args, d):
     return 'Serial Options... and Picasso96 Enabled ghosted, the click refused, Disabled applied'
 
 
-def settings_block(img, words):
-    """write a settings block (bootcfg.h, version 4) into the image: words = {index: value}"""
+def settings_block(img, words, version=4):
+    """write a settings block (bootcfg.h, version 4 or 5) into the image: words = {index: value}"""
     start, count = apm_partition(img, b'AOS31_Payload')
     b = [0] * 128
     for k, v in words.items(): b[k] = v & 0xFFFFFFFF
-    b[0], b[1] = 0x414F5343, 4
+    b[0], b[1] = 0x414F5343, version
     b[10] = ~sum(b[:10]) & 0xFFFFFFFF
     b[13] = ~sum(b[:13]) & 0xFFFFFFFF
     b[15] = ~sum(b[:15]) & 0xFFFFFFFF
@@ -510,6 +513,33 @@ def t_midi(args, d):
               'Not handed over: saved MIDI Clock (%s, %s)' % (m.group(0) if m else '-', m2.group(0) if m2 else '-'))
     os.remove(img)
     return '%d checks at 31250 passed; MIDI Clock saved (version 5) and handed over at the next Mac startup' % len(passes)
+
+
+def t_paula(args, d):
+    """Paula's serial port on the SCC (cart/devices/serial.c): bench/paulaser drives SERPER, SERDAT,
+    SERDATR, the TBE and RBF interrupts and ADKCON UARTBRK on the modem port, against
+    bench/paulaser_host.py; a settings block (version 5) with MIDI Clock 1 MHz on both ports, so
+    SERPER 112 (31388 baud) is taken as 31250 through the TRxC clock (qemu ignores the clock source:
+    the data path at the nominal rate)"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'paulaser'), 'c/paulaser')], ['Run >NIL: paulaser'])
+    img = boot_copy(d)
+    settings_block(img, {2: 3, 3: 0, 5: 2, 6: 0x5B575658, 7: 0x31524C41, 8: 0x23454EFF, 9: 0x000A0000, 48: 0x00FF0BFF, 49: 1}, version=5)
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    with Q.Qemu('paula', d, scsi(0, img) + scsi(1, hdf), extra_serial=ser) as q:
+        r = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'paulaser_host.py'), 'tcp:127.0.0.1:%d' % port,
+                                 '--wait', '240', '--log', os.path.join(d, 'host.log')],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+        with open(os.path.join(d, 'host.txt'), 'w') as f: f.write(r.stdout)
+        m = q.wait_log(r'\[paulaser\] done, errors ([0-9a-f]{8})', 60)
+        fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
+        passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
+        check(r.returncode == 0 and passes, 'Not passed (host): %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
+        check(m and m.group(1) == '00000000', 'Not passed (Amiga side): %s' % (m.group(0) if m else 'no "done" line'))
+        check('[dev] Paula serial port: MIDI mode, TRxC x32' in q.log(), 'Not set up: MIDI mode for SERPER 112')
+        no_bad(q)
+    os.remove(img)
+    return '%d host checks, Amiga side without errors; SERPER 112 in MIDI mode' % len(passes)
 
 
 def t_joystick(args, d):
@@ -946,7 +976,7 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
-         ('midi', 'rom', t_midi)]
+         ('midi', 'rom', t_midi), ('paula', 'rom', t_paula)]
 
 
 def main():
@@ -967,8 +997,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest'],
+        print('build: make all p96 audtest sertest paulaser joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'paulaser', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

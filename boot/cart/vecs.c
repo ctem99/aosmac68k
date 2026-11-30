@@ -468,6 +468,35 @@ static int fv_seen;
 static volatile u8 in_render, render_due;
 static u16 render_wait;
 
+/* Amiga levels (HRM): 0-2 -> 1, 3 -> 2, 4-6 -> 3, 7-10 -> 4, 11-12 -> 5, 13 (EXTER) -> 6, run at 5
+ * here so the VIA tick (IPL 6) can always nest; alev: the level of the Amiga vector table's slot */
+static const u8 lev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5 };
+static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
+/* disp_sr, disp_vec, disp_prog for INTREQ bit b: the handler of its level in the Amiga vector table
+ * (vbr.c), exec's (IntVects, cart.S) or a program's own (entered as an autovector); b, or -1 */
+static int disp_set(int b)
+{
+	u32 slot = 24u + alev[b], h = vbr_get((int)slot);
+	static u32 said[8];
+	disp_sr = (u16)(0x2000 | (lev[b] << 8));
+	disp_vec = (u16)(slot * 4);
+	disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
+	if (h & 1) return -1;                      /* no handler a CPU could enter */
+	if (disp_prog && said[alev[b]] != h) {
+		said[alev[b]] = h;
+		puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
+	}
+	return b;
+}
+/* INTREQ bit b into the Amiga side from another interrupt (serial.device's SCC interrupt, IPL 7, cart.S
+ * l6_disp): pending and enabled, its level above the interrupted ipl, not inside a tick (a tick
+ * dispatches at its end, and a redraw takes none) */
+int vecs_disp(int ipl, int b)
+{
+	if (in_tick || !(intena & 0x4000) || !((intreq & intena) >> b & 1) || lev[b] <= ipl) return -1;
+	return disp_set(b);
+}
+
 static int vecs_service1(int ipl, u32 pc, u32 fv);
 int vecs_service(int ipl, u32 pc, u32 fv)
 {
@@ -628,9 +657,6 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	CW(0x01E) = intreq;
 	if (!(intena & 0x4000) || in_render) return -1;     /* nested in a redraw (IPL 3): after it */
 	{
-		/* Amiga levels (HRM): 0-2 -> 1, 3 -> 2, 4-6 -> 3, 7-10 -> 4, 11-12 -> 5, 13 (EXTER) -> 6, run at 5
-		 * here so the VIA tick (IPL 6) can always nest. Deliver the highest level above the IPL. */
-		static const u8 lev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5 };
 		static const u8 order[14] = { 13, 12, 11, 10, 9, 8, 7, 5, 6, 4, 3, 2, 1, 0 };
 		static int last_bit = -1;
 		static u32 same_c;
@@ -655,24 +681,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 				if (b == 3 && pend_a && deliv_a < 255) deliv_a++;
 				if (b == 13 && pend_b && deliv_b < 255) deliv_b++;
 				if (b == 5) vbl_pend = 0;
-				disp_sr = (u16)(0x2000 | (lev[b] << 8));
-				{
-					/* the handler of the Amiga level in the Amiga vector table (vbr.c): exec's
-					 * (IntVects, cart.S), or a program's own (entered as an autovector) */
-					static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
-					u32 slot = 24u + alev[b], h = vbr_get((int)slot);
-					disp_vec = (u16)(slot * 4);
-					disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
-					if (h & 1) return -1;              /* no handler a CPU could enter */
-					{
-						static u32 said[8];
-						if (disp_prog && said[alev[b]] != h) {
-							said[alev[b]] = h;
-							puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
-						}
-					}
-				}
-				return b;
+				return disp_set(b);
 			}
 		}
 	}

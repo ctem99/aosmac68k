@@ -234,6 +234,17 @@ out/sertest: bench/sertest.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/sertest.bin $@
 .PHONY: sertest
 
+# bench/paulaser: Paula's serial port on the SCC (SERPER, SERDAT, SERDATR, TBE and RBF interrupts,
+# UARTBRK), remote-controlled by bench/paulaser_host.py over the modem port (same one-hunk build)
+paulaser: out/paulaser
+out/paulaser: bench/paulaser.c bench/mkhunk.py stage2.ld cart/diag.h | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/paulaser.c -o out/paulaser.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/paulaser.elf out/paulaser.o
+	$(CHKAI) out/paulaser.elf
+	$(OBJCOPY) -O binary out/paulaser.elf out/paulaser.bin
+	$(PY) bench/mkhunk.py out/paulaser.bin $@
+.PHONY: paulaser
+
 # bench/clocktest: system time (timer.device GetSysTime) on the console every 2 s, for a drift
 # measurement against the host clock; run it from S:User-Startup ("Run >NIL: clocktest")
 clocktest: out/clocktest
