@@ -9,7 +9,8 @@
  *   [17] bits 0-1 chip set (0 = the cartridge build's default, 1 OCS, 2 ECS, 3 AGA),
  *        bit 8 P96 Mac.card off, bit 9 joystick layer on at startup,
  *        bits 12-13 joystick layout (0 1 Button, 1 2 Buttons, 2 CD32),
- *        bits 16-17 source (0 built-in defaults, 1 saved on the boot disk, 2 Early Startup Control);
+ *        bits 16-17 source (0 built-in defaults, 1 saved on the boot disk, 2 Early Startup Control),
+ *        bits 20-22 floppy drives DF0:-DF3: (0 = 2 drives, else 1-4; cart/floppy/drive.c);
  *   [18] fast RAM limit in bytes ($FFFFFFFF = all, 0 = chip RAM only; the cartridge counts exec's
  *        $C00000 memory first: cart/vecs.c patch_extmem, add_fast_ram);
  *   [19..21] joystick keys, raw ADB key codes, one byte each, MSB first: up down left right /
@@ -36,7 +37,8 @@
  * on), [5] joystick layout, [6..8] joystick keys as HWINFO[19..21], [9] serial as HWINFO[48],
  * [10] ~(sum of [0..9]); version 2 adds [11] Display Mode (as HWINFO[41]), [12] the Display Mode stage 2
  * last restarted the Mac for (0 = none; a second restart for the same mode is not tried) and
- * [13] ~(sum of [0..12]); a text tag at byte 64. Anything else in that block (an image built before
+ * [13] ~(sum of [0..12]); version 3 adds [14] machine settings (bits 4-6 floppy drives, as HWINFO[17]
+ * bits 20-22; other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64. Anything else in that block (an image built before
  * the block existed: zeros) means "not saved". */
 #ifndef BOOTCFG_H
 #define BOOTCFG_H
@@ -60,6 +62,7 @@ struct cfg {
 	u8 keys[12];                      /* 11 used, raw ADB codes */
 	u32 ser;                          /* HWINFO[48] */
 	u32 disp, disp_try;               /* HWINFO[41]; block [12] */
+	u32 mach;                         /* block [14]: bits 4-6 floppy drives */
 };
 
 

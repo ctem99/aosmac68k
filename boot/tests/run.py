@@ -37,6 +37,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
              writes); then C:Floppy, bench/fdtest (trackdisk.device commands, DOS on DF1:), the disk
              written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
+  fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, DF0: No Disk; checked after the reboot
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -578,12 +579,47 @@ def t_floppy(args, d):
     return 'trackloader boot, trackdisk.device, write-back to the file, kept image boot'
 
 
+def t_fdmenu(args, d):
+    """Early Startup Control, Hardware Options, Floppy Options...: 4 Drives, DF0: No Disk (the ADF on
+    SCSI ID 4 that the cold start put there), Use, Use, Boot: after the ColdReboot 4 drives, DF0: empty,
+    Workbench from DH0: (the ADF's boot block does not run)"""
+    hdf = prep_hdf(args, d)
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('fdmenu', d, rom_args(hdf) + scsi(4, os.path.join(OUT, 'fdhw', 'fdhw.adf'))) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        check(q.wait_log(r'DF0: SCSI ID 4 image', 5), 'Not inserted at the cold start: the ADF on SCSI ID 4')
+        check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
+        time.sleep(1)
+        check(q.click(215, 314, shot), 'Not clicked: Floppy Options...')
+        time.sleep(2)
+        q.screendump(os.path.join(d, 'floppy_options.ppm'))
+        check(q.click(98, 216, shot), 'Not clicked: 4 Drives')
+        check(q.click(330, 128, shot), 'Not clicked: DF0: cycle (No Disk)')
+        check(q.click(111, 355, shot), 'Not clicked: Use (Floppy Options)')
+        time.sleep(1)
+        check(q.wait_log(r'DF0: ejected', 10), 'Not ejected: DF0:')
+        check(q.click(111, 355, shot), 'Not clicked: Use (Hardware Options)')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        check(q.wait_log(r'trackdisk\.device: 4 drives', 30, start=m.start()), 'Not applied: 4 Drives')
+        check(q.wait_log(r'SetSwitch on', 120, start=m.start()), 'Not reached: Workbench after the reboot')
+        check('[fdhw]' not in q.log(), 'Not ejected: the ADF booted')
+        no_bad(q)
+    return '4 Drives applied, DF0: ejected before strap, Workbench from DH0:'
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release),
          ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile), ('crash', 'rom', t_crash),
          ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
-         ('floppy', 'rom', t_floppy)]
+         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu)]
 
 
 def main():

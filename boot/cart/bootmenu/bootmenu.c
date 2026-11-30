@@ -289,6 +289,14 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MSG_HW_MAXIMUM         "Maximum"
 #define MSG_HW_CHIPONLY        "Chip Only"
 #define MSG_HW_MEMOPT          "Memory Options..."
+#define MSG_HW_FLOPPY          "Floppy Options..."
+#define MSG_FD_TITLE           "Floppy Options"
+#define MSG_FD_DRIVES          "Drives"
+#define MSG_FD_NODISK          "No Disk"
+#define MSG_FD_NODRIVE         "No Drive"
+#define MSG_FD_SCSI            "SCSI ID "
+#define MSG_FD_WPROT           "Write Protected"
+#define MSG_FD_INFO            "(Drives: used at the next start)"
 #define MSG_MEM_TITLE          "Memory Options"
 #define MSG_MEM_INSTALLED      "Installed RAM"
 #define MSG_MEM_MAXIMUM        "Maximum (%s)"
@@ -385,6 +393,13 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MEM_SIZE_ID           54
 #define MEM_LIST_ID           55
 #define HW_MEMOPT_ID          56
+#define FD_USE_ID             60      /* Use, Save, Cancel: consecutive (OurButtons) */
+#define FD_SAVE_ID            61
+#define FD_CANCEL_ID          62
+#define FD_DRIVES_ID          63
+#define FD_DISK_ID            64      /* 64-67: DF0:-DF3: */
+#define FD_HW_ID              68      /* Hardware Options: Floppy Options... */
+#define FD_WPROT_ID           69
 #define MAIN_HWDIAG_ID        90      /* Hardware Diagnostic... (machine reports) */
 
 
@@ -1431,7 +1446,14 @@ char  sum[24];
                                       GTCY_Labels,     dmLabels,
                                       GTCY_Active,     hwKept ? hwKeep[2] : dact,
                                       TAG_DONE);
-    PutText(gd,MSG_HW_DISPLAY_INFO,0,163,WIDTH,1);
+    ng.ng_LeftEdge   = 120;
+    ng.ng_TopEdge    = 153;
+    ng.ng_Width      = 190;
+    ng.ng_Flags      = 0;
+    ng.ng_GadgetText = MSG_HW_FLOPPY;
+    ng.ng_GadgetID   = FD_HW_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+    PutText(gd,MSG_HW_DISPLAY_INFO,0,174,WIDTH,1);
     hwKept = FALSE;
 
     DrawBevelBox(&screen->RastPort,100,52,440,75,
@@ -1440,6 +1462,126 @@ char  sum[24];
                                     GTBB_FrameType, BBFT_RIDGE,
                                     TAG_DONE);
     CompletePage(gd);
+}
+
+/* Floppy Options (cart/floppy/): the number of drives (HWINFO[17] bits 20-22, bootcfg.h; used at the
+ * next start, when disk.resource reads the drive IDs) and the disk in each drive: the one in it, No
+ * Disk, or the image of a SCSI disk of 1760 blocks (trackdisk.c fd_scsi_images); Write Protected.
+ * Use changes the drives at once; the disks stay in them across the Boot ColdReboot. */
+extern int  fd_menu_info(int u, char *name, int len);
+extern void fd_menu_eject(int u);
+extern void fd_menu_protect(int u, int wp);
+extern int  fd_load_scsi(int u, int id, int wp);
+extern ULONG fd_scsi_images(void);
+static STRPTR         fdDriveLabels[] = { "1 Drive", "2 Drives", "3 Drives", "4 Drives", NULL };
+static STRPTR         fdLabels[4][10];
+static char           fdText[4][2][32];
+static char           fdScsiText[7][12];
+static BYTE           fdChoice[4][10];      /* per cycle entry: -2 the disk in the drive, -1 No Disk, 0-6 SCSI ID */
+static struct Gadget *fdGad[9];
+static ULONG          fdScsi;
+static BOOL           fdScanned;
+
+static VOID FdPage(struct GlobalData *gd)
+{
+struct NewGadget ng;
+ULONG u, n, id, d = (HWINFO[17] >> 20) & 7;
+static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
+
+    PreparePage(gd,&ng,MSG_FD_TITLE);
+    OurButtons(gd,&ng,FD_USE_ID);
+    if (!fdScanned)
+    {
+        fdScsi    = fd_scsi_images();             /* opens macscsi.device units 0-6: once per menu */
+        fdScanned = TRUE;
+    }
+    for (id = 0; id < 7; id++)
+    {
+        CopyMem(MSG_FD_SCSI,fdScsiText[id],8);
+        fdScsiText[id][8] = (char)('0' + id);
+        fdScsiText[id][9] = 0;
+    }
+
+    ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
+    ng.ng_LeftEdge   = 90;
+    ng.ng_TopEdge    = 72;
+    ng.ng_GadgetText = MSG_FD_DRIVES;
+    ng.ng_GadgetID   = FD_DRIVES_ID;
+    fdGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
+                                      GTMX_Labels,     fdDriveLabels,
+                                      GTMX_TitlePlace, PLACETEXT_ABOVE,
+                                      GTMX_Spacing,    5,
+                                      GTMX_Active,     (d >= 1 && d <= 4 ? d : 2) - 1,
+                                      TAG_DONE);
+
+    for (u = 0; u < 4; u++)
+    {
+        int fl = fd_menu_info(u,fdText[u][0],sizeof(fdText[u][0]));
+        n = 0;
+        if (fl & 2) { fdLabels[u][n] = fdText[u][0]; fdChoice[u][n++] = -2; }
+        if (fl & 1)
+        {
+            fdLabels[u][n] = MSG_FD_NODISK; fdChoice[u][n++] = -1;
+            for (id = 0; id < 7; id++)
+                if ((fdScsi >> id) & 1) { fdLabels[u][n] = fdScsiText[id]; fdChoice[u][n++] = (BYTE)id; }
+        }
+        else { fdLabels[u][n] = MSG_FD_NODRIVE; fdChoice[u][n++] = -1; }
+        fdLabels[u][n] = NULL;
+
+        ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
+        ng.ng_LeftEdge   = 236;
+        ng.ng_TopEdge    = 62 + u * 18;
+        ng.ng_Width      = 180;
+        ng.ng_GadgetText = (STRPTR)drv[u];
+        ng.ng_GadgetID   = FD_DISK_ID + u;
+        fdGad[1 + u] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     fdLabels[u],
+                                      GTCY_Active,     0,
+                                      GA_Disabled,     !(fl & 1),
+                                      TAG_DONE);
+
+        ng.ng_Flags      = PLACETEXT_RIGHT;
+        ng.ng_LeftEdge   = 426;
+        ng.ng_Width      = 26;
+        ng.ng_GadgetText = MSG_FD_WPROT;
+        ng.ng_GadgetID   = FD_WPROT_ID;
+        fdGad[5 + u] = gd->gd_LastAdded = BMCreateGadget(gd,CHECKBOX_KIND,
+                                      GTCB_Checked,    (fl & 4) != 0,
+                                      GA_Disabled,     !(fl & 1),
+                                      TAG_DONE);
+    }
+    ng.ng_Width = 87;
+    PutText(gd,MSG_FD_INFO,0,153,WIDTH,1);
+    DrawBevelBox(&screen->RastPort,60,52,535,84,
+                                    GT_VisualInfo,  visualInfo,
+                                    GTBB_Recessed,  TRUE,
+                                    GTBB_FrameType, BBFT_RIDGE,
+                                    TAG_DONE);
+    CompletePage(gd);
+}
+
+static VOID FdUse(struct GlobalData *gd)
+{
+ULONG d = 1, u, c, w;
+char  name[32];
+
+    GT_GetGadgetAttrs(fdGad[0],window,NULL,GTMX_Active,&d,TAG_DONE);
+    HWINFO[17] = (HWINFO[17] & ~0x00700000) | ((d + 1) << 20) | 0x20000;
+    for (u = 0; u < 4; u++)
+    {
+        int fl = fd_menu_info(u,name,sizeof(name));
+        if (!(fl & 1))
+            continue;
+        c = 0; w = 0;
+        GT_GetGadgetAttrs(fdGad[1 + u],window,NULL,GTCY_Active,&c,TAG_DONE);
+        GT_GetGadgetAttrs(fdGad[5 + u],window,NULL,GTCB_Checked,&w,TAG_DONE);
+        if (c < 10 && fdChoice[u][c] == -1)
+            fd_menu_eject(u);
+        else if (c < 10 && fdChoice[u][c] >= 0)
+            fd_load_scsi(u,fdChoice[u][c],w != 0);
+        if (fd_menu_info(u,name,sizeof(name)) & 2)
+            fd_menu_protect(u,w != 0);
+    }
 }
 
 static VOID HwUse(struct GlobalData *gd)
@@ -1710,8 +1852,8 @@ LONG              err = -1;
 
     if (!hwValid() || !lba || !(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
         return;
-    b[0] = 0x414F5343;                     /* 'AOSC', version 2 */
-    b[1] = 2;
+    b[0] = 0x414F5343;                     /* 'AOSC', version 3 */
+    b[1] = 3;
     b[2] = hwChip() + 1;
     l    = HWINFO[18];                     /* bootcfg.h: 0 all, 1 8 MB, 2 chip only, else the limit in bytes */
     b[3] = l == 0xFFFFFFFF ? 0 : l == 0 ? 2 : l == 0x00800000 ? 1 : l;
@@ -1726,6 +1868,10 @@ LONG              err = -1;
     for (i = 0; i < 13; i++)
         s2 += b[i];
     b[13] = ~s2;
+    b[14] = ((HWINFO[17] >> 20) & 7) << 4;   /* machine settings: floppy drives */
+    for (s2 = 0, i = 0; i < 15; i++)
+        s2 += b[i];
+    b[15] = ~s2;
     CopyMem((APTR)tag,(UBYTE *)b + 64,sizeof(tag));
     if (mp = CreateMsgPort())
     {
@@ -1830,6 +1976,19 @@ STRPTR               state;
 
                     case HW_MEMOPT_ID    : HwKeep(gd);
                                            MemPage(gd);
+                                           break;
+
+                    case FD_HW_ID        : HwKeep(gd);
+                                           FdPage(gd);
+                                           break;
+
+                    case FD_SAVE_ID      : FdUse(gd);
+                                           SaveSettings(gd);
+                                           HwPage(gd);
+                                           break;
+
+                    case FD_USE_ID       : FdUse(gd);
+                    case FD_CANCEL_ID    : HwPage(gd);
                                            break;
 
                     case MEM_SAVE_ID     : MemUse(gd);

@@ -469,6 +469,17 @@ int fd_load_scsi(int u, int id, int wp)
 	return 0;
 }
 
+/* Early Startup Control (cart/bootmenu/, Floppy Options): the disk of unit u; flags bit 0 drive
+ * present, bit 1 disk inserted, bit 2 write protected, name: up to len - 1 characters */
+int fd_menu_info(int u, char *name, int len)
+{
+	int i;
+	struct fdrive *f = &fd[u];
+	for (i = 0; i < len - 1 && f->inserted && f->name[i]; i++) name[i] = f->name[i];
+	name[i] = 0;
+	return (f->present ? 1 : 0) | (f->inserted ? 2 : 0) | (f->wprot ? 4 : 0);
+}
+
 void fd_menu_eject(int u) { if (tdb) { obtain(); eject_locked(u); release(); } }
 void fd_menu_protect(int u, int wp)
 {
