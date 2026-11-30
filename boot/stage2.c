@@ -53,6 +53,11 @@ extern long mac_slot(u32 selector, void *spb);
 extern void mac_hidecursor(void);
 extern void mac_restart(void) __attribute__((noreturn));
 extern void takeover(void *h) __attribute__((noreturn));
+/* Mac profile (s2prof.c, level 1 of the machine reports); s2_log: its progress on the console */
+void s2_log(const char *s);
+extern long mac_profile(int always, u32 scsi_id, u32 *bytes, u8 *buf, u32 room);
+extern int key_p(void);
+extern u32 rpt_flags(u32 scsi_id, u32 cfg_lba);
 
 struct hdr { u32 bra, magic, alloc, cart_off, cart_len, ks_off, ks_len, file_len, cfg_lba; };
 
@@ -95,6 +100,8 @@ static void hex(u32 v, int n) { const char *h = "0123456789abcdef"; while (n--) 
 static void dec(u32 v) { char b[12]; int i = 0; do { b[i++] = (char)('0' + v % 10); v /= 10; } while (v); while (i--) putc_(b[i]); }
 static void kv(const char *k, u32 v) { puts_(k); hex(v, 8); }
 #endif
+
+void s2_log(const char *s) { puts_("[s2] Mac profile: "); puts_(s); puts_("\n"); }
 
 /* Z8530 setup per channel, after Apple's Test Manager table (SuperMario OS/StartMgr/USTTestMgr.a
  * PortSetUp): x16 clock, BRG from RTxC (3.6864 MHz), TC = 115200/baud - 2 -> 10 for 9600. */
@@ -376,7 +383,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	u32 tt[4], clut_mode = 0, dm_cur, vram_rel = 0;
 	static u32 dm_list[DM_MAX];
 	s16 refnum = 0;
-	int src, cfg_r;
+	int src, cfg_r, prof_key;
 	struct cfg cfg;
 
 	if ((via1 >> 24) != 0x50) via1 = 0x50F00000;
@@ -389,6 +396,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	cfg_r = cfg_load(scsi_id, h->cfg_lba, &cfg);
 	src = cfg_r == 1 ? SRC_SAVED : SRC_DEFAULT;
 	quiet = (cfg.ser & 3) == 1;
+	prof_key = key_p();          /* P held at the Mac startup: the Mac profile (s2prof.c) */
 
 	puts_("\n\n==== aos31mac68k stage 2 loader v0 (30.11.2026) ====\n");
 	puts_("[s2] serial: 9600 8N1 on both ports (modem = SCC A, printer = SCC B)\n");
@@ -479,15 +487,32 @@ void stage2_main(u32 base, u32 scsi_id)
 		puts_("[s2] SetEntries "); puts_(e ? "failed, err -" : "ok, mode "); dec(e ? (u32)-e : clut_mode); puts_("\n");
 	}
 
-	/* countdown (Ticks $16A at 60 Hz) */
+	/* countdown (Ticks $16A at 60 Hz); P pressed during it also asks for the Mac profile */
 	puts_("[s2] taking over in 3 s ");
 	{
 		u32 t0 = LM32(0x16A), n = 0, last = t0;
 		while (LM32(0x16A) - t0 < 180 && ++n < 400000000) {
 			if (LM32(0x16A) - last >= 30) { last = LM32(0x16A); putc_('.'); }
+			if (!prof_key) prof_key = key_p();
 		}
 	}
 	puts_("\n");
+
+	/* Mac profile: P held, or the report table's "every startup" flag (report.h). Before the
+	 * takeover, while the Mac ROM's File Manager, Slot Manager, ADB and SCSI Managers run. */
+	{
+		int always = (rpt_flags(scsi_id, h->cfg_lba) & 1) != 0;
+		if (prof_key || always) {
+			u32 n = 0;
+			long e;
+			puts_("[s2] Mac profile: collecting\n");
+			u32 spare = (h->file_len + 15) & ~15u;
+			e = mac_profile(!prof_key, scsi_id, &n, (u8 *)base + spare, h->alloc > spare ? h->alloc - spare : 0);
+			if (e == 1) puts_("[s2] Mac profile: not written (no room in the payload buffer)\n");
+			else if (e) { puts_("[s2] Mac profile: not written (File Manager error "); dec((u32)-e); puts_(")\n"); }
+			else { puts_("[s2] Mac profile: written, "); dec(n); puts_(" bytes of text\n"); band(3); }
+		}
+	}
 
 	for (i = 0; i < 64; i++) hwinfo[i] = 0;
 	hwinfo[0] = 0x414F5348;    /* 'AOSH' */

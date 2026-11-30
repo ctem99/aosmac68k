@@ -51,11 +51,14 @@ $(O)/bootcfg.o: bootcfg.c bootcfg.h | $(O)
 	$(CC) $(CFLAGS) -mpcrel -c bootcfg.c -o $@
 $(O)/stage2s.o: stage2.S | $(O)
 	$(CC) $(CFLAGS) -c stage2.S -o $@
+# Mac profile (s2prof.c, report.h): level 1 of the machine reports
+$(O)/s2prof.o: s2prof.c report.h | $(O)
+	$(CC) $(CFLAGS) -Os -mpcrel -c s2prof.c -o $@
 
 # PIC check: link at 0 and at 0x10000; the binaries must be identical
-$(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/stage2s.o stage2.ld
-	cd $(O) && $(LD) --defsym BASE=0 -T $(CURDIR)/stage2.ld -o stage2.elf stage2s.o stage2.o bootcfg.o && \
-	  $(LD) --defsym BASE=0x10000 -T $(CURDIR)/stage2.ld -o stage2b.elf stage2s.o stage2.o bootcfg.o
+$(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/s2prof.o $(O)/stage2s.o stage2.ld
+	cd $(O) && $(LD) --defsym BASE=0 -T $(CURDIR)/stage2.ld -o stage2.elf stage2s.o stage2.o bootcfg.o s2prof.o && \
+	  $(LD) --defsym BASE=0x10000 -T $(CURDIR)/stage2.ld -o stage2b.elf stage2s.o stage2.o bootcfg.o s2prof.o
 	$(OBJCOPY) -O binary $(O)/stage2.elf $@
 	$(OBJCOPY) -O binary $(O)/stage2b.elf $(O)/stage2b.bin
 	cmp $@ $(O)/stage2b.bin
