@@ -75,6 +75,68 @@ driver, timed with Ticks):
 macdrv with polled transfers (SCSIRead) reads 2254 KB/s in 64 KB requests and 1059 KB/s in 512-byte
 requests: the A/UX driver's figures match polled transfers. Not measured on a Quadra 800.
 
+## Install CD
+
+mkcd.py builds the install CD (route B of analysis/roadmap_1.0.md, section 4): an image with an Apple
+partition map that a 68040 Mac boots like a Mac OS CD, and one read-only AmigaOS partition per system,
+each sized to its files. It needs amitools (the venv python) and a build of the boot pieces:
+
+    make RELEASE=1 cd CD_ADFS=<drawer of the six ADFs> [CD_ADVSP=<volume image>] [CD_OS39=<volume image>]
+    # = <venv>/python -I mkcd.py --build out/release --out out/release/Install.iso --adfs ... --scan
+
+Python callers (the host tool): `mkcd.build_cd(out, build, ks, systems, work, adfs=..., images={...},
+installer=...)` returns the layout; `mkcd.repack()` makes a volume of a system's used size.
+
+| Offset | Contents |
+|---|---|
+| 0 | driver descriptor map: sbBlkSize 512, one driver at block 64 |
+| 512 | partition map of 512-byte blocks, entries 1-3: map, driver (block 64), Apple_HFS |
+| 2048 | partition map of 2048-byte blocks, entry k at byte 2048 k (up to 15): map, driver (block 64), Apple_HFS, AOS31_Payload, one AOS31_FFS per system |
+| 32768 | the driver at 512-byte block 64 |
+| 131072 | the driver at 2048-byte block 64 |
+| 163840 | Apple_HFS boot volume (4 MB, boot blocks = stage 1), then the payload and the AmigaOS partitions, each on a 2048-byte block |
+
+- The ROM reads ddSize blocks of sbBlkSize bytes from block ddBlock in the drive's own blocks and drops
+  the rest of a larger block (SCSIBoot.a SRead ignores SCSIComplete's phase error, BootItt.c ScRead the
+  data run error), and reads the map at the drive's own block numbers. So a drive with 2048-byte blocks
+  finds the driver at byte 131072 and the map of 2048-byte blocks, a drive set to 512-byte blocks the
+  driver at byte 32768 and the map of 512-byte blocks: CD-ROM drives of any make boot it, as do Apple's.
+- Stage 1 reads the drive's block size with READ CAPACITY(10) and the payload in whole logical blocks;
+  stage 2 reads the settings and report table blocks as 512-byte parts of a logical block (bootcfg.c
+  blk512). On the CD nothing can be saved: Save of the Early Startup Control and the machine reports
+  answer as for a write-protected disk.
+- macscsi.device reads the map of 2048-byte blocks on a CD-ROM drive (on a disk: the drive's own blocks)
+  and mounts every AOS31_FFS partition with 512-byte blocks; requests of 512-byte blocks on a drive with
+  larger blocks go through a bounce buffer (scsi.c rw512). The partitions of the boot CD are mounted first,
+  so DH0:, the install system, boots.
+- Systems: Workbench 3.1 installed from the six ADFs (tools/wb31_hdf_install.py, as on the test volume),
+  ClassicWB ADVSP and ClassicWB OS 3.9 from volume images (volume name System). Each gets Picasso96 2.0
+  with the build's Mac.card, ShutDown and Floppy; Workbench 3.1 also the CD filesystems and
+  diskimage.device. The install system is Workbench 3.1 with the drawer Install (the installer, Mac Boot,
+  Systems) and the installer in WBStartup (tool type DONOTWAIT). Every partition is the system copied file
+  by file (amitools Repacker: names, protection bits, comments and dates) into a volume of its used size
+  plus 1 % and 256 blocks.
+- `--wb31 <volume image>` takes an installed Workbench 3.1 instead of the ADFs (tests); `--autorun <args>`
+  makes the install system run `Install <args>` from S:User-Startup with its output on SER: (tests).
+- `--scan` runs the trace scan (tests/scan.py) on the CD up to the first ClassicWB partition: the
+  ClassicWB file trees carry third-party text that the word list matches (Directory Opus, the gcc guides,
+  source code), 6266 hits in the trees of the test build, none in the boot pieces, the install system or
+  Workbench 3.1.
+
+Size (release build, the test inputs):
+
+| Partition | MB |
+|---|---|
+| Maps, driver, HFS boot volume, payload | 5.2 |
+| Install | 10.2 |
+| Workbench 3.1 | 4.8 |
+| ClassicWB ADVSP | 132.7 |
+| ClassicWB OS 3.9 | 639.8 |
+| Total | 792.6 |
+
+A 700 MB disc (703 MiB) holds everything except ClassicWB OS 3.9 (153 MB without it). With ClassicWB
+OS 3.9 the image is 755.9 MiB: a CD image on the BlueSCSI (no size limit) or an 800 MB (90 minute) disc.
+
 ## Keyboard and mouse (ADB)
 
 Command = Right Amiga, Option = Alt, F11 = Left Amiga (ADB keyboards send one code for both

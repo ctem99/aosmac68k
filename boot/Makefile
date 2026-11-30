@@ -154,6 +154,23 @@ single: $(SINGLE)
 $(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py
 	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod
 
+# Install CD (mkcd.py, README.md "Install CD"): the boot pieces of this build, Workbench 3.1 from the six ADFs in
+# CD_ADFS, ClassicWB ADVSP and ClassicWB OS 3.9 from the volume images CD_ADVSP and CD_OS39 when given;
+# $(O)/Install.iso, with RELEASE=1 the trace scan up to the first ClassicWB partition. CD_WB31_PRE: the
+# pre-install image of tools/wb31_hdf_prep.py (default: analysis/evidence/wb31_hdf_install/)
+VENVPY   ?= /Volumes/osport/common/venv/bin/python
+CD_ADFS  ?=
+CD_ADVSP ?=
+CD_OS39  ?=
+CD_WB31_PRE ?=
+comma := ,
+CD_SYSTEMS = wb31$(if $(CD_ADVSP),$(comma)advsp)$(if $(CD_OS39),$(comma)os39)
+cd: all p96 shutdown floppy
+	$(VENVPY) -I mkcd.py --build $(O) --out $(O)/Install.iso --adfs "$(CD_ADFS)" --systems $(CD_SYSTEMS) \
+	  $(if $(CD_ADVSP),--advsp "$(CD_ADVSP)") $(if $(CD_OS39),--os39 "$(CD_OS39)") \
+	  $(if $(CD_WB31_PRE),--wb31-pre "$(CD_WB31_PRE)") $(if $(filter 1,$(RELEASE)),--scan)
+.PHONY: cd
+
 # Picasso96 board driver for the Mac framebuffer: $(O)/p96/Mac.card (install: p96/install.py <hdf>)
 p96:
 	$(MAKE) -C p96 O=$(abspath $(O))/p96 RELEASE=$(RELEASE)

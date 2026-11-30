@@ -39,7 +39,8 @@ void cfg_hwinfo(const struct cfg *c, int src, u32 *hw)
 	hw[17] |= ((c->mach >> 4) & 7) << 20;
 }
 
-static long blk_io(u32 scsi_id, u32 lba, int write)
+/* One logical block of the boot drive: READ(10)/WRITE(10), a CHECK CONDITION (a unit attention) sent again. */
+static long dev_io(u32 scsi_id, u32 lba, void *buf, u32 len, int write)
 {
 	u8 cdb[10];
 	long e = 0;
@@ -47,11 +48,40 @@ static long blk_io(u32 scsi_id, u32 lba, int write)
 	for (i = 0; i < 10; i++) cdb[i] = 0;
 	cdb[0] = write ? 0x2A : 0x28;
 	cdb[2] = (u8)(lba >> 24); cdb[3] = (u8)(lba >> 16); cdb[4] = (u8)(lba >> 8); cdb[5] = (u8)lba; cdb[8] = 1;
-	for (t = 0; t < 3; t++) {             /* READ(10)/WRITE(10); CHECK CONDITION (a unit attention): again */
-		e = scsi_io(scsi_id, cdb, 10, blk, 512, (u32)write);
+	for (t = 0; t < 3; t++) {
+		e = scsi_io(scsi_id, cdb, 10, buf, len, (u32)write);
 		if (e != 2 && e != -4) break;
 	}
 	return e;
+}
+
+/* 512-byte block lba of the boot drive into or from buf. A drive with larger logical blocks (READ
+ * CAPACITY(10): block length at +4; a CD-ROM with 2048) is read a whole block at a time through dblk,
+ * and a write changes its 512 bytes there and writes the block back. */
+long blk512(u32 scsi_id, u32 lba, u32 *buf, int write)
+{
+	static u32 dblk[1024];
+	static int shift = -1;
+	long e;
+	u32 i, off;
+	if (shift < 0) {
+		u8 cdb[10];
+		for (i = 0; i < 10; i++) cdb[i] = 0;
+		cdb[0] = 0x25;
+		shift = 0;
+		if (scsi_io(scsi_id, cdb, 10, dblk, 8, 0) == 0)
+			for (i = dblk[1]; i > 512 && shift < 3; i >>= 1) shift++;
+	}
+	if (!shift) return dev_io(scsi_id, lba, buf, 512, write);
+	if ((e = dev_io(scsi_id, lba >> shift, dblk, 512u << shift, 0)) != 0) return e;
+	off = (lba & ((1u << shift) - 1)) * 128;
+	for (i = 0; i < 128; i++) { if (write) dblk[off + i] = buf[i]; else buf[i] = dblk[off + i]; }
+	return write ? dev_io(scsi_id, lba >> shift, dblk, 512u << shift, 1) : 0;
+}
+
+static long blk_io(u32 scsi_id, u32 lba, int write)
+{
+	return blk512(scsi_id, lba, blk, write);
 }
 
 static u32 sum(int n) { u32 s = 0; int i; for (i = 0; i < n; i++) s += blk[i]; return s; }
