@@ -30,6 +30,13 @@
 #include "vecs.h"
 
 volatile u16 *cw = (volatile u16 *)0x00DFF000;
+/* CIA pages: write-protected like the custom page once the MMU is on; every write by Amiga code goes
+ * through cia_write() (vecs.c) with the 8520's write semantics. The cartridge reaches the cells
+ * through writable aliases ($DFD000 = CIA-A page $BFE000, $DFC000 = CIA-B page $BFD000). In .data:
+ * a ColdReboot (cart_state) starts again from the real addresses, with the MMU off. */
+volatile u8 *ciaa_p = (volatile u8 *)0x00BFE001, *ciab_p = (volatile u8 *)0x00BFD000;
+static volatile u32 *pte_ciaa, *pte_ciab;
+u32 ciafaults_c;
 u16 intena = 0x4004, intreq, dmacon, adkcon;     /* INTEN + SOFTINT: what exec enabled before us */
 u32 blits_c, wfaults_c, cmfaults_c, bigblits_c;    /* bigblits_c: blits started by BLTSIZH (ECS/AGA) */
 
@@ -351,11 +358,30 @@ static u32 wb1_align(u32 a, u32 d, u32 size)     /* M68040 UM Table 8-5: WB1D is
 	return al == 0 ? d : al == 1 ? (d << 8) | (d >> 24) : al == 2 ? (d << 16) | (d >> 16) : (d << 24) | (d >> 8);
 }
 
+/* the bytes [a, a + n) written to a CIA page (b: 0 = CIA-A $BFE000, 1 = CIA-B $BFD000) are in the
+ * cells now: each register among them (CIA-A odd, CIA-B even addresses, every $100) to cia_write */
+static void cia_wrote(int b, u32 a, u32 n)
+{
+	u32 x;
+	for (x = a; x < a + n; x++)
+		if ((x & 0xFF) == (b ? 0x00u : 0x01u)) cia_write(b, (x >> 8) & 15, (b ? ciab_p : ciaa_p)[x & 0xF00]);
+}
+static int cia_page(u32 a) { a &= 0xFFFFF000; return a == 0x00BFE000 ? 1 : a == 0x00BFD000 ? 2 : 0; }
+
 static void do_wb(u32 a, u32 d, u32 size, int slot1, int custom_only, int skip_custom)
 {
-	int custom = (a & 0xFFFFF000) == 0x00DFF000;
+	int custom = (a & 0xFFFFF000) == 0x00DFF000, cia = cia_page(a);
 	if (size == 3) return;                       /* line (MOVE16): not expected here */
 	if (slot1) d = wb1_align(a, d, size);
+	if (cia) {
+		u32 al = (cia == 1 ? 0x00DFD000 : 0x00DFC000) + (a & 0xFFF), n = size == 0 ? 4 : size == 1 ? 1 : 2;
+		if (skip_custom) return;
+		if (size == 0) *(volatile u32 *)al = d;
+		else if (size == 2) *(volatile u16 *)al = (u16)d;
+		else *(volatile u8 *)al = (u8)d;
+		cia_wrote(cia - 1, a, n);
+		return;
+	}
 	if (custom) {
 		u32 off = a & 0xfff;
 		if (skip_custom) return;
@@ -406,12 +432,31 @@ static int strobe(u32 off, u16 *sent)
 	return 0;
 }
 
+static int cia_tr;                  /* tracing a write to a CIA page: 1 CIA-A, 2 CIA-B */
+static u32 cia_tr_a, cia_tr_n;
 int acc_fault_c(u32 frame)
 {
 	u16 fv = F16(6), ssw = F16(0x0C);
 	u32 fa = F32(0x14), i;
+	int cia;
 	if ((fv >> 12) != 7) return 0;
 	if (!(ssw & 0x0400) || (ssw & 0x0100)) return 0;     /* only ATC faults on writes */
+	cia = cia_page(fa);
+	if (cia && pte_ciaa) {
+		/* a CIA register write: complete the queued write-backs (real 68040), or let the restarted
+		 * instruction write the page once, traced at IPL 7 (qemu), and give the register its
+		 * meaning in trace_c. SSW SIZE: 0 long, 1 byte, 2 word. */
+		ciafaults_c++;
+		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
+		if (ssw & 0x1000) complete_wbs(frame, 1);
+		cia_tr = cia; cia_tr_a = fa; cia_tr_n = ((ssw >> 5) & 3) == 0 ? 4 : ((ssw >> 5) & 3) == 2 ? 2 : 1;
+		*(cia == 1 ? pte_ciaa : pte_ciab) &= ~4u;
+		__asm__ volatile("pflusha" ::: "memory");
+		trace_ipl = (u16)(F16(0) & 0x0700);
+		F16(0) |= 0x8700;
+		tracing = 1;
+		return 1;
+	}
 	if ((fa & 0xFFFFF000) != 0x00DFF000) return 0;
 	wfaults_c++;
 	if (!(ssw & 0x1000)) {
@@ -442,6 +487,14 @@ int trace_c(u32 frame)
 	if (!tracing) return 0;
 	tracing = 0;
 	F16(0) = (u16)((F16(0) & 0x38ff) | trace_ipl);
+	if (cia_tr) {
+		int b = cia_tr - 1;
+		cia_tr = 0;
+		*(b ? pte_ciab : pte_ciaa) |= 4u;
+		__asm__ volatile("pflusha" ::: "memory");
+		cia_wrote(b, cia_tr_a, cia_tr_n);
+		return 1;
+	}
 	*pte_custom |= 4u;
 	__asm__ volatile("pflusha" ::: "memory");
 	for (i = 0; i < 256; i++) {
@@ -537,6 +590,10 @@ int mmu_enable(u32 *ck, int n)
 	pte_custom = mmu_pte(0x00DFF000);
 	*pte_custom |= 4;                                /* custom page: write protected */
 	*mmu_pte(0x00DFE000) = 0x00DFF000 | 1;           /* writable alias of the custom page */
+	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= 4;  /* CIA pages: write protected (cia_write) */
+	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= 4;
+	*mmu_pte(0x00DFD000) = 0x00BFE000 | 1;           /* their writable aliases */
+	*mmu_pte(0x00DFC000) = 0x00BFD000 | 1;
 	for (k = 0; k < n; k++) {
 		u32 lo = ck[2 * k], hi = ck[2 * k] + ck[2 * k + 1];
 		if (lo >= MMU_RAM_LIM) { m = k; break; }
@@ -561,5 +618,6 @@ int mmu_enable(u32 *ck, int n)
 	 * enabled, both modes (S field 10), noncachable serialized (CM 10) */
 	mmu_on(MMU_ROOT, 0x403FC040, 0x807FC040);
 	cw = (volatile u16 *)0x00DFE000;
+	ciaa_p = (volatile u8 *)0x00DFD001; ciab_p = (volatile u8 *)0x00DFC000;
 	return m;
 }

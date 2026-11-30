@@ -7,8 +7,13 @@ extern volatile u16 *cw;          /* write window: $DFF000, or the writable alia
 #define CW(off) (cw[(off) >> 1])
 #define CWL(off, v) do { u32 _v = (v); CW(off) = (u16)(_v >> 16); CW((off) + 2) = (u16)_v; } while (0)
 
+/* CIA register windows: CIA-A $BFE001 / CIA-B $BFD000, or their writable aliases $DFD001 / $DFC000
+ * once the MMU is on (the CIA pages are write-protected then: chip.c, cia_write in vecs.c) */
+extern volatile u8 *ciaa_p, *ciab_p;
+void cia_write(int b, u32 reg, u8 v);
+
 extern u16 intena, intreq, dmacon;
-extern u32 blits_c, wfaults_c, cmfaults_c, trfaults_c, bigblits_c;
+extern u32 blits_c, wfaults_c, cmfaults_c, trfaults_c, bigblits_c, ciafaults_c;
 void custom_write(u32 off, u16 v);
 extern int chip_set, chip_aga, chip_ecs;   /* chip set presented: 0 OCS, 1 ECS, 2 AGA (chip.c) */
 void chip_select(int set);

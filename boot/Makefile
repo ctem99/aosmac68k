@@ -132,6 +132,16 @@ out/joytest: bench/joytest.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/joytest.bin $@
 .PHONY: joytest
 
+# amiga/shutdown.c: the ShutDown command (flush and inhibit every disk filesystem, switch the Mac off
+# through VIA2; same one-hunk build as agatest). amiga/install.py <hdf> puts it on a Workbench volume.
+shutdown: out/ShutDown
+out/ShutDown: amiga/shutdown.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c amiga/shutdown.c -o out/shutdown.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/shutdown.elf out/shutdown.o
+	$(OBJCOPY) -O binary out/shutdown.elf out/shutdown.bin
+	$(PY) bench/mkhunk.py out/shutdown.bin $@
+.PHONY: shutdown
+
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot
 out/reboot: bench/reboot.c bench/mkhunk.py stage2.ld | out

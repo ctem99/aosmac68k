@@ -154,7 +154,10 @@ l6_handler:
 	.globl	icr_rd_\cia\()_d\n
 icr_rd_\cia\()_d\n:
 	move.b	\addr, %d\n
-	clr.b	\addr
+	move.l	%a0, -(%sp)
+	move.l	cia\cia\()_p, %a0	/* the cell through the cartridge's window (chip.c): with the MMU on */
+	clr.b	0xD00(%a0)		/* the CIA pages are write-protected, a clr.b there would trap */
+	move.l	(%sp)+, %a0
 	or.b	%d\n, icr_taken_\cia	/* tell vecs_service() which flags were consumed */
 	tst.b	%d\n
 	rts
@@ -223,9 +226,14 @@ mmu_on:
 	cinva	%bc
 	rte
 
-/* access fault (vector 2): custom-page writes are emulated, everything else goes on to the old vector */
+/* access fault (vector 2): custom-page and CIA-page writes are emulated, everything else goes on to
+ * the old vector. IPL 7 first: an access fault leaves the IPL where the faulting code had it, and a
+ * VIA tick taken inside the handler dispatched Amiga interrupt code (level 3) whose own custom/CIA
+ * writes faulted in turn and overwrote the pending trace state (chip.c tracing): the first
+ * instruction's trace then arrived unclaimed and exec raised Alert $80000009. RTE restores the SR. */
 	.globl	acc_fault, acc_orig
 acc_fault:
+	ori.w	#0x0700, %sr
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
 	pea	16(%sp)
 	jsr	acc_fault_c
@@ -238,9 +246,10 @@ acc_fault:
 	move.l	acc_orig, -(%sp)
 	rts
 
-/* trace (vector 9): end of a traced MOVEM to the custom page */
+/* trace (vector 9): end of a traced write to the custom page or a CIA page (IPL 7 as above) */
 	.globl	trace_hook, trace_orig
 trace_hook:
+	ori.w	#0x0700, %sr
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
 	pea	16(%sp)
 	jsr	trace_c

@@ -101,6 +101,7 @@ struct BoardInfo {
 #define BIF_BLITTER           (1u << 15)
 #define BIF_INDISPLAYCHAIN    (1u << 20)
 #define BIF_GRANTDIRECTACCESS (1u << 26)
+#define BMEF_SPRITESAVED 0x2000     /* BitMapExtra flag (boardinfo.h): background saved under the soft sprite */
 #define BT_Reserved 24               /* no board type is allocated for this card */
 
 /* cartridge info block (cart/vecs.c RTGINFO); [0] stays 0 when the boot settings switch P96 off, so
