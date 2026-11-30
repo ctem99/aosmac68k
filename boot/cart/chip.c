@@ -251,7 +251,9 @@ static void blit_start(int h, int w)
 }
 
 
-/* Paula's audio channels: paula.c (custom_write hands over DMACON, AUDxPER/VOL/DAT, INTREQ acks) */
+/* Paula's audio channels: paula.c (custom_write hands over DMACON, AUDxPER/VOL/DAT, INTREQ acks).
+ * Paula's disk DMA: cart/floppy/drive.c (DSKLEN; weak: optional). */
+extern void fd_dsklen(u16 v) __attribute__((weak));
 
 /* ---------------- register semantics ---------------- */
 void custom_write(u32 off, u16 v)
@@ -279,6 +281,10 @@ void custom_write(u32 off, u16 v)
 		break;
 	case 0x09E:
 		s = sr_raise(); adkcon = (u16)(setclr(adkcon, v) & 0x7fff); CW(0x010) = adkcon; CW(0x09E) = v; sr_restore(s);
+		break;
+	case 0x024:                                              /* DSKLEN: two writes with DMAEN start the disk DMA */
+		CW(0x024) = v;
+		if (fd_dsklen) { s = sr_raise(); fd_dsklen(v); sr_restore(s); }
 		break;
 	case 0x058:
 		CW(0x058) = v;
@@ -442,6 +448,7 @@ static int strobe(u32 off, u16 *sent)
 	case 0x05A: *sent = sent5a; return 1;   /* BLTCON0L: BLTCON0's own low byte, so "unchanged" has no effect either way */
 	case 0x058: *sent = 0x5A5A; return 1;
 	case 0x05E: *sent = 0xF5A5; return 1;
+	case 0x024: *sent = 0x1A5A; return 1;   /* DSKLEN: the same value twice starts the DMA (DMA off, length $1A5A: unused) */
 	case 0x096: case 0x09A: case 0x09C: case 0x09E: *sent = 0; return 1;
 	case 0x0AA: case 0x0BA: case 0x0CA: case 0x0DA: *sent = 0xF5A5; return 1;     /* AUDxDAT: every write plays */
 	}

@@ -37,6 +37,11 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   crash      rom: bench/crashtest: three crash report entries (at once, after 10 s, at the next start)
   diag       rom: Early Startup Control, Hardware Diagnostic...: Diagnostics.txt/.bin on the HFS partition
   snapshot   rom: HWProbe SOFTWARE, REPORTS, SNAPSHOT, PROFILE: S:Probe and Snapshot.txt on the HFS partition
+  floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
+             writes); then C:Floppy, bench/fdtest (trackdisk.device commands, DOS on DF1:), the disk
+             written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
+  fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, DF0: an ADF of DH0:Floppies (boots,
+             written back in place across a restart), DF1: an ADF of the HFS boot partition's Floppies
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -567,11 +572,122 @@ def t_snapshot(args, d):
     return 'Software.txt, Snapshot.txt (%d KB, also on the HFS partition), level 1 copied' % (len(reps['Snapshot.txt']) >> 10)
 
 
+def t_floppy(args, d):
+    """floppy drives (cart/floppy/): a trackloader-style boot with the hardware test (bench/fdhw) from an
+    ADF on SCSI ID 4, trackdisk.device and DOS on images inserted by C:Floppy (bench/fdtest), the
+    image written back to its file, a disk kept across ColdReboot (Floppy ... BOOT) and booted"""
+    fd = os.path.join(OUT, 'fdhw')
+    test_adf = os.path.join(d, 'test.adf')
+    hello = os.path.join(d, 'hello.txt')
+    with open(hello, 'w') as f: f.write('Hello from a floppy image.\n')
+    if os.path.exists(test_adf): os.remove(test_adf)
+    sh([XDF, test_adf, 'create', '+', 'format', 'Test Disk', 'ffs', '+', 'write', hello, 'hello.txt'])
+    script = ['If NOT EXISTS SYS:floppy.done', 'Floppy DF0: SYS:blank.adf', 'Floppy DF1: SYS:test.adf', 'fdtest',
+              'Floppy DF1: EJECT', 'Floppy', 'Echo >SYS:floppy.done 1', 'Floppy DF0: SYS:hw2.adf BOOT', 'EndIf',
+              'fdtest LATE']
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'Floppy'), 'c/Floppy'), (os.path.join(OUT, 'fdtest'), 'c/fdtest'),
+                             (test_adf, 'test.adf'), (os.path.join(fd, 'blank.adf'), 'blank.adf'),
+                             (os.path.join(fd, 'fdhw2.adf'), 'hw2.adf')], script)
+    # Mac ROM path: the -kernel bench knows its RAM from bootinfo only at the first start (after a
+    # ColdReboot it has no fast RAM, so no image can be kept)
+    qargs = scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False) + scsi(4, os.path.join(fd, 'fdhw.adf'))
+    with Q.Qemu('floppy', d, qargs) as q:
+        m = q.wait_log(r'\[fdhw\] done, errors ([0-9a-f]+)', 120)
+        check(m, 'Not run: hardware test from the boot block (no "[fdhw] done")')
+        fails = [l for l in q.log().split('\n') if '] FAIL' in l]
+        check(m.group(1) == '0000', 'Not passed: hardware test %s' % fails[:1])
+        m = q.wait_log(r'\[fdtest\] done, errors ([0-9a-f]+)', 180, start=m.end())
+        check(m, 'Not run: fdtest (no "[fdtest] done")')
+        fails = [l for l in q.log().split('\n') if '] FAIL' in l]
+        check(m.group(1) == '0000', 'Not passed: trackdisk.device test %s' % fails[:1])
+        m = q.wait_log(r'\[fdhw\] kept image booted', 120, start=m.end())
+        check(m, 'Not booted: the image kept across ColdReboot')
+        check(q.wait_log(r'\[fdtest\] later boot', 180, start=m.end()), 'Not reached: Workbench after the kept-image boot')
+        time.sleep(2)
+        no_bad(q)
+    out = os.path.join(d, 'test-after.adf'); new = os.path.join(d, 'new.txt')
+    for p in (out, new):
+        if os.path.exists(p): os.remove(p)
+    sh([XDF, hdf, 'read', 'test.adf', out])
+    sh([XDF, out, 'read', 'new.txt', new])
+    check(open(new).read() == 'Written by fdtest.\n', 'Not saved: DF1: written back to test.adf')
+    os.remove(hdf)
+    return 'trackloader boot, trackdisk.device, write-back to the file, kept image boot'
+
+
+def t_fdmenu(args, d):
+    """Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: the ADF file
+    Floppies/hw.adf of the boot partition (bench/fdhw mode 3), DF1: Floppies/blank.adf of the Mac's HFS
+    boot partition; Use, Use, Boot. After the ColdReboot: 4 drives, DF0: boots and runs the hardware
+    test, which writes track 150 and restarts with the disk in the drive; that start writes the image
+    back into hw.adf in place, the disk boots again, finds its track 150 and ejects itself; Workbench."""
+    fd = os.path.join(OUT, 'fdhw')
+    hdf = prep_hdf(args, d)
+    sh([XDF, hdf, 'makedir', 'Floppies'])
+    sh([XDF, hdf, 'write', os.path.join(fd, 'fdhw3.adf'), 'Floppies/hw.adf'])
+    img = boot_copy(d)
+    hfs = os.path.join(d, 'hfs.img')
+    with open(img, 'rb') as f:
+        f.seek(96 * 512); part = f.read(8192 * 512)
+    with open(hfs, 'wb') as f: f.write(part)
+    env = dict(os.environ, HOME=d)
+    for c in (['hmount', hfs], ['hmkdir', ':Floppies'], ['hcopy', '-r', os.path.join(fd, 'blank.adf'), ':Floppies:blank.adf'], ['humount']):
+        r = subprocess.run(c, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        check(r.returncode == 0, 'Not done: %s (%s)' % (' '.join(c[:2]), r.stdout.strip()))
+    with open(hfs, 'rb') as f: part = f.read()
+    with open(img, 'r+b') as f:
+        f.seek(96 * 512); f.write(part)
+    os.remove(hfs)
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('fdmenu', d, scsi(0, img) + scsi(1, hdf, snapshot=False)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
+        time.sleep(1)
+        check(q.click(215, 314, shot), 'Not clicked: Floppy Options...')
+        time.sleep(3)
+        check(q.wait_log(r'Floppies drawers: 2 images', 10), 'Not found: the two ADF files of the Floppies drawers')
+        check(q.click(98, 216, shot), 'Not clicked: 4 Drives')
+        check(q.click(330, 128, shot), 'Not clicked: DF0: cycle (hw.adf)')
+        for _ in range(2):
+            check(q.click(330, 162, shot), 'Not clicked: DF1: cycle (blank.adf)')
+        q.screendump(os.path.join(d, 'floppy_options.ppm'))
+        check(q.click(111, 355, shot), 'Not clicked: Use (Floppy Options)')
+        check(q.wait_log(r'DF0: DH0:Floppies/hw\.adf', 20), 'Not loaded: DF0: from DH0:Floppies/hw.adf')
+        check(q.wait_log(r'DF1: Mac:Floppies/blank\.adf', 20), 'Not loaded: DF1: from the HFS Floppies folder')
+        time.sleep(1)
+        check(q.click(111, 355, shot), 'Not clicked: Use (Hardware Options)')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        check(q.wait_log(r'trackdisk\.device: 4 drives', 30, start=m.start()), 'Not applied: 4 Drives')
+        m2 = q.wait_log(r'\[fdhw\] done, errors ([0-9a-f]+)', 120, start=m.start())
+        check(m2 and m2.group(1) == '0000', 'Not passed: hardware test booted from the drawer file')
+        check(q.wait_log(r'DF0: written back to DH0:Floppies/hw\.adf', 120, start=m2.end()), 'Not written back: hw.adf')
+        check(q.wait_log(r'track 150 as written at the last start', 120, start=m2.end()), 'Not booted again: the written-back disk')
+        check(q.wait_log(r'SetSwitch on', 120, start=m2.end()), 'Not reached: Workbench')
+        no_bad(q)
+    back = os.path.join(d, 'hw-after.adf')
+    if os.path.exists(back): os.remove(back)
+    sh([XDF, hdf, 'read', 'Floppies/hw.adf', back])
+    data = open(back, 'rb').read()
+    blk = 150 * 11
+    want = bytes(((blk + i // 512) * 13 + i % 512 + 0x55) & 255 for i in range(11 * 512))
+    check(data[blk * 512:(blk + 11) * 512] == want, 'Not written back: track 150 of Floppies/hw.adf')
+    os.remove(hdf); os.remove(img)
+    return '4 Drives, DF0: from DH0:Floppies (booted, written back in place), DF1: from the HFS Floppies folder'
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
-         ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot)]
+         ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
+         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu)]
 
 
 def main():
@@ -592,8 +708,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest sprtest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'sprtest'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

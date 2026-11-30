@@ -13,6 +13,7 @@ static const char *const replaced[] = {
 	"battclock.resource",       /* battclock.c: Macintosh RTC instead of the $DC0000 clock chip */
 	"audio.device",             /* audio.c: native audio.device on the Mac sound chip (ASC/EASC) */
 	"bootmenu",                 /* cart/bootmenu/: the Early Startup Control with the port's own pages */
+	"trackdisk.device",         /* cart/floppy/: DF0:-DF3: on ADF images in RAM, no floppy hardware */
 	/* serial.device and parallel.device are disk modules in 3.1 (DEVS:): the cartridge residents of
 	 * the same name are simply found first. Not replaced, fine on the virtual chips or absent
 	 * hardware: see the report/README list. */
