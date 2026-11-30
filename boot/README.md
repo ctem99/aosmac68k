@@ -196,16 +196,22 @@ Before DOS runs there is no filesystem, so an image reaches the drives in one of
   strap mounts DFn:) reads them into the drives from DF0: on, in SCSI ID order.
 - Early Startup Control ▸ Hardware Options ▸ Floppy Options...: Drives (1-4, used at the next start;
   saved with Save) and per drive DF0:-DF3: the disk in it, No Disk, the image of a SCSI disk of 1760
-  blocks, or an ADF file (901120 bytes) of a drawer named Floppies at the root of the boot partition
-  (the first macscsi.device partition, DH0:, OFS or FFS) or of the Mac's HFS boot partition (the first
-  Apple_HFS partition of the boot disk; ADFs can be copied there from Mac OS). The cartridge reads
-  these drawers itself (cart/floppy/adffile.c: AmigaDOS root block and hash tables, HFS master
-  directory block and catalog leaf nodes; an HFS file in at most 3 extents). Write Protected. A disk
-  from such a drawer that was written to goes back into its file in place (the same blocks): from HFS
-  whenever it leaves the drive, from FFS while DOS does not run (Floppy Options, the next start after a
+  blocks, or Image File..., which opens the file picker "Floppy Disk Images". The picker lists files
+  named .adf or of 901120 bytes (name, size, the volume and drawer) on the boot partition (the first
+  macscsi.device partition, DH0:, OFS or FFS) and on the Mac's HFS boot partition (the first Apple_HFS
+  partition of the boot disk; ADFs can be copied there from Mac OS). Search: Whole Disk, or Folder (a
+  path from the root such as Floppies or Floppies/Games, default Floppies; ghosted with Whole Disk)
+  with or without Subdirectories. A search ends after 10 seconds, 50000 block reads or 500 files and
+  the page says so ("choose a Folder"). The search choice stays across ColdReboot and Save writes it
+  into the settings block (bootcfg.h). The cartridge reads the partitions itself (cart/floppy/
+  adffile.c: AmigaDOS root block, hash tables and drawers; HFS master directory block and catalog leaf
+  nodes; an HFS file in at most 3 extents). The picker (FilePick in cart/bootmenu/bootmenu.c) takes a
+  title, a default folder and a file test, for other lists of files later. Write Protected. A disk
+  from a file that was written to goes back into its file in place (the same blocks): on HFS whenever
+  it leaves the drive, on FFS while DOS does not run (Floppy Options, the next start after a
   ColdReboot); afterwards C:Floppy writes it back through DOS (its name is the DOS path, e.g.
-  DH0:Floppies/game.adf). OFS files are read only. fdf_blocks() gives a file's block list in file order
-  for block I/O on files in place.
+  DH0:Floppies/game.adf). OFS files are read only. fdf_blocks() gives a file's block list in file
+  order for block I/O on files in place.
 - The disks in the drives stay across a ColdReboot (Floppy ... BOOT, Early Startup Control Boot,
   Ctrl-Amiga-Amiga): a record in the handoff page ($F7F400, zeroed by the loader at every Mac
   startup) keeps each drive's image buffer, which the next start leaves out of exec's memory. Images
@@ -342,7 +348,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | diag | Mac ROM | Early Startup Control, Hardware Diagnostic...: the page, Diagnostics.txt with every section and no RAM test error, Diagnostics.bin records |
 | snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
-| fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives, DF0: hw.adf of DH0:Floppies (bench/fdhw mode 3), DF1: an ADF of the HFS boot partition's Floppies folder (made with hfsutils); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
+| fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in

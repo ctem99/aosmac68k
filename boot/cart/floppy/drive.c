@@ -282,6 +282,7 @@ void fd_insert(int u, u8 *adf, int wprot, int src, int srcid, const char *name, 
 	f->src = (u8)src; f->srcid = (u8)srcid; f->kept = (u8)(kept != 0);
 	f->mfm_track = -1; f->mfm_dirty = 0;
 	f->counter++;
+	f->place[0] = f->place[1] = f->place[2] = 0;
 	for (i = 0; i < FD_NAME_LEN - 1 && name && name[i]; i++) f->name[i] = name[i];
 	f->name[i] = 0;
 	dev_leave();
@@ -311,7 +312,8 @@ u8 *fd_eject(int u, int *kept)
  * kept by ColdReboot; chip.c mmu_enable), at $F7F400: [0] 'FDHO', [1] 1, then 32 longs per unit
  * from [4]: [0] flags (bit 0 disk inserted, bit 1 write protected, bit 2 the buffer at [1] is to be
  * kept, bit 3 modified, bits 8-11 source FD_SRC_*, bits 16-23 SCSI ID), [1] image buffer,
- * [2] ~(flags + buffer + unit + 'FD'), [3] change counter, [4..31] name (112 bytes).
+ * [2] ~(flags + buffer + unit + 'FD'), [3] change counter, [4..28] name (100 bytes), [29..31] the
+ * place of its file (fdrive.place).
  * A buffer is kept only in Mac RAM that exec gets from add_fast_ram alone (2 MB to $A00000, from
  * 16 MB up): exec rebuilds chip RAM and its $C00000 memory at every cold start, and add_fast_ram
  * (vecs.c) leaves kept buffers out (fd_reserve). A disk whose buffer is not kept comes back from
@@ -341,10 +343,11 @@ void fd_handoff_write(int u)
 		if (fd_keepable((u32)f->adf)) fl |= 4;
 	}
 	r[0] = fl; r[1] = (u32)f->adf; r[3] = f->counter;
-	for (i = 0; i < FD_NAME_LEN / 4; i++) {
+	for (i = 0; i < 25; i++) {
 		const u8 *s = (const u8 *)f->name + 4 * i;
-		r[4 + i] = ((u32)s[0] << 24) | ((u32)s[1] << 16) | ((u32)s[2] << 8) | s[3];
+		r[4 + i] = ((u32)s[0] << 24) | ((u32)s[1] << 16) | ((u32)s[2] << 8) | (i == 24 ? 0 : s[3]);
 	}
+	for (i = 0; i < 3; i++) r[29 + i] = f->place[i];
 	r[2] = fdi_check(u);
 }
 
@@ -352,6 +355,13 @@ int fd_handoff_valid(void) { return FDINFO[0] == FDI_MAGIC && FDINFO[1] == 1; }
 u32 fd_handoff_flags(int u) { return fd_handoff_valid() && FDI(u)[2] == fdi_check(u) ? FDI(u)[0] : 0; }
 u8 *fd_handoff_buf(int u) { return (u8 *)FDI(u)[1]; }
 const char *fd_handoff_name(int u) { return (const char *)(FDI(u) + 4); }
+const u32 *fd_handoff_place(int u) { return (const u32 *)(FDI(u) + 29); }
+void fd_set_place(int u, const u32 *place)
+{
+	int i;
+	for (i = 0; i < 3; i++) fd[u].place[i] = place[i];
+	fd_handoff_write(u);
+}
 
 /* HWINFO[17] bits 20-22: number of drives, 1-4; 0 (no setting) = 2 (bootcfg.h) */
 #define HWINFO ((volatile u32 *)0x00F7F000)

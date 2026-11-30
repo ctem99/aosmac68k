@@ -14,7 +14,7 @@ WANT = {
          'FreeMem Permit Remove SumKickData TaggedOpenLibrary WaitPort RawDoFmt OpenDevice CloseDevice DoIO '
          'CreateMsgPort DeleteMsgPort CreateIORequest DeleteIORequest',
  'intuition': 'AddGList CloseScreen CloseWindow OpenScreenTagList OpenWindowTagList RefreshGList RemoveGList',
- 'graphics': 'Move SetAPen SetChipRev SetRGB4 SetRast Text TextLength WaitTOF SetDefaultMonitor',
+ 'graphics': 'Move RectFill SetAPen SetChipRev SetRGB4 SetRast Text TextLength WaitTOF SetDefaultMonitor',
  'gadtools': 'CreateContext CreateGadgetA DrawBevelBoxA FreeGadgets FreeVisualInfo GT_GetGadgetAttrsA GT_GetIMsg '
              'GT_RefreshWindow GT_ReplyIMsg GT_SetGadgetAttrsA GetVisualInfoA',
  'expansion': 'FindConfigDev',

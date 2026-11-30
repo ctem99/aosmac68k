@@ -82,7 +82,7 @@ DEVSRC  = cart/devices/romdev.c cart/devices/battclock.c cart/devices/romtags.S 
           cart/bootlog.c
 # floppy drives without floppy hardware (cart/floppy/): trackdisk.device, drive lines, disk DMA, MFM
 FDOBJ   = fd_drive.o fd_mfm.o fd_td.o fd_adf.o fd_tag.o
-FDSRC   = cart/floppy/fd.h cart/floppy/drive.c cart/floppy/mfm.c cart/floppy/trackdisk.c cart/floppy/adffile.c cart/floppy/fd_tag.S
+FDSRC   = cart/floppy/fd.h cart/floppy/fdf.h cart/floppy/drive.c cart/floppy/mfm.c cart/floppy/trackdisk.c cart/floppy/adffile.c cart/floppy/fd_tag.S
 DEVOBJ += $(FDOBJ)
 DEVSRC += $(FDSRC)
 # Early Startup Control fork (cart/bootmenu/): the 3.1 source's headers (NDK v40 include, internal/)

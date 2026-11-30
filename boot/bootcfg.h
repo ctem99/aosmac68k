@@ -38,7 +38,9 @@
  * [10] ~(sum of [0..9]); version 2 adds [11] Display Mode (as HWINFO[41]), [12] the Display Mode stage 2
  * last restarted the Mac for (0 = none; a second restart for the same mode is not tried) and
  * [13] ~(sum of [0..12]); version 3 adds [14] machine settings (bits 4-6 floppy drives, as HWINFO[17]
- * bits 20-22; other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64. Anything else in that block (an image built before
+ * bits 20-22; other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64; from byte 256 the
+ * Early Startup Control's file picker search choices ('PICK', cart/bootmenu/bootmenu.c PickRecord;
+ * their own sum; also kept in the handoff page at $F7F700). Anything else in that block (an image built before
  * the block existed: zeros) means "not saved". */
 #ifndef BOOTCFG_H
 #define BOOTCFG_H

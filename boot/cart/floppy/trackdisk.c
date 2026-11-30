@@ -547,7 +547,9 @@ void td_init(void)
 		for (i = 0; i < FD_NAME_LEN - 1 && fd_handoff_name(u)[i]; i++) name[i] = fd_handoff_name(u)[i];
 		name[i] = 0;
 		if (fl & 4) {
+			u32 pl[3] = { fd_handoff_place(u)[0], fd_handoff_place(u)[1], fd_handoff_place(u)[2] };
 			fd_insert(u, fd_handoff_buf(u), (fl >> 1) & 1, (int)((fl >> 8) & 15), (int)((fl >> 16) & 0xFF), name, 1);
+			fd_set_place(u, pl);
 			if (fl & 8) { fd[u].modified = 1; fd_handoff_write(u); }
 			puts_("[fd] DF"); dec_((u32)u); puts_(": kept image "); puts_(name); puts_("\n");
 		} else if (((fl >> 8) & 15) == FD_SRC_SCSI) {
