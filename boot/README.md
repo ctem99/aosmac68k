@@ -9,7 +9,7 @@ exec (DESIGN.md D3, D4).
 | ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition | Mac ROM (SuperMario StartBoot.a) |
 | stage 1 | Boot blocks: 32-bit mode check, NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method) | stage1.S |
 | stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy, jump $F800D2 | stage2.c, stage2.S |
-| macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting | cart/scsi.c |
+| macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
 | cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables for the low 16 MB and every RAM chunk, all RAM outside the reserved ranges as fast RAM, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
 
 ## Build
@@ -42,6 +42,57 @@ Command keys), Help = Help, Del (forward delete) = Del, F1-F10 and the keypad as
 Control-click = right mouse button; a second mouse button (two-button ADB mice, qemu) is the right
 button too. `make KEYLOG=1 O=out/keylog` builds a test cartridge that logs every key and
 mouse-button change on the console (cart/adb.c).
+
+## CD-ROM
+
+macscsi.device serves CD-ROM drives (peripheral device type 5) but never mounts them as AmigaDOS
+volumes; a CD filesystem does that.
+
+- Units: 0-6 = SCSI IDs; unit 7 = the first CD-ROM drive on the bus (lowest ID). Without a CD-ROM
+  drive unit 7 opens as an empty drive, so a mounted CD0: stays empty and silent.
+- Removable media: 2048-byte logical blocks from READ CAPACITY; medium state from TEST UNIT READY and
+  the sense data; TD_CHANGENUM, TD_CHANGESTATE, TD_PROTSTATUS (CD-ROM: write protected), TD_EJECT
+  (io_Length 1 = eject, 0 = load), TD_ADDCHANGEINT/TD_REMCHANGEINT (medium checked every 2 s while a
+  change interrupt is registered), HD_SCSICMD with SCSIF_AUTOSENSE for audio/TOC commands. Blocks past
+  the end of a disc read as zeros (CD filesystems read ahead in 32 KB chunks).
+- Filesystem: `python3 -I cdfs/install.py <hdf>` puts AmiCDROM 1.15 (Aminet disk/cdrom; ISO 9660, Rock
+  Ridge, Mac HFS) on a Workbench volume image as L:cdrom-handler with DEVS:DOSDrivers/CD0 (macscsi.device
+  unit 7, Activate = 1), mounted at every boot by the stock Startup-Sequence. Joliet discs show their
+  ISO 9660 names.
+- `--cdvdfs`: CD0 with CDVDFS 1.10 (Joliet names) instead; its HFS code hangs or crashes on HFS discs,
+  and its handler needs an entry hunk in front (cdfs/entryhunk.py: the archive's first hunk begins with
+  its version string, which DOS would run as code).
+- `--system`: CD0 with the CD filesystem that comes with the system: Workbench 3.1 has
+  L:CDFileSystem 40.11 (ISO 9660, 8.3 names); OS 3.5/3.9 use CacheCDFS 42.x (L:CacheCDFS on ClassicWB
+  3.9). Mapping: the values of SYS:Storage/DOSDrivers/CD0 with Device = macscsi.device, Unit = 7,
+  Activate = 1; for CacheCDFS also Control = "MD=0 LC=1 DC=8" (required) and StackSize = 8192.
+- BlueSCSI v2: an image named "CD3 <name>.iso" (or .bin/.cue) on the SD card is a CD-ROM drive at ID 3;
+  a folder CD3 with several images switches to the next image on eject.
+- qemu: `-device scsi-cd,scsi-id=3,drive=cd0 -drive if=none,id=cd0,file=<iso>,media=cdrom,readonly=on`;
+  monitor `eject -f cd0`, `change cd0 <iso> raw`.
+
+## Mac HFS volumes
+
+macscsi.device scans the partition maps at boot: every Apple_HFS partition with an HFS master directory
+block, and every disk that is one bare HFS volume, becomes a Mac partition unit 8..15 (SCSI ID order,
+the boot disk first; listed on the serial console). A Mac partition unit is a read-only view of its
+disk whose block 1 is a one-entry partition map for that volume, so a handler that looks for the first
+Apple_HFS entry finds each volume. cdfs/install.py mounts units 8..11 as MAC0:..MAC3: with AmiCDROM
+("T F MI HF": Mac names converted to ISO-Latin-1); units without a volume stay empty. HFS+ is not
+readable. Read only: no free read/write HFS filesystem for AmigaOS 3.x exists on Aminet (xfs 2.17 reads
+Mac disks only; CrossMAC and MaxDOS are commercial). HFS CD-ROMs mount on CD0: (a bare HFS disc gets the
+same one-entry map at block 1).
+
+## Disk image files
+
+`python3 -I diskimage/install.py <hdf>` (after cdfs/install.py) installs diskimage.device 52.35 (Aminet
+disk/misc/diskimage.m68k-aos.tar.bz2): DEVS:diskimage.device and plugins, LIBS:z.library and
+bzip2.library, C:MountDiskImage and C:MountHDF, and two entries mounted at boot, empty until an image is
+inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images with AmiCDROM).
+
+    MountDiskImage DRIVE IDF0: Work:disk.adf
+    MountHDF UNIT 8 HDF Work:partition.hdf      (mounts IHD8:, geometry from the file size)
+    MountDiskImage UNIT 4 Work:disc.iso
 
 ## Early Startup Control and boot settings
 
