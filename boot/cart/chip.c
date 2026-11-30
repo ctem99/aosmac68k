@@ -30,7 +30,8 @@
 #include "vecs.h"
 
 volatile u16 *cw = (volatile u16 *)0x00DFF000;
-u16 intena = 0x4004, intreq, dmacon, adkcon;     /* INTEN + SOFTINT: what exec enabled before us */
+u16 intena = 0x4004, intreq, adkcon;              /* INTEN + SOFTINT: what exec enabled before us */
+u16 dmacon = 0x0200;                              /* DMAEN: exec sets it before us (KS 40.063 $F80722 move.w #$8200,$96(a0)) */
 u32 blits_c, wfaults_c, cmfaults_c, bigblits_c;    /* bigblits_c: blits started by BLTSIZH (ECS/AGA) */
 
 /* Chip set presented to the OS: chip_set CS_OCS 0, CS_ECS 1, CS_AGA 2. The build gives the default
@@ -242,56 +243,7 @@ static void blit_start(int h, int w)
 }
 
 
-/* ---------------- silent Paula: audio DMA timing only ----------------
- * Amiga HRM, "Audio Hardware": with AUDxEN+DMAEN set the channel latches AUDxLC/AUDxLEN and raises its
- * interrupt (INTREQ bit 7+x, level 4) as soon as the buffer starts, then again each time it restarts
- * after AUDxLEN words (2 samples per word, AUDxPER colour clocks per sample, 3546895 Hz PAL). Players
- * and audio.device wait for those interrupts, so they are generated on the wall clock (VIA T2 clocks,
- * 783360 Hz: 1 colour clock = 0.2209 VIA clocks, x2 samples = 113/256). No sound is produced yet.
- * With the DMA off, a write to AUDxDAT plays one word by hand: interrupt after 2 x AUDxPER. */
-static u8 aud_on, aud_manual;
-static u32 aud_rem[4];
-static u32 aud_dur(int ch)
-{
-	u32 len = CR(0x0A4 + ch * 16), per = CR(0x0A6 + ch * 16);
-	unsigned long long d;
-	if (!len) len = 65536;
-	if (per < 124) per = 124;
-	d = ((unsigned long long)len * per * 113) >> 8;
-	if (d < 64) d = 64;
-	if (d > 0x7fffffff) d = 0x7fffffff;
-	return (u32)d;
-}
-static void aud_dmacon(u16 old, u16 now)
-{
-	int ch;
-	for (ch = 0; ch < 4; ch++) {
-		int was = (old & 0x200) && (old & (1 << ch)), is = (now & 0x200) && (now & (1 << ch));
-		if (is && !was) { aud_on |= (u8)(1 << ch); aud_manual &= (u8)~(1 << ch); aud_rem[ch] = 0; }
-		if (!is && was) aud_on &= (u8)~(1 << ch);
-	}
-}
-u32 aud_irqs_c;
-void audio_tick(u32 d)
-{
-	int ch;
-	for (ch = 0; ch < 4; ch++) {
-		u8 m = (u8)(1 << ch);
-		if (!((aud_on | aud_manual) & m)) continue;
-		if (aud_rem[ch] <= d) {
-			intreq |= (u16)(0x80 << ch);
-			aud_irqs_c++;
-			if (aud_on & m) {
-				u32 dur = aud_dur(ch), over = d - aud_rem[ch];
-				aud_rem[ch] = over < dur ? dur - over : dur;
-			} else {
-				aud_manual &= (u8)~m;
-			}
-		} else {
-			aud_rem[ch] -= d;
-		}
-	}
-}
+/* Paula's audio channels: paula.c (custom_write hands over DMACON, AUDxPER/VOL/DAT, INTREQ acks) */
 
 /* ---------------- register semantics ---------------- */
 void custom_write(u32 off, u16 v)
@@ -300,22 +252,22 @@ void custom_write(u32 off, u16 v)
 	switch (off) {
 	case 0x096:
 		s = sr_raise();
-		{ u16 old = dmacon; dmacon = (u16)((setclr(dmacon, v) & 0x07ff) | (dmacon & 0x2000)); aud_dmacon(old, dmacon); }
+		{ u16 old = dmacon; dmacon = (u16)((setclr(dmacon, v) & 0x07ff) | (dmacon & 0x2000)); paula_dmacon(old, dmacon); }
 		CW(0x002) = dmacon; CW(0x096) = v; sr_restore(s);
 		break;
-	case 0x0AA: case 0x0BA: case 0x0CA: case 0x0DA: {          /* AUDxDAT by hand (DMA off) */
-		int ch = (int)((off - 0x0AA) >> 4);
+	case 0x0A6: case 0x0B6: case 0x0C6: case 0x0D6:            /* AUDxPER */
+	case 0x0A8: case 0x0B8: case 0x0C8: case 0x0D8:            /* AUDxVOL */
+	case 0x0AA: case 0x0BA: case 0x0CA: case 0x0DA:            /* AUDxDAT (manual mode with the DMA off) */
 		CW(off) = v;
-		if (!(aud_on & (1 << ch))) {
-			u32 per = CR(0x0A6 + ch * 16); if (per < 124) per = 124;
-			s = sr_raise(); aud_manual |= (u8)(1 << ch); aud_rem[ch] = (per * 113) >> 8; sr_restore(s);
-		}
-		break; }
+		s = sr_raise(); paula_reg(off, v); sr_restore(s);
+		break;
 	case 0x09A:
 		s = sr_raise(); intena = (u16)(setclr(intena, v) & 0x7fff); CW(0x01C) = intena; CW(0x09A) = v; sr_restore(s);
 		break;
 	case 0x09C:
-		s = sr_raise(); intreq = (u16)(setclr(intreq, v) & 0x7fff); CW(0x01E) = intreq; CW(0x09C) = v; sr_restore(s);
+		s = sr_raise(); intreq = (u16)(setclr(intreq, v) & 0x7fff); CW(0x01E) = intreq; CW(0x09C) = v;
+		if (!(v & 0x8000) && (v & 0x0780)) paula_ack(v);
+		sr_restore(s);
 		break;
 	case 0x09E:
 		s = sr_raise(); adkcon = (u16)(setclr(adkcon, v) & 0x7fff); CW(0x010) = adkcon; CW(0x09E) = v; sr_restore(s);
@@ -385,6 +337,7 @@ static int complete_wbs(u32 frame, int skip_custom)
 }
 
 static u16 snap[256];
+static u8 replay[256];
 static int tracing;
 static u16 trace_ipl;
 u32 trfaults_c;
@@ -401,6 +354,7 @@ static int strobe(u32 off, u16 *sent)
 	case 0x058: *sent = 0x5A5A; return 1;
 	case 0x05E: *sent = 0xF5A5; return 1;
 	case 0x096: case 0x09A: case 0x09C: case 0x09E: *sent = 0; return 1;
+	case 0x0AA: case 0x0BA: case 0x0CA: case 0x0DA: *sent = 0xF5A5; return 1;     /* AUDxDAT: every write plays */
 	}
 	if (off >= 0x180 && off < 0x1C0) { *sent = 0xF5A5; return 1; }
 	return 0;
@@ -444,15 +398,17 @@ int trace_c(u32 frame)
 	F16(0) = (u16)((F16(0) & 0x38ff) | trace_ipl);
 	*pte_custom |= 4u;
 	__asm__ volatile("pflusha" ::: "memory");
+	/* two passes: every strobe cell gets its value back before any replay, since a replayed
+	 * write may read other cells (an INTREQ ack reads AUDxDAT, paula.c man_take) */
 	for (i = 0; i < 256; i++) {
 		u16 v = CR(i * 2), off = (u16)(i * 2), sent;
 		if (strobe(off, &sent)) {
 			CW(off) = snap[i];
-			if (v != sent) custom_write(off, v);
-		} else if (v != snap[i]) {
-			custom_write(off, v);
-		}
+			replay[i] = v != sent;
+		} else replay[i] = v != snap[i];
+		snap[i] = v;
 	}
+	for (i = 0; i < 256; i++) if (replay[i]) custom_write(i * 2, snap[i]);
 	return 1;
 }
 
@@ -525,9 +481,9 @@ int mmu_enable(u32 *ck, int n)
 	volatile u32 *root = (volatile u32 *)MMU_ROOT;
 	u32 i, np, nt, room, top;
 	int k, m = n;
-	intena = 0x4004; intreq = 0; dmacon = 0; adkcon = 0;
+	intena = 0x4004; intreq = 0; dmacon = 0x0200; adkcon = 0;
 	for (i = 0; i < 32; i++) aga_setcol(aga_pal, i, CR(0x180 + i * 2), 0, 0);    /* colours written before the trap */
-	CW(0x01C) = intena; CW(0x01E) = 0; CW(0x002) = 0; CW(0x010) = 0;
+	CW(0x01C) = intena; CW(0x01E) = 0; CW(0x002) = dmacon; CW(0x010) = 0;
 	np = mmu_slots(ck, n, 25); nt = mmu_slots(ck, n, 18);
 	room = MMU_AREA_END - MMU_AREA;
 	for (i = 0; i < 128; i++) root[i] = 0;

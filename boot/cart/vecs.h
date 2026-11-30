@@ -25,8 +25,16 @@ extern volatile u32 dr_lo[], dr_hi[];
 extern volatile int dr_n;
 void chip_init(void);
 int mmu_enable(u32 *ck, int n);
-void audio_tick(u32 via_clocks);
-extern u32 aud_irqs_c;
+/* Paula's audio channels (paula.c) */
+extern u16 adkcon;
+void audio_tick(u32 via_clocks);                 /* VIA tick: manual-mode words, DMA timing before the mixer runs */
+void paula_dmacon(u16 old, u16 now);
+void paula_reg(u32 off, u16 v);                  /* AUDxPER, AUDxVOL, AUDxDAT */
+void paula_ack(u16 intreq_clr);
+int  paula_busy(void);
+void paula_render(s16 *l, s16 *r, int n);        /* add n samples at 22254.5 Hz (l = 0: advance only) */
+extern u8 paula_mixer;
+extern u32 aud_irqs_c, paula_under_c;
 
 void puts_(const char *s);
 void hex(u32 v, int n);

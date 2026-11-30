@@ -70,16 +70,22 @@ void dev_done(void *m)           /* tick context (IPL 6, dev_lock clear) */
 	n->succ = 0;
 	if (done_t) done_t->succ = n; else done_h = n;
 	done_t = n;
-	intreq |= 0x0080;        /* INTF_AUD0: vecs delivers it as an Amiga level 4 interrupt */
+	intreq |= 0x0008;        /* INTF_PORTS: vecs delivers it as an Amiga level 2 interrupt */
 }
 
-static void dev_int(void)        /* exec interrupt handler (INTB_AUD0): reply what the tick finished */
+/* Replies run from a server on the PORTS chain (level 2), shared with cia.resource and anyone else, so
+ * programs that take the AUDx interrupts over (SetIntVector: players, AHI's paula.audio) or switch them
+ * off cannot stall the devices. Exec clears INTREQ PORTS after the chain; a request finished after this
+ * server ran is raised again by the next tick (dev_tick). The server returns Z set (d0 = 0): the chain
+ * goes on to the other servers. */
+void __attribute__((used)) dev_int(void)
 {
 	struct node *n, *nx;
-	custom_write(0x09C, 0x0080);
 	dev_lock = 1; n = done_h; done_h = done_t = 0; dev_lock = 0;
 	for (; n; n = nx) { nx = n->succ; dev_reply(n); }
 }
+extern void dev_srv(void);
+__asm__(".text\n\t.even\ndev_srv:\n\tjsr dev_int\n\tmoveq #0,%d0\n\trts\n");
 
 static struct { struct node n; u32 data; void (*code)(void); } dev_is;       /* struct Interrupt */
 void dev_core_init(void)
@@ -87,9 +93,9 @@ void dev_core_init(void)
 	if (dev_is.code) return;
 	dev_is.n.type = 2;       /* NT_INTERRUPT */
 	dev_is.n.name = "aos31mac68k devices";
-	dev_is.code = dev_int;
-	ex(-162, 7, 0, 0, (u32)&dev_is);                 /* SetIntVector(INTB_AUD0) */
-	*(volatile u16 *)0x00DFF09A = 0x8080;            /* INTENA: AUD0 on */
+	dev_is.code = dev_srv;
+	ex(-168, 3, 0, 0, (u32)&dev_is);                 /* AddIntServer(INTB_PORTS) */
+	*(volatile u16 *)0x00DFF09A = 0x8008;            /* INTENA: PORTS on (cia.resource has it on already) */
 }
 
 u32 dev_add(const u32 *vectors, const char *name, const char *id, u32 size)
@@ -109,6 +115,7 @@ u32 dev_add(const u32 *vectors, const char *name, const char *id, u32 size)
 void dev_tick(u32 via_clocks)    /* vecs.c: every VIA tick, IPL 6 */
 {
 	macser_rx();             /* SCC receive FIFOs -> ring buffers: lock-free, so also while dev_lock is held */
+	if (done_h) intreq |= 0x0008;                    /* replies still waiting (see dev_int) */
 	if (dev_lock) return;
 	macaudio_tick(via_clocks);
 	macser_tick(via_clocks);

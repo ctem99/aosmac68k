@@ -345,7 +345,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
 		tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
 		tod_inc(&CIAB(8), &CIAB(9), &CIAB(0xA), lines);   /* CIA-B TOD counts HSYNC */
-		audio_tick(d);                                       /* silent Paula: AUDx interrupts on time */
+		audio_tick(d);                                       /* Paula (paula.c): manual-mode words on the wall clock */
 		if (dev_tick) dev_tick(d);                           /* Mac-native devices (cart/devices/): periodic work, IPL 6 */
 
 		vpos_c += lines;
@@ -436,7 +436,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			if ((p >> b) & 1 && lev[b] > ipl) {
 				/* nobody clears it: drop it once and say so. Only a bit still set from the tick before
 				 * counts: one that was clear when this tick began was cleared by its handler and raised
-				 * again, a new event (devices complete requests via AUD0 on every tick under load). */
+				 * again, a new event (devices complete requests via PORTS on every tick under load). */
 				if (b == last_bit && ((ir_in >> b) & 1) && ++same_c > 2000) {
 					puts_("[vecs] INTREQ bit "); hex((u32)b, 2); puts_(" never cleared; dropped\n");
 					intreq &= (u16)~(1u << b); CW(0x01E) = intreq; same_c = 0; return -1;
@@ -643,8 +643,8 @@ static void heartbeat(u32 pc, u32 ipl)
 	for (i = 2; i < 6; i++) if (macirq_count[i]) { puts_(" irq"); hex(i, 1); puts_("="); hex(macirq_count[i], 6); }
 	if (l5_c) { puts_(" snd "); hex(l5_c, 6); }
 	if (exc_count) { puts_(" exc "); hex(exc_count, 4); }
-	puts_(" wr "); hex(wfaults_c, 6); puts_(" blit "); hex(blits_c, 5); puts_(" big "); hex(bigblits_c, 5); puts_(" aud "); hex(aud_irqs_c, 5);
-	if (cmfaults_c) { puts_(" movem "); hex(cmfaults_c, 4); }
+	puts_(" wr "); hex(wfaults_c, 6); puts_(" blit "); hex(blits_c, 5); puts_(" big "); hex(bigblits_c, 5); puts_(" aud "); hex(aud_irqs_c, 5); puts_(" dma "); hex(dmacon, 4);
+	if (paula_under_c) { puts_(" aund "); hex(paula_under_c, 4); }	if (cmfaults_c) { puts_(" movem "); hex(cmfaults_c, 4); }
 	if (trfaults_c) { puts_(" traced "); hex(trfaults_c, 6); }
 	if (super_probe_c) { puts_(" mmuprobe "); hex(super_probe_c, 2); }
 	puts_(" adb "); hex(adb_sr_c, 6); puts_("/"); hex(adb_replies_c, 4); puts_(" st "); hex(adb_last_status, 2); hex(adb_last_state, 1);

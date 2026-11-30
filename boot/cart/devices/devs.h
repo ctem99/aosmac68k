@@ -31,7 +31,8 @@ _Static_assert(sizeof(struct node) == 14 && sizeof(struct ioreq) == 32 && sizeof
  * exec Disable() does not mask) and by the completion interrupt. Rules:
  *  - task context brackets every state change with dev_enter()/dev_leave() (Disable + dev_lock);
  *  - the tick does nothing while dev_lock is set, never calls exec, and hands finished messages to
- *    dev_done(); they are replied from an Amiga interrupt (INTB_AUD0 vector, exec-safe context). */
+ *    dev_done(); they are replied from an Amiga interrupt (a server on the INTB_PORTS chain,
+ *    exec-safe context; the AUDx interrupts belong to Paula, cart/paula.c). */
 extern volatile u8 dev_lock;
 u32  ex(s32 lvo, u32 d0, u32 d1, u32 a0, u32 a1);     /* exec call */
 void dev_enter(void);
