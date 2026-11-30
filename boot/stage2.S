@@ -75,6 +75,36 @@ mac_control:		/* short mac_control(void *pb) */
 	movem.l	(%sp)+, %d2/%a2
 	rts
 
+	.globl	mac_status
+mac_status:		/* short mac_status(void *pb) */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %a0
+	.short	0xA005			/* _Status */
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_slot
+mac_slot:		/* long mac_slot(u32 selector, void *spBlock): _SlotManager (Slots.a selectors) */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	move.l	16(%sp), %a0
+	.short	0xA06E			/* _SlotManager */
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_hidecursor
+mac_hidecursor:
+	movem.l	%d2/%a2, -(%sp)
+	.short	0xA852			/* _HideCursor */
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_restart
+mac_restart:		/* the end of ShutDownMgr.a ShutRestart: JMP ROMHeader.ReStart ($0A, StartBoot)
+			 * of ROMBase ($2AE). ShutRestart's CallRoutines/BlankDesktop need the
+			 * Toolbox, which boot blocks run before: _ShutDown ends in a bus error there. */
+	ori.w	#0x0700, %sr
+	move.l	0x2AE.w, %a0
+	jmp	0x0A(%a0)
+
 /* long scsi_io(u32 id, const u8 *cdb, u32 cdblen, void *buf, u32 len, u32 write): one command through
  * the SCSI Manager as stage1.S does it: SCSIGet, SCSISelect(id), SCSICmd(cdb, cdblen), SCSIRead or
  * SCSIWrite with a scInc + scStop TIB (when len), SCSIComplete (300 ticks). Selectors SCSI.a: Get 1,

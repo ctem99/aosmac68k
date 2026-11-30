@@ -16,6 +16,12 @@
  *   [22] bit 1: the Mac mouse button was down at takeover (stage 2 reads MBState last thing; an ADB
  *        mouse reports changes only, so the cartridge would not learn of a button held since then);
  *   [23] LBA of the settings block (0 = none), for the Early Startup Control's "Save";
+ *   [41] Display Mode setting, packed DM(width, height, depth) (0 = the mode the Mac starts in);
+ *   [42] the Mac video mode stage 2 hands over, packed the same way;
+ *   [43] physical end of the video RAM (the video sResource's MinorLength after the device base;
+ *        0 = unknown), for Mac.card's board memory size;
+ *   [44..47], [56..62] the Mac video driver's modes with 8, 16 or 32 bits per pixel that fit in the
+ *        video RAM, packed DM(); 0 ends the list (at most DM_MAX);
  *   [48] serial (read by serial.device; [48..55] are reserved for serial): bits 0-1 debug console
  *        (0 = default: on, printer port B on the real-Mac path; 1 = off, the printer port is free for
  *        serial.device unit 1), bits 8-15 default baud index (0 9600, 1 110, 2 300, 3 600, 4 1200,
@@ -26,7 +32,9 @@
  * last block; LBA in the stage 2 header at +32). Longs: [0] 'AOSC', [1] version 1, [2] chip set
  * (1..3), [3] memory (0 all, 1 8 MB fast, 2 chip only), [4] flags (bit 0 P96 off, bit 1 joystick layer
  * on), [5] joystick layout, [6..8] joystick keys as HWINFO[19..21], [9] serial as HWINFO[48],
- * [10] ~(sum of [0..9]); a text tag at byte 64. Anything else in that block (an image built before
+ * [10] ~(sum of [0..9]); version 2 adds [11] Display Mode (as HWINFO[41]), [12] the Display Mode stage 2
+ * last restarted the Mac for (0 = none; a second restart for the same mode is not tried) and
+ * [13] ~(sum of [0..12]); a text tag at byte 64. Anything else in that block (an image built before
  * the block existed: zeros) means "not saved". */
 #ifndef BOOTCFG_H
 #define BOOTCFG_H
@@ -38,16 +46,24 @@ enum { MEM_MAX, MEM_8MB, MEM_CHIP };
 #define SRC_DEFAULT 0
 #define SRC_SAVED   1
 #define SRC_MENU    2           /* Early Startup Control (set by the cartridge fork) */
+#define DM(w, h, d) (((u32)(w) << 20) | ((u32)(h) << 8) | (u32)(d))   /* display mode word: w, h < 4096 */
+#define DM_W(m) ((m) >> 20)
+#define DM_H(m) (((m) >> 8) & 0xFFF)
+#define DM_D(m) ((m) & 0xFF)
+#define DM_MAX 11
+#define HW_DM_SLOT(i) ((i) < 4 ? 44 + (i) : 56 + (i) - 4)   /* HWINFO index of mode list entry i */
 
 struct cfg {
 	u32 chipset, mem, flags, layout;
 	u8 keys[12];                      /* 11 used, raw ADB codes */
 	u32 ser;                          /* HWINFO[48] */
+	u32 disp, disp_try;               /* HWINFO[41]; block [12] */
 };
 
 
 void cfg_defaults(struct cfg *c, u32 def_chipset);
 int  cfg_load(u32 scsi_id, u32 lba, struct cfg *c);      /* 1 = a valid saved block, 0 = none, < 0 = read error */
 int  cfg_button(void);                                    /* Mac mouse button down (MBState) */
-void cfg_hwinfo(const struct cfg *c, int src, u32 *hw);   /* fill HWINFO[17..21] and [48] */
+void cfg_hwinfo(const struct cfg *c, int src, u32 *hw);   /* fill HWINFO[17..21], [41] and [48] */
+int  cfg_mark(u32 scsi_id, u32 lba, u32 disp_try);         /* rewrite block [12]: 0 = written */
 #endif

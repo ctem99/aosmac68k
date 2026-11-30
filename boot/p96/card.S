@@ -122,8 +122,8 @@ cb_CalcBPR:				/* a0 bi, d0.w width, d7 format -> d0.w bytes per row */
 cb_CalcMem:				/* a0 bi, a1 memory -> d0 */
 	move.l	%a1, %d0
 	rts
-cb_GetCompat:				/* -> d0 mask: only RGBFF_CLUT lives on this board */
-	moveq	#2, %d0
+cb_GetCompat:				/* -> d0 mask: the board's one format (card.c card_formats) */
+	move.l	card_formats, %d0
 	rts
 cb_ResolvePC:				/* a0 bi, a1 ModeInfo, d0 clock -> d0 index */
 	move.b	#98, MI_Numerator(%a1)
