@@ -384,6 +384,51 @@ static u32 via_elapsed(void)
 	return d;
 }
 
+/* Copper writes that act beyond the picture (HRM "Coprocessor Hardware": a MOVE takes effect at
+ * the beam position its WAITs reached). The renderer replays the display registers; INTREQ, INTENA
+ * and DMACON MOVEs are carried out here at their line: programs raise an interrupt from their copper
+ * list (Laser Squad sets TBE once a frame and counts time in its level-1 handler). The list from
+ * COP1LC is walked at the start of each frame (cop_scan, same WAIT rules as copper_run); the moves
+ * run when the beam passes their line (cop_actions, in the VIA tick). */
+#define MAXCACT 16
+static struct { u16 line, reg, val; } cact[MAXCACT];
+static int cact_n;
+static void cop_scan(void)
+{
+	u32 pc = CRL(0x080) & 0x001FFFFE, c1 = pc, c2 = CRL(0x084) & 0x001FFFFE, steps = 0;
+	u16 line = 0;
+	int hi = 0;
+	cact_n = 0;
+	if ((dmacon & 0x0280) != 0x0280) return;          /* DMAEN and COPEN */
+	while (steps++ < 4096 && cact_n < MAXCACT && pc && pc < 0x00200000) {
+		u16 a = *(volatile u16 *)pc, b = *(volatile u16 *)(pc + 2);
+		pc += 4;
+		if (!(a & 1)) {
+			u16 reg = (u16)(a & 0x1FE);
+			if (reg == 0x088) { pc = c1; continue; }
+			if (reg == 0x08A) { pc = c2; continue; }
+			if (reg == 0x080) c1 = (c1 & 0xFFFF) | ((u32)b << 16);
+			if (reg == 0x082) c1 = (c1 & 0xFFFF0000) | b;
+			if (reg == 0x084) c2 = (c2 & 0xFFFF) | ((u32)b << 16);
+			if (reg == 0x086) c2 = (c2 & 0xFFFF0000) | b;
+			if (reg == 0x09C || reg == 0x09A || reg == 0x096) { cact[cact_n].line = line; cact[cact_n].reg = reg; cact[cact_n].val = b; cact_n++; }
+		} else if (!(b & 1)) {
+			u16 v = (u16)((a >> 8) & 0xFF), L;
+			if (a == 0xFFFF && b == 0xFFFE) break;
+			L = (u16)(v + ((hi && v != 0xFF) ? 256 : 0));
+			if (v == 0xFF) hi = 1;
+			if (L > line) line = L;
+			if (line >= 312) break;
+		}
+	}
+}
+static void cop_actions(u16 from, u16 to)          /* the moves of lines [from, to) */
+{
+	int i;
+	for (i = 0; i < cact_n; i++)
+		if (cact[i].line >= from && cact[i].line < to) custom_write(cact[i].reg, cact[i].val);
+}
+
 /* Amiga interrupt levels for the dispatched INTREQ bits (Amiga HRM: PORTS 2, VERTB 3, EXTER 6).
  * EXTER runs at 5 here so the VIA tick (IPL 6) can always nest and keep the virtual CIAs counting. */
 volatile u16 disp_sr;
@@ -468,13 +513,20 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		audio_tick(d);                                       /* Paula (paula.c): manual-mode words on the wall clock */
 		if (dev_tick) dev_tick(d);                           /* Mac-native devices (cart/devices/): periodic work, IPL 6 */
 
-		vpos_c += lines;
-		while (vpos_c >= 312) {
-			vpos_c -= 312;
-			frames_c++;
-			vbl_pend = 1;
-			intreq |= 0x0020;                          /* VERTB */
-			if (frames_c % render_div == 0) render = 1;
+		{
+			u16 from = vpos_c;
+			vpos_c += lines;
+			while (vpos_c >= 312) {
+				vpos_c -= 312;
+				frames_c++;
+				vbl_pend = 1;
+				intreq |= 0x0020;                          /* VERTB */
+				if (frames_c % render_div == 0) render = 1;
+				cop_actions(from, 312);
+				cop_scan();
+				from = 0;
+			}
+			cop_actions(from, vpos_c);
 		}
 		if (render) { render_due = 1; render_wait = 0; }
 		/* Draw after graphics' VBlank server has run, not in the frame's first tick: for an
