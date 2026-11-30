@@ -69,10 +69,11 @@ const char *cmd_reason(s32 e, u8 st)
 	else sfmt(b, sizeof b, S_SC_R_STATUS, st);
 	return b;
 }
-void trimcpy(char *d, const u8 *s, u32 n)
+void trimcpy(char *d, const u8 *s, u32 n)            /* printable copy without leading and trailing blanks */
 {
-	u32 i;
-	for (i = 0; i < n; i++) d[i] = (char)(s[i] >= 32 && s[i] < 127 ? s[i] : ' ');
+	u32 i, k = 0;
+	while (k < n && s[k] == ' ') k++;
+	for (i = 0; k < n; i++, k++) d[i] = (char)(s[k] >= 32 && s[k] < 127 ? s[k] : ' ');
 	while (i && d[i - 1] == ' ') i--;
 	d[i] = 0;
 }
@@ -151,7 +152,7 @@ static void read_rate(u32 io, u32 blocks, u8 *buf)
 			if (brk()) return;
 		}
 		ms = ms_since(e0, fq);
-		P(S_SC_RATE, per[k] / 2 ? per[k] / 2 : 1, n / 2, ms, ms ? (n / 2) * 1000u / ms : 0, errs, rec);
+		P(S_SC_RATE, per[k] * 512, n / 2, ms, ms ? (n / 2) * 1000u / ms : 0, errs, rec);
 	}
 	{
 		u32 n = total > blocks ? blocks : total, off;

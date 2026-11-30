@@ -24,6 +24,8 @@ static void sstr(char *d, u32 s, u32 n)
 	d[i] = 0;
 }
 static void cstr(char *d, u32 s, u32 n) { if (!s) { scpy(d, T(S_OS_NONAME), n); return; } sstr(d, s, n); }
+/* a pointer into RAM (exec TypeOfMem, LVO -534) or into the Kickstart area ($F00000-$FFFFFF) */
+static int memok(u32 p) { return p && (EXEC(-534, [RA1] = p) || (p >= 0x00F00000 && p < 0x01000000)); }
 static void bstr(char *d, u32 b, u32 n) { const u8 *p = (const u8 *)(b << 2); u32 l, i; if (!b) { d[0] = 0; return; } l = p[0]; if (l >= n) l = n - 1; for (i = 0; i < l; i++) d[i] = (char)p[i + 1]; d[l] = 0; }
 
 struct tk { char name[32]; u8 type, state; s8 pri; u32 used, size, wait; };
@@ -71,7 +73,7 @@ static void libs(u32 list, int title)
 		u32 ids = *(u32 *)(nd + 24);
 		cstr(k->name, *(u32 *)(nd + 10), 30);
 		k->id[0] = 0;
-		if (ids) sstr(k->id, ids, 44);
+		if (memok(ids)) sstr(k->id, ids, 44);
 		k->ver = *(u16 *)(nd + 20); k->rev = *(u16 *)(nd + 22); k->open = *(u16 *)(nd + 32);
 	}
 	Permit();

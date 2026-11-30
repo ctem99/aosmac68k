@@ -1,4 +1,4 @@
-/* Hardware probe: CART set (state of the Kickstart extension) and BOOTLOG.
+/* Hardware probe: CART set (state of the Kickstart extension) and RAMLOG.
  * Sources: the extension's diagnostic table (cart/diag.h, RTGINFO[15]), the handoff page (HWINFO
  * layout: boot/stage2.c header and bootcfg.h; RTGINFO: cart/vecs.c), the custom register cells at
  * $DFF000 (the extension keeps the last written value of every register there: cart/chip.c),

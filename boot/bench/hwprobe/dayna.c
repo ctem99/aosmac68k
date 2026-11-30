@@ -38,6 +38,17 @@ void wifi_results(const u8 *b, u32 act)
 	for (i = 0; i < n; i++) wifi_entry(b + 2 + i * 74, 0);
 }
 
+/* SANA-II error and wire error in words (devices/sana2.h S2ERR_*, S2WERR_*) */
+static const char *s2err(char *b, u32 n, s32 e, u32 w)
+{
+	int ei = e == 1 ? S_S2E_1 : e == 3 ? S_S2E_3 : e == 4 ? S_S2E_4 : e == 5 ? S_S2E_5 : e == 6 ? S_S2E_6 : e == 8 ? S_S2E_8 : e == 9 ? S_S2E_9 : e == 10 ? S_S2E_10 : 0;
+	int wi = w == 1 ? S_S2W_1 : w == 3 ? S_S2W_3 : w == 5 ? S_S2W_5 : w == 12 ? S_S2W_12 : w == 16 ? S_S2W_16 : 0;
+	if (ei && wi) sfmt(b, n, S_SA_ERRW, T(ei), T(wi));
+	else if (ei) scpy(b, T(ei), n);
+	else sfmt(b, n, S_SA_ERR, e, w);
+	return b;
+}
+
 static void sana(u32 id)
 {
 	u8 io[88];
@@ -62,7 +73,7 @@ static void sana(u32 id)
 	e = (s32)(s8)OpenDevice(nm, id, (u32)io, 0);
 	if (e) { notdone(S_NOT_OPENED, S_SA_O, ioerr_text(e)); DeleteMsgPort(port); return; }
 #define S2DO(cmd) (*(u16 *)(io + 28) = (cmd), io[31] = 0, *(u32 *)(io + 32) = 0, DoIO((u32)io))
-#define S2ERR(b) (sfmt(b, sizeof b, S_SA_ERR, (s32)(s8)io[31], *(u32 *)(io + 32)), b)
+#define S2ERR(b) s2err(b, sizeof b, (s32)(s8)io[31], *(u32 *)(io + 32))
 	{
 		char b[40];
 		mset(dq, 0, sizeof dq); dq[0] = 34;
@@ -116,7 +127,7 @@ void set_dayna(void)
 			if (e || st || act < 6) notdone(S_NOT_READ, S_DY_O_MAC, e || st ? cmd_reason(e, st) : T(S_SC_R_NODATA));
 			else P(S_DY_MAC, b[0], b[1], b[2], b[3], b[4], b[5], be32(b + 6), be32(b + 10), be32(b + 14));
 		}
-		P(S_DY_EN);
+		notdone(S_NOT_READ, S_DY_O_EN, T(S_DY_R_NOQ));
 		{
 			u8 c[6] = { 0x1C, 0x04, 0, 0, 76, 0 };
 			mset(b, 0, 80);

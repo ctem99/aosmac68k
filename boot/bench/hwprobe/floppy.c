@@ -123,7 +123,9 @@ static void lines_report(u32 d)
 	u32 i, s;
 	drive(d);
 	P(S_FL_DRIVE, T(d == 1 ? S_FL_INT : S_FL_EXT));
-	for (i = 0; i < 16; i++) { s = (i & 8 ? 0x100 : 0) | (i & 7); P(S_FL_LINE, T(nm[i]), T(rline(s) ? S_FL_TRUE : S_FL_FALSE), s); }
+	u32 set = 0;
+	for (i = 0; i < 16; i++) { int v; s = (i & 8 ? 0x100 : 0) | (i & 7); v = rline(s); set += (u32)v; P(S_FL_LINE, T(nm[i]), T(v ? S_FL_TRUE : S_FL_FALSE), s); }
+	if (set == 0 || set == 16) P(S_FL_STUCK, T(set ? S_FL_TRUE : S_FL_FALSE));
 }
 
 static void track_reads(u32 d)
@@ -145,11 +147,12 @@ static void track_reads(u32 d)
 	t0 = 0;
 	while (!rline(L_MOTORON) && (t0 = ms_since(e0, fq)) < 2000) Delay(1);
 	if (!rline(L_MOTORON)) { notdone(S_NOT_RUN, S_FL_O_MOTOR, T(S_FL_R_NOMOTOR)); goto off; }
+	t0 = ms_since(e0, fq);
 	{
 		u32 trans = 0, lt = (u32)rline(L_TACHO), c;
 		clk_start(&k);
 		while (clk_poll(&k) < VIA_HZ / 2) { c = (u32)rline(L_TACHO); if (c != lt) { trans++; lt = c; } }
-		P(S_FL_MOTORON, ms_since(e0, fq), trans, trans * 2);
+		P(S_FL_MOTORON, t0, trans, trans * 2);
 	}
 	action(A_SETMFM);
 	action(A_SEEKNEG);
@@ -185,7 +188,7 @@ static void track_reads(u32 d)
 			Delay(1);
 		}
 		for (i = 0; i < cnt[v]; i++) if (mk[v * 16384 + i]) { marks[v]++; if (first < 0) first = (int)i; }
-		P(S_FL_VAR, v + 1, setups[v], T(v & 1 ? S_ON : S_OFF), cnt[v], marks[v], first);
+		{ char fm[40]; fm[0] = 0; if (first >= 0) sfmt(fm, sizeof fm, S_FL_FIRST, (u32)first); P(S_FL_VAR, v + 1, setups[v], T(v & 1 ? S_ON : S_OFF), cnt[v], marks[v], fm); }
 		if (first >= 0) {
 			u8 *b = buf[v];
 			u32 j = (u32)first;

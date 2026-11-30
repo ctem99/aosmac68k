@@ -46,13 +46,13 @@ s32 tone(u32 hz, u32 ms, u32 *meas)
 }
 
 /* ---------------- SOUND ---------------- */
-struct tl { u32 rate, ms, n, fed, t[64]; u8 v[64]; };
+struct tl { u32 rate, ms, n, fed; u8 v[200]; };
 static u32 timeline_sv(u32 a)
 {
 	struct tl *x = (struct tl *)a;
 	struct clk k;
-	u32 dur = x->ms * (VIA_HZ / 1000), now, want, i;
-	u8 last = 0xFF, s;
+	u32 dur = x->ms * (VIA_HZ / 1000), now, want, i, next = 0;
+	u8 acc = 0;
 	clk_start(&k);
 	if (!x->rate) { for (i = 0; i < 1024; i++) { R8(ASC + (i & 0x3FF)) = 0x80; R8(ASC + 0x400 + (i & 0x3FF)) = 0x80; } x->fed = 1024; }
 	for (;;) {
@@ -62,9 +62,8 @@ static u32 timeline_sv(u32 a)
 			want = (u32)(((u64)x->rate * now) / VIA_HZ);
 			for (i = 0; x->fed < want && i < 64; i++, x->fed++) { R8(ASC + (x->fed & 0x3FF)) = 0x80; R8(ASC + 0x400 + (x->fed & 0x3FF)) = 0x80; }
 		}
-		s = R8(ASC + 0x804);
-		if (s != last && x->n < 64) { x->t[x->n] = (u32)(((u64)now * 1000000u) / VIA_HZ); x->v[x->n] = s; x->n++; }
-		last = s;
+		acc |= R8(ASC + 0x804);                        /* bits seen since the last sample (reading clears them) */
+		if (now >= next && x->n < 200) { x->v[x->n++] = acc; acc = 0; next += VIA_HZ / 1000; }
 	}
 	return 0;
 }
@@ -100,15 +99,18 @@ static void sound_timeline(void)
 		Permit();
 		if (rates[r]) { char t[24]; sfmt(t, sizeof t, S_SN_RATE, rates[r]); P(S_SN_RUN, t, x.fed, x.ms, x.n); }
 		else P(S_SN_RUN, T(S_SN_FILL), x.fed, x.ms, x.n);
-		for (i = 0; i < x.n; i++) P(S_SN_TR, x.t[i], x.v[i]);
+		for (i = 0; i < x.n; ) {
+			u32 j = i;
+			while (j + 1 < x.n && x.v[j + 1] == x.v[i]) j++;
+			P(S_SN_TR, i, j, x.v[i]);
+			i = j + 1;
+		}
 		for (b = 0; b < 4; b++) {
 			int first = -1;
-			u32 ch = 0;
-			for (i = 0; i < x.n; i++) {
-				if ((x.v[i] >> b) & 1) { if (first < 0) first = (int)x.t[i]; }
-				if (i && (((x.v[i] ^ x.v[i - 1]) >> b) & 1)) ch++;
-			}
-			P(S_SN_BIT, b, first, ch);
+			u32 cnt = 0;
+			for (i = 0; i < x.n; i++) if ((x.v[i] >> b) & 1) { if (first < 0) first = (int)i; cnt++; }
+			if (first < 0) P(S_SN_BIT0, b);
+			else P(S_SN_BIT, b, (u32)first, cnt, x.n);
 		}
 		Delay(5);
 		if (brk()) return;

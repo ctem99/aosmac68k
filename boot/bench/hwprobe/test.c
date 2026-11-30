@@ -3,7 +3,8 @@
  * 15-12, USEA/B/C/D 11-8, LF 7-0; BLTCON1 BSH 15-12, DESC bit 1, FCI bit 2, IFE bit 3, EFE bit 4,
  * LINE bit 0, SIGN bit 6, octant bits SUD 4, SUL 3, AUL 2 (hardware/blit.h); line set-up: BLTAPTL =
  * 4*dmin - 2*dmax, BLTAMOD = 4*(dmin - dmax), BLTBMOD = 4*dmin, height dmax + 1, width 2); the
- * reference applies FWM to the first and LWM to the last word of each row, shifts the masked A word,
+ * reference applies FWM to the first and LWM to the last word of each row, shifts the masked A word
+ * (the bits shifted out of the last word of a row enter the first word of the next row),
  * fills right to left with the carry (inclusive: out = bit | carry; exclusive: out = bit ^ carry;
  * carry ^= bit). graphics.library OwnBlitter -456, WaitBlit -228, DisownBlitter -462.
  * Copper: COP2LC $084, COPJMP2 $08A; the next vertical blank restarts the list at COP1LC (HRM 2).
@@ -33,8 +34,9 @@ static void ref_blit(struct rb *r)
 {
 	int desc = r->con1 & 2, ash = r->con0 >> 12, bsh = r->con1 >> 12, x, y, st = desc ? -1 : 1;
 	int pa = 0, pb = 0, pc = 0, pd = 0;
+	u16 prevA = 0, prevB = 0;                           /* bits shifted out of one row go into the next (HRM 6) */
 	for (y = 0; y < r->h; y++) {
-		u16 prevA = 0, prevB = 0, fc = (r->con1 >> 2) & 1;
+		u16 fc = (r->con1 >> 2) & 1;
 		for (x = 0; x < r->w; x++) {
 			u16 ai = r->a[pa], bi = r->b ? r->b[pb] : 0, ci = r->c ? r->c[pc] : 0, as, bs, dd;
 			if (x == 0) ai &= r->fwm;
@@ -110,13 +112,13 @@ static void hw_blit(u32 a, u32 b, u32 c, u32 d, int w, int h, int amod, int bmod
 
 static void blit_tests(void)
 {
-	u16 *m = (u16 *)AllocMem(4 * 1024, MEMF_CHIP | MEMF_CLEAR), *ref, *A, *B, *C, *D;
+	u16 *m = (u16 *)AllocMem(4096, MEMF_CHIP | MEMF_CLEAR), *ref, *A, *B, *C, *D;
 	u32 i, fails = 0;
 	static const struct { int x1, y1, x2, y2, name; } ln[5] = {
 		{ 3, 5, 40, 5, S_BL_T6 }, { 10, 2, 10, 30, S_BL_T7 }, { 20, 0, 50, 30, S_BL_T8 }, { 0, 3, 60, 20, S_BL_T9 }, { 30, 39, 21, 0, S_BL_T10 } };
 	head(S_H_BLIT);
 	if (!m || !GfxBase) { notdone(S_NOT_RUN, S_BL_O, T(S_R_NOMEM)); FreeMem((u32)m, 4096); return; }
-	A = m; B = m + 128; C = m + 256; D = m + 384; ref = m + 512;          /* 6 words x 10 rows each = 60 words */
+	A = m; B = m + 256; C = m + 512; D = m + 768; ref = m + 1024;         /* 160 words each at most */
 	for (i = 0; i < 60; i++) { A[i] = (u16)(i * 0x1357 + 0x2468); B[i] = (u16)(i * 0x0F0F ^ 0xA5A5); C[i] = (u16)(i * 0x3C3C + 0x0101); }
 	{
 		struct rb r = { A, 0, 0, ref, 4, 10, 2, 0, 0, 2, 0x49F0, 0x0000, 0x0FFF, 0xFFF0 };
@@ -169,7 +171,7 @@ static void copper_test(void)
 	u32 old2 = ((u32)R16(CUST + 0x084) << 16) | R16(CUST + 0x086), i;
 	head(S_H_COPT);
 	if (!cl) { notdone(S_NOT_RUN, S_CT_O, T(S_R_NOMEM)); return; }
-	if (RTGINFO[0] == 0x52544749 && RTGINFO[6]) notdone(S_NOT_MEASURED, S_CT_O, T(S_CT_R_RTG));
+	if (RTGINFO[0] == 0x52544749 && RTGINFO[6]) { notdone(S_NOT_MEASURED, S_CT_O, T(S_CT_R_RTG)); FreeMem((u32)cl, 32); return; }
 	cl[0] = 0x6401; cl[1] = 0xFFFE; cl[2] = 0x009C; cl[3] = 0x8010;
 	cl[4] = 0xC801; cl[5] = 0xFFFE; cl[6] = 0x009C; cl[7] = 0x8010;
 	cl[8] = 0xFFFF; cl[9] = 0xFFFE;
@@ -251,7 +253,7 @@ static void mem_test(void)
 		P(S_MT_BLK, blk[i][0], blk[i][0] + blk[i][1] - 1, be);
 		errs += be;
 	}
-	P(S_MT_SUM, kb, nb, ms_since(e0, fq), errs);
+	P(S_MT_SUM, kb, ms_since(e0, fq), nb, errs);
 	for (i = 0; i < nb; i++) FreeMem(blk[i][0], blk[i][1]);
 }
 
@@ -311,18 +313,19 @@ void set_test(void)
 }
 
 /* ---------------- CACHE ---------------- */
-static u32 bench(int k, u8 *buf)
+static u32 bench(int k, u8 *buf)                    /* microseconds, timed on VIA1 timer 2 (polled between 4 KB chunks) */
 {
-	u32 fq, r, i, s = 0;
-	u64 e0 = eclock(&fq);
+	u32 r, i, j, s = 0;
+	struct clk c;
 	volatile u32 sink;
-	if (k == 0) { u32 x = 1, y = 3; for (i = 0; i < 2000000; i++) { x += y; y ^= x >> 3; } sink = x + y; }
-	else if (k == 1) { for (r = 0; r < 256; r++) for (i = 0; i < 1024; i++) s += ((volatile u32 *)buf)[i]; sink = s; }
-	else if (k == 2) { for (r = 0; r < 4; r++) for (i = 0; i < 131072; i++) s += ((volatile u32 *)buf)[i]; sink = s; }
-	else if (k == 3) { for (r = 0; r < 4; r++) for (i = 0; i < 131072; i++) ((volatile u32 *)buf)[i] = i; }
-	else { for (r = 0; r < 4; r++) for (i = 0; i < 65536; i++) ((volatile u32 *)buf)[65536 + i] = ((volatile u32 *)buf)[i]; }
+	clk_start(&c);
+	if (k == 0) { u32 x = 1, y = 3; for (j = 0; j < 64; j++) { for (i = 0; i < 65536; i++) { x += y; y ^= x >> 3; } clk_poll(&c); } sink = x + y; }
+	else if (k == 1) { for (r = 0; r < 1024; r++) { for (i = 0; i < 1024; i++) s += ((volatile u32 *)buf)[i]; clk_poll(&c); } sink = s; }
+	else if (k == 2) { for (r = 0; r < 8; r++) for (j = 0; j < 131072; j += 1024) { for (i = j; i < j + 1024; i++) s += ((volatile u32 *)buf)[i]; clk_poll(&c); } sink = s; }
+	else if (k == 3) { for (r = 0; r < 8; r++) for (j = 0; j < 131072; j += 1024) { for (i = j; i < j + 1024; i++) ((volatile u32 *)buf)[i] = i; clk_poll(&c); } }
+	else { for (r = 0; r < 8; r++) for (j = 0; j < 65536; j += 1024) { for (i = j; i < j + 1024; i++) ((volatile u32 *)buf)[65536 + i] = ((volatile u32 *)buf)[i]; clk_poll(&c); } }
 	(void)sink;
-	return ms_since(e0, fq);
+	return (u32)(((u64)clk_poll(&c) * 1000000u) / VIA_HZ);
 }
 
 /* page descriptor address of a logical address (4 KB pages; 0 = not found) */

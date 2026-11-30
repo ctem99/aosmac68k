@@ -64,8 +64,8 @@ void timers_measure(void)
 	else P(S_TM_VIA2NC);
 	if (dx_ok()) { u32 d = dx_get(D_TICKS, 0) - tk0; P(S_TM_TICK, d, (u32)(((u64)d * VIA_HZ * 100u) / n)); }
 	if (fq) P(S_TM_ECLK, (u32)(e1 - e0), fq, (u32)(((e1 - e0) * VIA_HZ * 10000u) / ((u64)n * fq)));
-	{ u32 d = (tod(0xBFE801, 0x100) - ta0) & 0xFFFFFF; P(S_TM_TODA, d, (u32)(((u64)d * VIA_HZ) / n)); }
-	{ u32 d = (tod(0xBFD800, 0x100) - tb0) & 0xFFFFFF; P(S_TM_TODB, d, (u32)(((u64)d * VIA_HZ) / n)); }
+	{ s32 d = (s32)(((tod(0xBFE801, 0x100) - ta0) & 0xFFFFFF) << 8) >> 8; P(S_TM_TODA, d, (s32)(((long long)d * VIA_HZ) / n)); }
+	{ s32 d = (s32)(((tod(0xBFD800, 0x100) - tb0) & 0xFFFFFF) << 8) >> 8; P(S_TM_TODB, d, (s32)(((long long)d * VIA_HZ) / n)); }
 	P(S_TM_DOS, (ds1[0] - ds0[0]) * 4320000u + (ds1[1] - ds0[1]) * 3000u + ds1[2] - ds0[2]);
 	treq(0, 500);
 	treq(1, 500);
@@ -107,7 +107,7 @@ static void adb_pkt(const struct dx_adb *e, u32 t0)
 void set_adb(void)
 {
 	const struct dx_ent *rq = dx_find(D_ADB_REQ), *lg = dx_find(D_ADB_LOG);
-	u32 a, n0, i, secs = O.secs ? O.secs : 5, seen, t0;
+	u32 a, n0, i, secs = O.secs ? O.secs : 5, seen, t0, tos = 0;
 	head(S_H_ADB);
 	if (!dx_ok() || !rq || !lg) { notdone(S_NOT_RUN, S_AD_O, T(S_R_NODIAG)); return; }
 	for (a = 1; a < 16; a++) {
@@ -141,8 +141,13 @@ void set_adb(void)
 		u32 now = dx_get(D_ADB_LOG_N, 0);
 		Delay(1);
 		if (now - seen > DX_ADB_N) { P(S_AD_LOST, now - seen - DX_ADB_N); seen = now - DX_ADB_N; }
-		for (; seen != now; seen++) adb_pkt((const struct dx_adb *)(lg->addr + (seen % DX_ADB_N) * lg->stride), t0);
+		for (; seen != now; seen++) {
+			const struct dx_adb *e = (const struct dx_adb *)(lg->addr + (seen % DX_ADB_N) * lg->stride);
+			if (e->len == 0xFF && (e->cmd & 0x0F) == 0x0C) { tos++; continue; }
+			adb_pkt(e, t0);
+		}
 	}
+	P(S_AD_TOC, tos);
 	P(S_AD_CNT, seen - n0, dx_get(D_ADB_KEYS, 0), dx_get(D_ADB_MOUSE, 0), dx_get(D_ADB_SR, 0), dx_get(D_ADB_REPLIES, 0),
 	  dx_get(D_ADB_BTN, 0), dx_get(D_ADB_STATE, 0), dx_get(D_ADB_LAST_STATUS, 0), dx_get(D_ADB_LAST_POLL, 0));
 	P(S_AD_MOUSE, dx_get(D_MOUSE_X, 0), dx_get(D_MOUSE_Y, 0), dx_get(D_MOUSE_LEFT, 0), dx_get(D_MOUSE_RIGHT, 0));

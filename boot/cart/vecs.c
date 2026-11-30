@@ -1740,7 +1740,9 @@ void vecs_render(void)
 /* ---- diagnostic table (diag.h): cells of this file and the parts the other files export ---- */
 _Static_assert(sizeof(struct ciat) == sizeof(struct dx_ciat) && __builtin_offsetof(struct ciat, last) == __builtin_offsetof(struct dx_ciat, last)
                && __builtin_offsetof(struct ciat, lat) == __builtin_offsetof(struct dx_ciat, lat), "struct ciat layout (diag.h)");
-static const u32 blog_size = BLOG_SIZE;
+#ifndef RELEASE
+static const u32 blog_size = BLOG_SIZE;          /* the RAM log exists in development builds only */
+#endif
 extern volatile u8 dev_lock;
 static const struct dx_ent dx_vecs[] = {
 	DX_V(D_FRAMES, frames_c, DG_RENDER), DX_V(D_TICKS, ticks_c, DG_RENDER), DX_V(D_RENDERS, renders, DG_RENDER),
@@ -1763,7 +1765,9 @@ static const struct dx_ent dx_vecs[] = {
 	DX_V(D_CIA_MASK_A, mask_a, DG_CIA), DX_V(D_CIA_MASK_B, mask_b, DG_CIA), DX_V(D_CIA_PEND_A, pend_a, DG_CIA),
 	DX_V(D_CIA_PEND_B, pend_b, DG_CIA), DX_V(D_CIA_DELIV_A, deliv_a, DG_CIA), DX_V(D_CIA_DELIV_B, deliv_b, DG_CIA),
 	DX_V(D_KEYS_DELIVERED, keys_delivered, DG_CIA), DX_V(D_T2_ACC, t2_acc, DG_CIA), DX_V(D_CIA_ACC, cia_acc, DG_CIA),
+#ifndef RELEASE
 	DX_P(D_BLOG_BUF, blog_buf, DG_LOG), DX_V(D_BLOG_POS, blog_pos, DG_LOG), DX_V(D_BLOG_SIZE, blog_size, DG_LOG),
+#endif
 };
 extern const struct dx_part dx_part_chip, dx_part_paula, dx_part_audio, dx_part_serial, dx_part_adb, dx_part_scsi;
 struct dx_tab dx_tab;
