@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """install.py <hdf>: put the hardware probe on an AmigaOS volume image as C:HWProbe (README.md "Hardware
-probe"). Only the program is written: no script, no icon, no text file. The reports go to S:Probe/,
-which the program creates when it first writes one.
+probe") and the line "HWProbe VALIDATE PENDING" into S:User-Startup (README.md "Full check": it runs
+the Full Check's AmigaOS part only after the Mac part of the same Mac startup, and does nothing
+otherwise; added once). The reports go to S:Probe/, which the program creates when it first writes one.
 Usage: python3 -I bench/hwprobe/install.py work/test.hdf   (needs out/hwp/HWProbe: make hwprobe)
 XDFTOOL = the amitools xdftool to use."""
-import os, subprocess, sys
+import os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.join(HERE, '..', '..', 'out', 'hwp', 'HWProbe')
 XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+LINE = 'C:HWProbe VALIDATE PENDING'
 
 
 def main():
@@ -21,7 +23,18 @@ def main():
     r = subprocess.run([XDF, hdf, 'write', PROG, 'c/HWProbe'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if r.returncode:
         sys.exit('Not installed: C:HWProbe on %s (%s)' % (hdf, r.stdout.strip()))
-    print('Installed: C:HWProbe on %s (%d bytes)' % (hdf, os.path.getsize(PROG)))
+    with tempfile.TemporaryDirectory() as td:
+        us = os.path.join(td, 'User-Startup')
+        old = ''
+        if subprocess.run([XDF, hdf, 'read', 's/User-Startup', us], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            old = open(us, 'rb').read().decode('latin-1')
+        if LINE not in old:
+            with open(us, 'wb') as f: f.write((old + ('' if not old or old.endswith('\n') else '\n') + LINE + '\n').encode('latin-1'))
+            subprocess.run([XDF, hdf, 'delete', 's/User-Startup'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            r = subprocess.run([XDF, hdf, 'write', us, 's/User-Startup'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if r.returncode:
+                sys.exit('Not written: S:User-Startup on %s (%s)' % (hdf, r.stdout.strip()))
+    print('Installed: C:HWProbe on %s (%d bytes), S:User-Startup runs "%s"' % (hdf, os.path.getsize(PROG), LINE))
 
 
 main()

@@ -104,7 +104,8 @@ int dx_ok(void);
 
 /* options of the command line */
 struct opt {
-	int write, force, motor, floppy, extloop, scan, files, all, tracks;
+	int write, force, motor, floppy, extloop, scan, files, all, tracks, poweroff, pending;
+	u32 keys;                                     /* VALIDATE KEYS=n: seconds of the key window */
 	u32 cyl, head, secs, unit, addr, val, len, size, debug_set, nextcd, fmode;   /* fmode: floppy capture (MODE=) */
 	int has_unit, has_debug, has_nextcd;
 	const char *to, *wtest;
@@ -121,6 +122,22 @@ void set_software(void); void set_snapshot(void); void set_reports(void);   /* s
 void snap_to_hfs(const char *path);
 void cmd_profile(const char *arg);
 const char *ioerr_text(s32 e);
+/* VALIDATE (validate.c) and the parts of the sets it measures with */
+void set_validate(void);
+int  validate_pending(void);                        /* HWINFO[22] bit 2: Full Check, AmigaOS part pending */
+s32  tone(u32 hz, u32 ms, u32 *meas);
+s32  tone_ch(u32 hz, u32 ms, u32 mask, u32 *meas);
+u32  bench(int k, u8 *buf);
+u32  pdesc(u32 urp, u32 la);
+int  paula_rate(u32 *got, u32 *want);
+struct flck { int swim2, drive, disk, hd, motor, recal, seek; u32 edges, steps, bytes, marks, a1; };
+int  floppy_check(struct flck *r);
+s32  scmd(u32 io, const u8 *cdb, u32 clen, u8 *buf, u32 len, int rd, u32 *act, u8 *st);
+u32  scsi_open(u32 id, u32 io, s32 *err);
+int  inquiry(u32 io, u8 *b, char *ven, char *prod, char *rev, int show);
+int  check_hfs(const char *path, u8 **mac, u32 *mac_n, u32 *mac_size);   /* snap.c: Full check.txt slot 1 written, slot 0 read */
+void validate_finish(const char *path);
+s32  scratch_rw(int write, u32 n, u8 *buf, u32 *lba);       /* snap.c: blocks of the scratch area */
 void trimcpy(char *d, const u8 *s, u32 n);
 
 #define VIA1 0x50F00000u

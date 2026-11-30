@@ -193,6 +193,42 @@ static void copper_test(void)
 }
 
 /* ---------------- Paula DMA ---------------- */
+/* Paula channel 0 DMA through the extension (cart/paula.c): its audio interrupts in 1 s against
+ * 3546895 / (period * length) per second; returns 0 or -1, *got and *want the counts */
+int paula_rate(u32 *got, u32 *want)
+{
+	u8 io[68], map[1] = { 1 };
+	s8 *w = (s8 *)AllocMem(64, MEMF_CHIP);
+	u32 port = CreateMsgPort(), i, c0, fq, ms;
+	s32 e;
+	u64 e0;
+	int r = -1;
+	*got = *want = 0;
+	if (!w || !port || !dx_ok()) goto out;
+	for (i = 0; i < 64; i++) w[i] = (s8)(i < 32 ? 60 : -60);
+	mset(io, 0, 68);
+	io[8] = 5; *(u32 *)(io + 14) = port; *(u16 *)(io + 18) = 68; *(u32 *)(io + 34) = (u32)map; *(u32 *)(io + 38) = 1;
+	e = (s32)(s8)OpenDevice(T(S_DEV_AUDIO), 0, (u32)io, 0);
+	if (e) goto out;
+	cwl(0x0A0, (u32)w); cw(0x0A4, 32); cw(0x0A6, 254); cw(0x0A8, 48);
+	c0 = dx_get(D_AUD_IRQS, 0);
+	e0 = eclock(&fq);
+	cw(0x096, 0x8201);
+	Delay(50);
+	cw(0x096, 0x0001);
+	ms = ms_since(e0, fq);
+	cw(0x0A8, 0);
+	*got = dx_get(D_AUD_IRQS, 0) - c0;
+	*want = ms * (3546895u / (254u * 64u)) / 1000u;
+	*(u32 *)(io + 24) = 1;
+	CloseDevice((u32)io);
+	r = 0;
+out:
+	FreeMem((u32)w, 64);
+	DeleteMsgPort(port);
+	return r;
+}
+
 static void paula_test(void)
 {
 	u8 io[68], map[1] = { 1 };
@@ -313,7 +349,7 @@ void set_test(void)
 }
 
 /* ---------------- CACHE ---------------- */
-static u32 bench(int k, u8 *buf)                    /* microseconds, timed on VIA1 timer 2 (polled between 4 KB chunks) */
+u32 bench(int k, u8 *buf)                           /* microseconds, timed on VIA1 timer 2 (polled between 4 KB chunks) */
 {
 	u32 r, i, j, s = 0;
 	struct clk c;
@@ -329,7 +365,7 @@ static u32 bench(int k, u8 *buf)                    /* microseconds, timed on VI
 }
 
 /* page descriptor address of a logical address (4 KB pages; 0 = not found) */
-static u32 pdesc(u32 urp, u32 la)
+u32 pdesc(u32 urp, u32 la)
 {
 	u32 rd = R32(urp + (la >> 25) * 4), pd, d;
 	if (!(rd & 2)) return 0;
