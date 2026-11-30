@@ -411,6 +411,12 @@ its exceptions as on any 68040 (cart/m68k.c).
   jump: Laser Squad's keyboard interrupt calls its music routine so) is rewritten when the cartridge
   first enters a program's interrupt handler: a JSR to a stub that pushes a format 0 word first. The
   console says "68000 interrupt frame built by hand at $...".
+- Vectors at address 0: a 68000 program writes its handlers there. When a program has moved VBR
+  (SetPatch or 68040.library on Workbench 3.1: the cartridge then uses that table as the Amiga
+  table), an exception whose slot at address 0 a program wrote since goes to that handler. Last
+  Ninja 3 (CD32) sets $20 and enters supervisor mode with MOVE #$2700,SR in user mode; it then
+  drives the CD32's Akiko NVRAM (I2C at $B80030), which the Mac does not have: that belongs to the
+  CD32 profile work.
 
 ### CPU Options
 

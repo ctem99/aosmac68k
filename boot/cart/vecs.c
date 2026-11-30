@@ -890,7 +890,7 @@ u32 exc_report(u32 frame)
 	/* exec Supervisor() raises a privilege violation on purpose at "ori.w #$2000,sr" (007C 2000) */
 	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return vbr_get(8);
 	/* reported while the Amiga table holds exec's handler: a program's own handler expects it */
-	if (vbr_get((int)(v & 255)) == vbr_exec_tab[v & 255] && exc_count++ < 32) {
+	if (m68k_handler((int)(v & 255)) == vbr_exec_tab[v & 255] && exc_count++ < 32) {
 		u32 eb = *(volatile u32 *)4;
 		puts_("[exc] vector "); hex(v, 2); puts_(" sr "); hex(sr, 4); puts_(" pc "); hex(pc, 8);
 		puts_(" fmt "); hex(fv >> 12, 1);
@@ -898,8 +898,8 @@ u32 exc_report(u32 frame)
 		if (eb && ram_addr(eb)) { puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114)); }
 		puts_("\n");
 	}
-	if (vbr_get((int)(v & 255)) == vbr_exec_tab[v & 255]) crash_exc(frame, v);   /* crash.c: the crash report */
-	return vbr_get((int)(v & 255));
+	if (m68k_handler((int)(v & 255)) == vbr_exec_tab[v & 255]) crash_exc(frame, v);   /* crash.c: the crash report */
+	return m68k_handler((int)(v & 255));               /* the Amiga table's, or a 68000 program's at 0 (m68k.c) */
 }
 
 void alert_report(u32 num, u32 caller)

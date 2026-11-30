@@ -78,6 +78,7 @@ void m68k_patch_handler(u32 h);
 void cpu_settings(u32 hwinfo17);
 void cpu_apply(u32 execbase);
 void cpu_rom_restore(void);
+u32  m68k_handler(int n);
 extern int cache_mode, cpu_sel, m68k_on;   /* CPU Caches 0-4 (chip.c), CPU 0-6, 68000 Compatibility */
 extern u32 cpu_attn_real, cc_allow, cc_orig;
 extern const u8 cpu_cache_default[7];
