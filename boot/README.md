@@ -8,10 +8,10 @@ exec (DESIGN.md D3, D4).
 |---|---|---|
 | ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition | Mac ROM (SuperMario StartBoot.a) |
 | stage 1 | Boot blocks: 32-bit mode check, NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method) | stage1.S |
-| stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy, jump $F800D2 | stage2.c, stage2.S |
+| stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), memory layout and boot tables (memmap.h), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy into the block, MMU on, jump $F800D2 | stage2.c, stage2.S, memmap.h |
 | trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see "Floppy drives") | cart/floppy/ |
 | macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
-| cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables for the low 16 MB and every RAM chunk, all RAM outside the reserved ranges as fast RAM, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
+| cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables of the memory layout (memmap.h), all fast RAM of the layout on exec's list, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
 
 ## Build
 
@@ -25,7 +25,7 @@ exec (DESIGN.md D3, D4).
 
 ## Use
 
-- Requirements: a 68040 Mac with at least 16 MB of RAM (Kickstart sits at $F80000).
+- Requirements: a 68040 Mac with at least 8 MB of RAM (chip RAM, the 1 MB block and fast RAM; see "Memory layout").
 - File name: HD00_512.hda = SCSI ID 0, LUN 0, 512-byte sectors (BlueSCSI naming).
 - Leave the floppy drive empty.
 - If the Mac is in 24-bit mode, stage 1 sets 32-bit addressing in PRAM ($8A |= 5, as EMILE does)
@@ -142,12 +142,9 @@ The menu is a module on the boot disk, not part of the cartridge:
 
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
-of that RAM by address: chip RAM $0-$1FFFFF, the fast RAM ranges, and the reserved ranges (CIA space
-$A00000-$BFFFFF, clock and custom chips $DC0000-$DFFFFF, reserved $E00000-$E7FFFF, autoconfig space
-$E80000-$EFFFFF, the cartridge $F00000-$F3FFFF (shown as Extension), MMU tables $F40000-$F7EFFF, handoff block
-$F7F000-$F7FFFF, Kickstart $F80000-$FFFFFF, a frame buffer in RAM, RAM the MMU does not map). Fast RAM
-is all RAM outside those ranges, exec's $C00000 memory ($C00000-$DBFFFF) included; the figures come
-from the extension's own accounting (cart/vecs.c add_fast_ram, struct mem_info). Memory choices:
+of that RAM by physical address, from the extension's own accounting (cart/vecs.c add_fast_ram, struct
+mem_info): chip RAM, the block (Extension, MMU Tables, Handoff Block, Kickstart), fast RAM and fast RAM
+not used, a frame buffer in RAM, RAM the MMU does not map. Memory choices:
 
 | Choice | Fast RAM limit (HWINFO[18]) |
 |---|---|
@@ -156,9 +153,43 @@ from the extension's own accounting (cart/vecs.c add_fast_ram, struct mem_info).
 | Custom | the Custom Size slider: 512 KB steps below 4 MB, 1 MB steps above, the maximum as its last step |
 | Chip Only | 0 |
 
-The limit counts exec's $C00000 memory first: below 1792 KB the extension sets the upper bound of
-exec's sizing of that memory to the limit in whole 256 KB blocks, and Chip Only skips the sizing
-(cart/vecs.c patch_extmem). The settings block keeps the old values (0 all, 1 8 MB, 2 Chip Only) and
+The limit counts exec's $C00000 memory first: below the size of that memory the extension sets the
+upper bound of exec's sizing of it to the limit in whole 256 KB blocks, and Chip Only skips the
+sizing (cart/vecs.c patch_extmem).
+
+## Memory layout
+
+AmigaOS's memory lies in the Mac's physical RAM as memmap.h lays it out, and the 68040 MMU presents it
+at the Amiga addresses (stage 2 at the cold start, the cartridge at a ColdReboot and on the -kernel
+bench):
+
+| Physical (low placement) | Amiga address | Contents |
+|---|---|---|
+| $000000 | $000000-$1FFFFF | chip RAM (2 MB) |
+| $200000 | $F00000-$FFFFFF | the block: cartridge $F00000, custom chip cells $F4E000, CIA-A cells $F4F000, CIA-B cells $F50000, zero page $F51000, scratch page $F52000, boot tables $F53000, full tables $F57000-$F7EFFF, handoff page $F7F000, Kickstart $F80000 |
+| $300000 up | $200000-$9FFFFF, then $C00000-$DBFFFF, then 16 MB up | fast RAM; the second range is exec's $C00000 memory (whole 256 KB blocks), only when RAM is left after the first |
+
+- The custom chip page $DFF000 and the CIA pages $BFE000/$BFD000 map the cells in the block, with
+  writable aliases $DFE000, $DFD000, $DFC000 ($DFA000: page 0; $DFB000: the cartridge's vector table).
+- Every other page below 16 MB maps the zero page: it reads as 0, and the full tables make it read
+  only; the cartridge drops writes to it (cart/chip.c). Kickstart's probes of the Gayle, clock and
+  autoconfig addresses read zeros there, as before.
+- The cold start: stage 2 builds the layout record (handoff page $F7FC00) and the boot tables, and
+  takeover copies cartridge, tables, handoff page and Kickstart into the block (the payload buffer
+  first moves out of the way when it overlaps the block), switches translation on from the handoff
+  page at its own physical address (the boot tables map that page there too) and jumps to $F800D2.
+  exec's TypeOfCPU would set the TT registers over the whole address space (exceptions.asm 518-530):
+  the cartridge's early hook makes those MOVECs NOPs before TypeOfCPU runs.
+- The boot tables (no write protection) run exec's cold start up to the cartridge's resident init,
+  which builds the full tables and switches to them. A ColdReboot goes back to the boot tables
+  (cart.S goaway), so the mapping stays.
+- Placement is a parameter of memmap.h mm_layout: low (above), top of RAM (chip RAM, the block and the
+  fast RAM asked for at the top of the highest RAM range; test build `make S2FLAGS=-DMMTOP=<fast
+  bytes>`), or fixed (the block where it is: a ColdReboot, and the -kernel bench, where qemu loads it at
+  $F00000 and the cartridge keeps a copy of the bootinfo at $F7F800).
+- Table room: the full tables take 512 bytes per 32 MB and 256 bytes per 256 KB touched; the 160 KB
+  area holds about 140 MB of RAM. RAM past that stays unmapped (logged; "Not Mapped" on Memory
+  Options). The settings block keeps the old values (0 all, 1 8 MB, 2 Chip Only) and
 holds any other limit in bytes.
 
 ColdReboot works: the early hook enters exec like a cold boot and refits the Kickstart checksum;
@@ -380,6 +411,7 @@ keeps the last 32 KB.
 
     make test TEST_HDF=<hdf>              # = python3 -I tests/run.py --hdf <hdf>
     python3 -I tests/run.py --list        # tests and their boot path
+    python3 -I tests/run.py --hdf <hdf> --mem 8 --only wb_rom   # every qemu run with that many MB of RAM (default 64)
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
 tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest; the release test also

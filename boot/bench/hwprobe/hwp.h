@@ -9,6 +9,11 @@ typedef signed char s8; typedef short s16; typedef int s32; typedef unsigned lon
 #define R8(a)  (*(volatile u8 *)(a))
 #define R16(a) (*(volatile u16 *)(a))
 #define R32(a) (*(volatile u32 *)(a))
+/* logical address of an MMU table at physical address p: the tables lie in the 1 MB block at
+ * $F00000, which the layout record at $F7FC00 ('AOSM', block address at +12) places in physical RAM
+ * (boot/memmap.h) */
+#define TAB_LOG(p) (R32(0x00F7FC00) == 0x414F534Du && (u32)(p) - R32(0x00F7FC0C) < 0x00100000u ? \
+	(u32)(p) - R32(0x00F7FC0C) + 0x00F00000u : (u32)(p))
 #define NEL(a) (sizeof(a) / sizeof((a)[0]))
 
 /* rt.S */

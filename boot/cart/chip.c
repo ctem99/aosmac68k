@@ -16,19 +16,22 @@
  * MOVEM to the page (SSW.CM) is let through once with the page writable and traced (vector 9),
  * then the changed cells are replayed through custom_write().
  *
- * 040 tables (M68040 UM section 3): 4K pages; root at $F50000 (128 x 32 MB) -> pointer tables
- * (128 x 256 KB) -> page tables (64 x 4 KB), built at boot (mmu_enable) for the low 16 MB and every
- * RAM chunk the loader found, identity mapped, RAM in copyback mode (mmu_enable lists the
- * write-through and noncachable pages); mmu_on switches the data cache on (CACR DE). Pointer and
- * page tables come from $F51000-$F7EFFF (below the handoff page): 512 bytes per 32 MB touched plus 256 bytes per 256 KB touched, about 146 KB for
- * 136 MB, room for about 720 page tables (~180 MB). Mac I/O ($40000000-$7FFFFFFF) and video
- * ($80000000-$FFFFFFFF) go through DTT0/DTT1, noncachable serialized.
+ * 040 tables (M68040 UM section 3): the layout of ../memmap.h (chip RAM, fast RAM, the block at
+ * $F00000, the register cells, empty pages on the zero page). The loader's boot tables run exec's
+ * cold start; mmu_enable builds the full tables at $F57000-$F7EFFF (512 bytes per 32 MB touched,
+ * 256 bytes per 256 KB touched: about 140 MB of RAM fit), with the write protection below, RAM in
+ * copyback mode, and switches to them; mmu_on also switches the data cache on (CACR DE). Mac I/O
+ * ($40000000-$7FFFFFFF) and video ($80000000-$FFFFFFFF) go through DTT0/DTT1, noncachable
+ * serialized. Pages with nothing behind them read the zero page and are write protected: a write
+ * there is dropped (do_wb), or on qemu let through once onto the scratch page, traced.
  *
  * Blitter: the immediate-blit model of UAE: WinUAE blitter.cpp blitter_dofast/_desc (copy, shift,
  * masks, one-word-delayed D write, fill tables from build_blitfilltable) and the UAE 0.8 line
  * algorithm (single dot, octants, SIGN from BLTAPT, texture from BLTBDAT/BSH). Register offsets:
  * hardware/custom.i. */
 #include "vecs.h"
+#include "../memmap.h"
+#define MREC ((const struct mm_rec *)MM_REC_ADDR)
 
 volatile u16 *cw = (volatile u16 *)0x00DFF000;
 /* CIA pages: write-protected like the custom page once the MMU is on; every write by Amiga code goes
@@ -81,10 +84,9 @@ int aga_setcol(u32 *pal, u32 n, u16 v, u16 con3, u16 con2)
 	return 1;
 }
 
-#define MMU_ROOT  0x00F50000
-#define MMU_AREA  0x00F51000          /* pointer and page tables ... */
-#define MMU_AREA_END 0x00F7F000       /* ... up to the handoff page (HWINFO, RTGINFO) */
-#define MMU_RAM_LIM 0x40000000        /* DTT0/DTT1 from here up */
+static struct mm_tab mt;              /* the full tables (memmap.h) */
+static u32 cells_phys, zero_phys, scratch_phys;   /* custom chip cells, zero page, scratch page */
+u32 mmu_mapped[MM_MAXX];              /* bytes the full tables map of each extent of the layout */
 static volatile u32 *pte_custom;     /* page descriptor of $DFF000 */
 extern void mmu_on(u32 root, u32 tt0, u32 tt1);
 extern void acc_fault(void), trace_hook(void);
@@ -333,6 +335,15 @@ static int vbr_page(u32 a) { return pte_vbr && (a & 0xFFFFF000) == (u32)vbr_tab;
 /* page 0 (vector table at address 0): write protected, guarded slots kept (vbr.c vbr_guard_low) */
 static volatile u32 *pte_low;
 static int low_page(u32 a) { return pte_low && a < 0x1000; }
+/* a page below 16 MB with nothing behind it (on the zero page) */
+static int void_page(u32 a)
+{
+	volatile u32 *d;
+	if (!zero_phys || a >= MM_LOW16) return 0;
+	d = mm_slot(&mt, a, 0);
+	return d && (*d & ~0xFFFu) == zero_phys;
+}
+u32 voidfaults_c;
 
 /* Custom page descriptors. Normally the page is resident and write protected: reads are plain RAM
  * reads, writes trap. While a program runs on VBR 0 (WHDLoad's installed program and its kernel at
@@ -340,9 +351,9 @@ static int low_page(u32 a) { return pte_low && a < 0x1000; }
  * clock (beam_live), since a program that polls the beam position with interrupts masked (WHDLoad
  * waits for a display line at IPL 7 before it switches the display back) gets no VIA tick that
  * would move it. M68040 UM 3.2.4: a page descriptor with PDT 00 is invalid. */
-#define PTE_CUS_WP  (0x00DFF000u | 4 | 1)       /* resident (PDT 01), write protected, write-through */
-#define PTE_CUS_RW  (0x00DFF000u | 1)
-#define PTE_CUS_INV (0x00DFF000u | 4)
+#define PTE_CUS_WP  (cells_phys | MM_WP | MM_WT)  /* resident (PDT 01), write protected, write-through */
+#define PTE_CUS_RW  (cells_phys | MM_WT)
+#define PTE_CUS_INV (cells_phys | MM_WP)          /* PDT 00 */
 static int rmode, rd_tr, cus_tr;
 static u16 trace_ipl;
 static int tracing;
@@ -376,6 +387,7 @@ static void do_wb(u32 a, u32 d, u32 size, int slot1, int custom_only, int skip_c
 {
 	int custom = (a & 0xFFFFF000) == 0x00DFF000, cia = cia_page(a);
 	if (size == 3) return;                       /* line (MOVE16): not expected here */
+	if (void_page(a)) return;                    /* nothing behind it: the write is dropped */
 	if (slot1) d = wb1_align(a, d, size);
 	if (low_page(a)) {
 		u32 al = 0x00DFA000 + a;
@@ -460,6 +472,7 @@ static int strobe(u32 off, u16 *sent)
 static int cia_tr;                  /* tracing a write to a CIA page: 1 CIA-A, 2 CIA-B */
 static int vbr_tr;                  /* tracing a write to the private vector table */
 static int low_tr;                  /* tracing a write to page 0 */
+static volatile u32 *void_tr;       /* tracing a write to a page with nothing behind it: its descriptor */
 static u32 cia_tr_a, cia_tr_n;
 int acc_fault_c(u32 frame)
 {
@@ -529,6 +542,21 @@ int acc_fault_c(u32 frame)
 		tracing = 1;
 		return 1;
 	}
+	if (void_page(fa)) {
+		/* a write to a page with nothing behind it: dropped (do_wb), or the instruction let through
+		 * once onto the zeroed scratch page, traced (qemu, MOVEM); trace_c puts the zero page back */
+		voidfaults_c++;
+		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
+		if (ssw & 0x1000) complete_wbs(frame, 1);
+		for (i = 0; i < 1024; i++) ((volatile u32 *)MM_SCRATCH_PAGE)[i] = 0;
+		void_tr = mm_slot(&mt, fa, 0);
+		*void_tr = scratch_phys | MM_CB;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		trace_ipl = (u16)(F16(0) & 0x0700);
+		F16(0) |= 0x8700;
+		tracing = 1;
+		return 1;
+	}
 	if ((fa & 0xFFFFF000) != 0x00DFF000) return 0;
 	wfaults_c++;
 	if (!(ssw & 0x1000)) {
@@ -574,6 +602,12 @@ int trace_c(u32 frame)
 		vbr_took((u32)vbr_tab, 1024);
 		return 1;
 	}
+	if (void_tr) {
+		*void_tr = zero_phys | MM_CB | MM_WP;
+		void_tr = 0;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		return 1;
+	}
 	if (cia_tr) {
 		int b = cia_tr - 1;
 		cia_tr = 0;
@@ -605,130 +639,54 @@ void chip_init(void)
 	build_filltab();
 }
 
-static u32 mmu_ptr_next, mmu_pt_next;
+/* page descriptor slot of logical a in the full tables (tables taken as needed); 0: no room */
+static volatile u32 *mmu_pte(u32 a) { return mm_slot(&mt, a, 1); }
 
-/* page descriptor slot for logical a; pointer and page tables taken on demand (zeroed = invalid).
- * 0 when the page-table room is used up. */
-static volatile u32 *mmu_pte(u32 a)
+/* Build the full tables of the layout (memmap.h, MM_REC_ADDR) with the custom page write protected
+ * (writable alias $DFE000), the CIA pages, page 0 and the cartridge's vector table likewise, and
+ * switch to them. Returns 0, or 1 when the table room ran out (RAM above 16 MB cut short:
+ * mmu_mapped). */
+int mmu_enable(void)
 {
-	volatile u32 *root = (volatile u32 *)MMU_ROOT, *ptr, *pt;
-	u32 ri = a >> 25, pi = (a >> 18) & 127, i;
-	if (!root[ri]) {
-		ptr = (volatile u32 *)mmu_ptr_next; mmu_ptr_next += 512;    /* counted in advance: always room */
-		for (i = 0; i < 128; i++) ptr[i] = 0;
-		root[ri] = (u32)ptr | 2;
-	}
-	ptr = (volatile u32 *)(root[ri] & ~0x1FFu);
-	if (!ptr[pi]) {
-		if (mmu_pt_next + 256 > MMU_AREA_END) return 0;
-		pt = (volatile u32 *)mmu_pt_next; mmu_pt_next += 256;
-		for (i = 0; i < 64; i++) pt[i] = 0;
-		ptr[pi] = (u32)pt | 2;
-	}
-	pt = (volatile u32 *)(ptr[pi] & ~0xFFu);
-	return pt + ((a >> 12) & 63);
-}
-
-/* page descriptor attributes (M68040 UM section 3, page descriptor: CM = bits 6-5, PDT 01 resident):
- * PG_CB  copyback (CM 01): RAM that only the CPU reads and writes;
- * PG_WT  write-through (CM 00): pages whose RAM must hold the current value at every moment;
- * PG_NCS noncachable serialized (CM 10): the translation tables. The table search reads and updates
- *        descriptors in memory, past the data cache (Linux arch/m68k/mm/motorola.c maps 040 page
- *        tables noncachable for this reason). */
-#define PG_CB  0x21u
-#define PG_WT  0x01u
-#define PG_NCS 0x41u
-
-/* identity-map [lo, hi) (page aligned) with attributes pg; returns the end reached */
-static u32 mmu_map(u32 lo, u32 hi, u32 pg)
-{
-	u32 a;
-	for (a = lo; a < hi; a += 0x1000) {
-		volatile u32 *d = mmu_pte(a);
-		if (!d) return a;
-		*d = a | pg;
-	}
-	return hi;
-}
-
-/* tables of 2^shift bytes of address space touched by the low 16 MB and the chunks (sorted) */
-static u32 mmu_slots(const u32 *ck, int n, int shift)
-{
-	u32 cnt = 0, last = 0xFFFFFFFF, lo = 0, hi = 0x01000000, f, l;
-	int k = 0;
-	for (;;) {
-		if (hi > lo) {
-			f = lo >> shift; l = (hi - 1) >> shift;
-			if (last != 0xFFFFFFFF && f <= last) f = last + 1;
-			if (f <= l) { cnt += l - f + 1; last = l; }
-		}
-		if (k >= n) break;
-		lo = ck[2 * k]; hi = ck[2 * k] + ck[2 * k + 1]; k++;
-		if (lo < 0x01000000) lo = 0x01000000;
-		if (hi > MMU_RAM_LIM) hi = MMU_RAM_LIM;
-	}
-	return cnt;
-}
-
-/* Build the tables for the low 16 MB (custom page write protected, writable alias at $DFE000) and
- * every RAM chunk ck[0..n) (start, size), switch the MMU on. Chunks that do not fit (no page-table
- * room left, or at/above $40000000) are cut; returns the number of chunks left in ck[]. */
-int mmu_enable(u32 *ck, int n)
-{
-	volatile u32 *root = (volatile u32 *)MMU_ROOT;
-	u32 i, np, nt, room, top;
-	int k, m = n;
+	const struct mm_rec *r = MREC;
+	u32 i;
+	int res;
 	intena = 0x4004; intreq = 0; dmacon = 0x0200; adkcon = 0;
 	for (i = 0; i < 32; i++) aga_setcol(aga_pal, i, CR(0x180 + i * 2), 0, 0);    /* colours written before the trap */
 	CW(0x01C) = intena; CW(0x01E) = 0; CW(0x002) = dmacon; CW(0x010) = 0;
-	np = mmu_slots(ck, n, 25); nt = mmu_slots(ck, n, 18);
-	room = MMU_AREA_END - MMU_AREA;
-	for (i = 0; i < 128; i++) root[i] = 0;
-	mmu_ptr_next = MMU_AREA;
-	mmu_pt_next = MMU_AREA + np * 512;
-	/* Data cache modes. Nothing but the CPU reads or writes Amiga RAM (no DMA masters: macscsi.device
-	 * is PIO, the sound chip is fed through its FIFO, the Mac framebuffer is behind DTT1), and the 040
-	 * caches are physically tagged (M68040 UM 4.1), so copyback is coherent for RAM, aliases included.
-	 * Exceptions, write-through or noncachable for the reason given:
-	 * - the translation tables ($F50000-$F7EFFF): the table walker reads memory, not the cache, and
+	cells_phys = MM_BPHYS(r, MM_CUSTOM_CELLS);
+	scratch_phys = MM_BPHYS(r, MM_SCRATCH_PAGE);
+	for (i = 0; i < 1024; i++) ((volatile u32 *)MM_ZERO_PAGE)[i] = 0;   /* writable under the boot tables */
+	for (i = 0; i < MM_MAXX; i++) mmu_mapped[i] = 0;
+	/* Data cache modes (memmap.h mm_build). Nothing but the CPU reads or writes Amiga RAM (no DMA
+	 * masters: macscsi.device is PIO, the sound chip is fed through its FIFO, the Mac framebuffer is
+	 * behind DTT1), and the 040 caches are physically tagged (M68040 UM 4.1), so copyback is coherent
+	 * for RAM, aliases included. Exceptions, write-through or noncachable for the reason given:
+	 * - the translation tables ($F53000-$F7EFFF): the table walker reads memory, not the cache, and
 	 *   the access-fault/trace path toggles the WP bit of the custom page's descriptor;
-	 * - the custom page $DFF000 (write protected) and its alias $DFE000: the write-fault path
+	 * - the custom chip cells ($DFF000, write protected, alias $DFE000): the write-fault path
 	 *   snapshots and compares the cells around a traced MOVEM; write-through keeps every cell in RAM
 	 *   too, at no cost worth having (a few register writes per frame);
-	 * - the CIA pages $BFD000/$BFE000 (write protected) and their aliases $DFD000/$DFC000: register
- *   cells, like the custom page;
-	 * - the handoff page $F7F000 (HWINFO, RTGINFO): state kept across ColdReboot and read by the next
-	 *   exec cold start with the data cache off (exceptions.asm 507-536: TypeOfCPU clears CACR and
-	 *   runs CINVA, no push), so it must be in RAM whatever reset path is taken. */
-	mmu_map(0, 0x01000000, PG_CB);                   /* 1 pointer + 64 page tables: always fits */
-	mmu_map(MMU_ROOT, MMU_AREA_END, PG_NCS);
-	mmu_map(0x00F7F000, 0x00F80000, PG_WT);
-	mmu_map(0x00BFD000, 0x00BFF000, PG_WT);
+	 * - the CIA cells ($BFD000/$BFE000, write protected, aliases $DFC000/$DFD000), like the custom page;
+	 * - the handoff page $F7F000 (HWINFO, RTGINFO, the layout record): state kept across ColdReboot
+	 *   and read by the next exec cold start with the data cache off (exceptions.asm 507-536:
+	 *   TypeOfCPU clears CACR and runs CINVA, no push), so it must be in RAM whatever reset path is
+	 *   taken. */
+	mm_tab_init(&mt, MM_FULL_TAB, MM_BPHYS(r, MM_FULL_TAB), MM_TAB_END - MM_FULL_TAB);
+	res = mm_build(&mt, r, 1, mmu_mapped);
+	zero_phys = MM_BPHYS(r, MM_ZERO_PAGE);
 	pte_custom = mmu_pte(0x00DFF000);
-	*pte_custom = 0x00DFF000 | 4 | PG_WT;            /* custom page: write protected */
-	*mmu_pte(0x00DFE000) = 0x00DFF000 | PG_WT;       /* writable alias of the custom page */
-	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= 4;  /* CIA pages (PG_WT above): write protected (cia_write) */
-	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= 4;
-	pte_low = mmu_pte(0); *pte_low |= 4;             /* page 0: write protected (vbr.c vbr_guard_low) */
-	*mmu_pte(0x00DFA000) = 0x00000000 | PG_CB;       /* its writable alias */
-	*mmu_pte(0x00DFD000) = 0x00BFE000 | PG_WT;       /* their writable aliases */
-	*mmu_pte(0x00DFC000) = 0x00BFD000 | PG_WT;
-	for (k = 0; k < n; k++) {
-		u32 lo = ck[2 * k], hi = ck[2 * k] + ck[2 * k + 1];
-		if (lo >= MMU_RAM_LIM) { m = k; break; }
-		if (hi > MMU_RAM_LIM) { hi = MMU_RAM_LIM; ck[2 * k + 1] = hi - lo; }
-		if (hi <= 0x01000000) continue;
-		top = mmu_map(lo < 0x01000000 ? 0x01000000 : lo, hi, PG_CB);
-		if (top < hi) {
-			ck[2 * k + 1] = top - lo;
-			m = top > lo ? k + 1 : k;
-			puts_("[mmu] page-table room used up: RAM from $"); hex(top, 8); puts_(" on stays unmapped and unused\n");
+	*pte_custom = PTE_CUS_WP;                        /* custom page: write protected */
+	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= MM_WP;   /* CIA pages: write protected (cia_write) */
+	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= MM_WP;
+	pte_low = mmu_pte(0); *pte_low |= MM_WP;          /* page 0: write protected (vbr.c vbr_guard_low) */
+	puts_("[mmu] full tables: "); dec_(mt.next); puts_(" of "); dec_(mt.size); puts_(" bytes at $");
+	hex(MM_FULL_TAB, 8); puts_(" (physical $"); hex(mt.p, 8); puts_(")\n");
+	for (i = 0; i < r->n; i++)
+		if (mmu_mapped[i] < r->x[i].len) {
+			puts_("[mmu] table room used up: RAM from $"); hex(r->x[i].log + mmu_mapped[i], 8); puts_(" on stays unmapped and unused\n");
 			break;
 		}
-	}
-	puts_("[mmu] tables for low 16 MB + "); dec_((u32)n); puts_(" RAM chunk(s): "); dec_(np); puts_(" pointer + ");
-	dec_(nt); puts_(" page tables, need "); dec_(np * 512 + nt * 256); puts_(" of "); dec_(room);
-	puts_(" bytes, used $"); hex(MMU_AREA, 8); puts_("-$"); hex(mmu_pt_next - 1, 8); puts_("\n");
 	acc_orig = vbr_w[2];                             /* the private vector table (vbr.c) */
 	trace_orig = vbr_w[9];
 	vbr_set(2, (u32)acc_fault);
@@ -736,15 +694,13 @@ int mmu_enable(u32 *ck, int n)
 	/* vbr_tab's page: write protected, so that a program writing vectors at the VBR it read goes
 	 * into the Amiga table (vbr_wrote); the cartridge writes through the alias at $DFB000 */
 	pte_vbr = mmu_pte((u32)vbr_tab);
-	*pte_vbr |= 4;
-	*mmu_pte(0x00DFB000) = (u32)vbr_tab | PG_CB;
-	/* DTT0/ITT0: $40000000-$7FFFFFFF (Mac I/O, ROM), DTT1/ITT1: $80000000-$FFFFFFFF (video):
-	 * enabled, both modes (S field 10), noncachable serialized (CM 10) */
-	mmu_on(MMU_ROOT, 0x403FC040, 0x807FC040);
+	*pte_vbr |= MM_WP;
+	*mmu_pte(0x00DFB000) = mm_phys(r, (u32)vbr_tab & ~0xFFFu) | MM_CB;
+	mmu_on(mt.p, MM_TT0, MM_TT1);
 	cw = (volatile u16 *)0x00DFE000;
 	vbr_w = (volatile u32 *)0x00DFB000;
 	ciaa_p = (volatile u8 *)0x00DFD001; ciab_p = (volatile u8 *)0x00DFC000;
-	return m;
+	return res != MME_OK;
 }
 
 /* diagnostic table part (diag.h) */
@@ -754,6 +710,6 @@ static const struct dx_ent dx_chip[] = {
 	DX_V(D_CHIPSET, chip_set, DG_CHIP), DX_V(D_BLITS, blits_c, DG_CHIP), DX_V(D_BIGBLITS, bigblits_c, DG_CHIP),
 	DX_V(D_WFAULTS, wfaults_c, DG_CHIP), DX_V(D_CMFAULTS, cmfaults_c, DG_CHIP), DX_V(D_TRFAULTS, trfaults_c, DG_CHIP),
 	DX_V(D_DIRTY_N, dr_n, DG_CHIP), DX_V(D_PAL_GEN, pal_gen, DG_CHIP), DX_V(D_PTE_CUSTOM, pte_custom, DG_CHIP),
-	DX_V(D_MMU_PTR_NEXT, mmu_ptr_next, DG_CHIP), DX_V(D_MMU_PT_NEXT, mmu_pt_next, DG_CHIP),
+	DX_V(D_MMU_PTR_NEXT, mt.p, DG_CHIP), DX_V(D_MMU_PT_NEXT, mt.next, DG_CHIP),
 };
 const struct dx_part dx_part_chip = { dx_chip, DX_N(dx_chip) };

@@ -48,7 +48,7 @@ $(O)/stage1.bin: stage1.S | $(O)
 # word (HWINFO[48], layout in cart/devices/serial.c) whatever the saved settings say;
 # make S2FLAGS=-DRAMCAP=0x01400000 O=out/r20: the loader hands over that many bytes of RAM (stage2.c)
 S2FLAGS ?=
-$(O)/stage2.o: stage2.c bootcfg.h | $(O)
+$(O)/stage2.o: stage2.c bootcfg.h memmap.h | $(O)
 	$(CC) $(CFLAGS) $(CHIPFLAGS) $(S2FLAGS) -mpcrel -c stage2.c -o $@
 # boot settings (bootcfg.c, bootcfg.h): the settings block of the boot disk -> HWINFO
 $(O)/bootcfg.o: bootcfg.c bootcfg.h | $(O)

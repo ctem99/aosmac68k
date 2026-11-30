@@ -354,9 +354,6 @@ static BOOL joyPage;        /* aos31mac68k: the Joystick Options page is up (raw
 #define MSG_MEM_FAST           "Fast RAM"
 #define MSG_MEM_NOTUSED        "Not Used"
 #define MSG_MEM_RESERVED       "Reserved"
-#define MSG_MEM_CIA            "CIA Space"
-#define MSG_MEM_CLOCK          "Clock, Custom Chips"
-#define MSG_MEM_AUTOCONFIG     "Autoconfig Space"
 #define MSG_MEM_EXTENSION      "Extension"
 #define MSG_MEM_MMU            "MMU Tables"
 #define MSG_MEM_HANDOFF        "Handoff Block"
@@ -1134,6 +1131,7 @@ struct mem_info
     ULONG fb_lo, fb_hi;
     ULONG n, lo[16], hi[16], used[16];
     ULONG fast_max, fast_used;
+    ULONG part_n, part_lo[32], part_hi[32], part_kind[32];  /* physical, kinds as memName */
 };
 
 #define MEM_LINES 72
@@ -1220,10 +1218,8 @@ struct mem_info *m = MEMINFO;
 ULONG  plo[MEM_LINES], phi[MEM_LINES], t, total = 0, i, j, k, n = 0;
 STRPTR pname[MEM_LINES], tn;
 char   a[24], s[16], name[16];
-static const ULONG rlo[] = { 0x00A00000, 0x00DC0000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000 };
-static const ULONG rhi[] = { 0x00C00000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000, 0x01000000 };
-static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_AUTOCONFIG, MSG_MEM_EXTENSION,
-                          MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART };
+static STRPTR memName[] = { MSG_MEM_RESERVED, MSG_MEM_CHIP, MSG_MEM_FAST, MSG_MEM_NOTUSED, MSG_MEM_EXTENSION,
+                            MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART, MSG_MEM_FB, MSG_MEM_NOTMAPPED };
 
 #define PART(l, h, nm) do { if ((h) > (l) && n < MEM_LINES) { plo[n] = (l); phi[n] = (h); pname[n] = (nm); n++; } } while (0)
     NewList((struct List *)&memList);
@@ -1235,22 +1231,13 @@ static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_
         sprintf(name, MSG_MEM_RANGE, i + 1);
         MemLine(gd,MSG_MEM_MAPLINE, a, s, name);
         total += m->ram_sz[i];
-        PART(m->ram_lo[i] + m->ram_map[i], m->ram_lo[i] + m->ram_sz[i], MSG_MEM_NOTMAPPED);
     }
 
-    /* Chip RAM: exec's MaxLocMem ($200000); reserved ranges in $A00000-$FFFFFF: Amiga Hardware
-     * Reference Manual memory map (CIAs, clock and custom chips, reserved, autoconfig), stage2.S
-     * takeover (extension at $F00000, handoff block at $F7F000, Kickstart at $F80000), cart/chip.c
-     * MMU_ROOT .. MMU_AREA_END (MMU tables); exec's $C00000 memory is the first fast RAM range */
-    PART(0, SysBase->MaxLocMem, MSG_MEM_CHIP);
-    for (i = 0; i < 8; i++)
-        PART(rlo[i], rhi[i], rname[i]);
-    PART(m->fb_lo, m->fb_hi, MSG_MEM_FB);
-    for (i = 0; i < m->n && i < 16; i++)
-    {
-        PART(m->lo[i], m->lo[i] + m->used[i], MSG_MEM_FAST);
-        PART(m->lo[i] + m->used[i], m->hi[i], MSG_MEM_NOTUSED);
-    }
+    /* the parts of the physical RAM, from the cartridge's layout (memmap.h, cart/vecs.c
+     * add_fast_ram): chip RAM, the block (extension, MMU tables, handoff block, Kickstart), fast
+     * RAM in use and not used, a frame buffer in RAM, RAM not mapped */
+    for (i = 0; i < m->part_n && i < 32; i++)
+        PART(m->part_lo[i], m->part_hi[i], memName[m->part_kind[i] < 10 ? m->part_kind[i] : 0]);
     for (i = 1; i < n; i++)                  /* by address */
         for (j = i; j > 0 && plo[j - 1] > plo[j]; j--)
         {

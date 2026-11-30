@@ -611,8 +611,7 @@ def t_floppy(args, d):
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'Floppy'), 'c/Floppy'), (os.path.join(OUT, 'fdtest'), 'c/fdtest'),
                              (test_adf, 'test.adf'), (os.path.join(fd, 'blank.adf'), 'blank.adf'),
                              (os.path.join(fd, 'fdhw2.adf'), 'hw2.adf')], script)
-    # Mac ROM path: the -kernel bench knows its RAM from bootinfo only at the first start (after a
-    # ColdReboot it has no fast RAM, so no image can be kept)
+    # Mac ROM path: images kept across ColdReboot are tested on the real-Mac boot path
     qargs = scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False) + scsi(4, os.path.join(fd, 'fdhw.adf'))
     with Q.Qemu('floppy', d, qargs) as q:
         m = q.wait_log(r'\[fdhw\] done, errors ([0-9a-f]+)', 120)
@@ -757,8 +756,10 @@ def main():
     ap.add_argument('--no-build', action='store_true')
     ap.add_argument('--keep', action='store_true')
     ap.add_argument('--update-refs', action='store_true')
+    ap.add_argument('--mem', type=int, help='RAM of every qemu run in MB (default 64)')
     ap.add_argument('--retries', type=int, default=1)
     args = ap.parse_args()
+    if args.mem: Q.MEM = args.mem
     if args.list:
         for n, p, _ in TESTS: print('%-10s %s' % (n, p))
         return 0

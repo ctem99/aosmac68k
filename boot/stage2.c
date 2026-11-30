@@ -4,10 +4,14 @@
  *  2. reads machine facts: low memory (SysEqu.a), Gestalt, the main screen's GDevice/PixMap;
  *  3. checks the takeover preconditions with PTESTR (identity-mapped code, payload and stack);
  *  4. sets a CLUT the cartridge renderer knows (8 bpp RGB332, 2/4 bpp gray) via the video driver;
- *  5. masks interrupts, silences VIA1/VIA2, selects the GLUE A/UX interrupt mapping (VIA1 -> level 6,
+ *  5. lays out AmigaOS's memory in the physical RAM (memmap.h: chip RAM at 0, the 1 MB block of
+ *     cartridge, MMU tables, handoff page and Kickstart directly above it, fast RAM in the rest) and
+ *     builds the boot tables that map the block to $F00000-$FFFFFF;
+ *  6. masks interrupts, silences VIA1/VIA2, selects the GLUE A/UX interrupt mapping (VIA1 -> level 6,
  *     as Linux arch/m68k/mac/via.c does for Quadras: vDirB |= $40, vBufB &= ~$40), and calls takeover()
- *     (stage2.S): caches and MMU off, Kickstart to $F80000, cartridge to $F00000, hwinfo to $F7F000,
- *     jump to exec ColdStart $F800D2.
+ *     (stage2.S): caches and MMU off, the payload buffer moved out of the block's way when they
+ *     overlap, cartridge, boot tables, handoff page and Kickstart copied into the block, translation
+ *     on, jump to exec ColdStart $F800D2.
  * Physical RAM: PTESTR of every logical page below max(Gestalt 'lram', MemTop) (MemTop also covers
  * the ROM's own MMU tables/boot globals at the top, outside 'lram'; dead after takeover), runs of
  * contiguous physical pages merged into chunks, sorted by address (ram_scan).
@@ -25,6 +29,7 @@
  * Built position independent (-mpcrel); mkimage.py checks it links identically at two addresses. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16;
 #include "bootcfg.h"
+#include "memmap.h"
 #ifdef CHIPSET_AGA
 #define DEF_CHIPSET CS_AGA
 #else
@@ -65,7 +70,8 @@ static u32 scc;            /* SCC base: ch B ctl +0, ch A ctl +2, ch B data +4, 
 static u32 fb, fbrow, fbw, fbh, fbdepth;
 static u32 tc, pgmask;
 static u32 hwinfo[64];
-static u32 handoff[8];
+static struct mm_rec mrec[1];      /* the memory layout (memmap.h) */
+static u32 handoff[12];
 /* the big buffers last in the image (stage2.ld .bss.big): code reaches the rest with 16-bit PC offsets */
 static u8 stack_area[8192] __attribute__((section(".bss.big")));
 static u8 cspec[256 * 8] __attribute__((section(".bss.big")));
@@ -375,6 +381,76 @@ static long set_clut(s16 refnum, int depth, u32 *mode)
 	}
 }
 
+/* AmigaOS's memory in the physical RAM (memmap.h) and the boot tables. final 0: a check before the
+ * video mode is set; final 1: the layout handed over (the frame buffer at its final address).
+ * Test builds: make S2FLAGS=-DMMTOP=n places AmigaOS's memory at the top of RAM with n bytes of fast
+ * RAM. Returns nonzero when the RAM cannot hold it. */
+static int mem_layout(const struct cfg *c, int final)
+{
+	struct mm_par par;
+	u32 i, fsz = fbrow * fbh;
+	int e;
+	(void)c;
+	par.chip = 0x00200000u;
+	par.place = MMP_LOW; par.arg = 0; par.rlo = 0; par.rhi = 0xFFFFFFFFu;
+#ifdef MMTOP
+	par.place = MMP_TOP; par.arg = MMTOP;
+#endif
+	par.fb_lo = par.fb_hi = 0;
+	for (i = 0; i < (u32)ck_n && fb < MM_IO; i++)
+		if (fb - ck[2 * i] < ck[2 * i + 1]) { par.fb_lo = fb & ~0xFFFu; par.fb_hi = (fb + fsz + 0xFFFu) & ~0xFFFu; }
+	e = mm_layout(mrec, ck, ck_n, &par);
+	if (e == MME_ALIAS) {
+		puts_("[s2] memory at the top of RAM: the block would lie at the Amiga hardware addresses; placed low\n");
+		par.place = MMP_LOW;
+		e = mm_layout(mrec, ck, ck_n, &par);
+	}
+	if (e || !final) return e;
+	mrec->boot_root = MM_BPHYS(mrec, MM_BOOT_TAB);
+	puts_("[s2] memory: block at $"); hex(mrec->block, 8); puts_(mrec->flags & MMF_TOP ? " (top of RAM)" : "");
+	puts_(", chip RAM "); dec(mrec->chip >> 10); puts_(" KB, $C00000 memory "); dec(mrec->ext >> 10); puts_(" KB\n");
+	for (i = 0; i < mrec->n; i++) {
+		kv("[s2]   $", mrec->x[i].log); kv("-$", mrec->x[i].log + mrec->x[i].len - 1);
+		kv(" <- phys $", mrec->x[i].phys); puts_(" kind "); dec(mrec->x[i].kind); puts_("\n");
+	}
+	return e;
+}
+
+/* The handoff page (HWINFO at 0, the layout record at $C00) and the boot tables as the block gets
+ * them, built in the room after the payload file (stage 1 allocates it with the payload: the Mac
+ * profile's buffers, free again here): 4 KB page, then the 16 KB tables (512-aligned). */
+static void handoff_build(u32 room, u32 *page, u32 *tab)
+{
+	struct mm_tab t;
+	u32 i, *p = (u32 *)((room + 511) & ~511u);
+	for (i = 0; i < 1024; i++) p[i] = 0;
+	mm_tab_init(&t, (u32)(p + 1024), mrec->boot_root, MM_FULL_TAB - MM_BOOT_TAB);
+	if (mm_build(&t, mrec, 0, 0)) halt("boot tables do not fit (memmap.h)");
+	for (i = 0; i < 64; i++) p[i] = hwinfo[i];
+	for (i = 0; i < sizeof *mrec / 4; i++) p[(MM_REC_ADDR - MM_HANDOFF) / 4 + i] = ((u32 *)mrec)[i];
+	*page = (u32)p; *tab = (u32)(p + 1024);
+}
+
+/* The payload buffer (stage 2, cartridge and Kickstart images, the boot tables) must not lie in the
+ * block that takeover fills: then takeover first moves it to a range clear of both and goes on
+ * there. Returns that move's distance (0: no overlap). */
+static u32 relocation(u32 base, u32 len)
+{
+	u32 b = mrec->block, be = b + MM_BLOCK_SIZE, s, i;
+	if (base + len <= b || base >= be) return 0;
+	for (i = (u32)ck_n; i-- > 0;) {
+		u32 cs = ck[2 * i], ce = cs + ck[2 * i + 1];
+		if (ce > MM_IO) ce = MM_IO;
+		if (ce - cs < len) continue;
+		s = (ce - len) & ~0xFFFu;
+		if (s >= be || s + len <= b) if (s >= base + len || s + len <= base) return s - base;
+		s = be;
+		if (s >= cs && s + len <= ce && s >= base + len) return s - base;
+	}
+	halt("no RAM to move the payload buffer to (it overlaps the block)");
+	return 0;
+}
+
 void stage2_main(u32 base, u32 scsi_id)
 {
 	struct hdr *h = (struct hdr *)base;
@@ -445,8 +521,6 @@ void stage2_main(u32 base, u32 scsi_id)
 
 	if (cpu != 4) halt("not a 68040 (CPUFlag != 4)");
 	if (h->ks_len != 0x80000 || !h->cart_len) halt("payload header is wrong");
-	if ((ram ? ram : LM32(0x108)) < 0x01000000) halt("needs at least 16 MB of RAM (Kickstart lives at $F80000)");
-	if (base + h->alloc > 0x00A00000) halt("payload buffer is above $A00000 (would be overwritten)");
 	ok = identity(base, h->alloc) && identity((u32)stack_area, sizeof stack_area) && identity((u32)handoff, sizeof handoff);
 	if (!ok) halt("loader memory is not identity mapped; cannot switch the MMU off here");
 	{
@@ -472,9 +546,8 @@ void stage2_main(u32 base, u32 scsi_id)
 		}
 		puts_(", total "); dec(tot >> 10); puts_(" KB\n");
 		if (ck_over) { puts_("[s2] WARNING: more than 8 RAM chunks, "); dec((u32)ck_over); puts_(" not handed over\n"); }
-		if (!ck_n || ck[0] != 0 || ck[1] < 0x01000000)
-			halt("physical RAM does not cover $000000-$FFFFFF (cartridge and Kickstart live there)");
 	}
+	if (mem_layout(&cfg, 0)) halt("RAM too small for chip RAM and the 1 MB block (memmap.h)");
 	/* video mode after the checks: a halt above leaves the Mac as it was */
 	{
 		u32 i2;
@@ -484,6 +557,7 @@ void stage2_main(u32 base, u32 scsi_id)
 		puts_(" row "); dec(fbrow); puts_("\n");
 	}
 	fb = phys(fb);
+	if (mem_layout(&cfg, 1)) halt("RAM too small for chip RAM and the 1 MB block (memmap.h)");
 	band(1);
 
 	{
@@ -549,13 +623,20 @@ void stage2_main(u32 base, u32 scsi_id)
 
 	handoff[0] = base + h->cart_off; handoff[1] = h->cart_len;
 	handoff[2] = base + h->ks_off;   handoff[3] = h->ks_len;
-	handoff[4] = (u32)hwinfo;
 	handoff[5] = ((u32)stack_area + sizeof stack_area) & ~15u;
+	handoff[6] = mrec->block;
+	handoff[8] = relocation(base, (h->alloc + 15) & ~15u);
+	handoff[9] = base;
+	handoff[10] = (h->alloc + 15) & ~15u;
+	handoff[11] = mrec->boot_root;
 
 	puts_("[s2] takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches+MMU off,\n");
-	puts_("[s2]   cart -> $F00000, Kickstart 40.063 -> $F80000, jump $F800D2. Next lines come from the cartridge.\n");
+	if (handoff[8]) { kv("[s2]   payload buffer moved to $", base + handoff[8]); puts_(" (it overlaps the block),\n"); }
+	kv("[s2]   cartridge, tables, handoff page and Kickstart 40.063 -> block at $", mrec->block);
+	puts_(", MMU on, jump $F800D2. Next lines come from the cartridge.\n");
 	band(2);
 	if (cfg_button()) hwinfo[22] |= 2;       /* Mac mouse button down at takeover: the cartridge starts with it down */
+	handoff_build(base + ((h->file_len + 15) & ~15u), &handoff[4], &handoff[7]);
 	__asm__ volatile("ori.w #0x0700,%%sr" ::: "memory");
 	LM8(via1 + vIER) = 0x7F; LM8(via1 + vIFR) = 0x7F;
 	LM8(via2 + vIER) = 0x7F; LM8(via2 + vIFR) = 0x7F;

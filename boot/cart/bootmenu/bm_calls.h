@@ -9,7 +9,7 @@
 #define BM_CALLS_H
 struct fdfile;
 #define BMC_MAGIC   0x424D4354              /* 'BMCT' */
-#define BMC_VERSION 1
+#define BMC_VERSION 2                       /* 2: struct mem_info with the physical parts (vecs.c) */
 struct bm_calls {
 	unsigned int   magic;
 	unsigned short version, size;
