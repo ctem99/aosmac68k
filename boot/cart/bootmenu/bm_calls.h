@@ -24,9 +24,9 @@ struct bm_calls {
 	int  *chip_set;                         /* chip.c: chip set presented, 0 OCS, 1 ECS, 2 AGA */
 	volatile unsigned char *joy_on;         /* adb.c: joystick layer on */
 	int  (*adb_from_amiga)(unsigned char raw);
-	void *mem_info;                         /* vecs.c struct mem_info: the Memory page figures */
+	void *mem_info;                         /* vecs.c struct mem_info: the Memory Options figures */
 	int  (*diag_run)(unsigned char *res);   /* diagrun.c: Hardware Diagnostic */
-	int  (*fd_menu_info)(int u, char *name, int len);      /* floppy/trackdisk.c: the Floppy page */
+	int  (*fd_menu_info)(int u, char *name, int len);      /* floppy/trackdisk.c: Floppy Options */
 	void (*fd_menu_eject)(int u);
 	void (*fd_menu_protect)(int u, int wp);
 	int  (*fd_load_scsi)(int u, int id, int wp);

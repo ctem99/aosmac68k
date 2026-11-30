@@ -1,6 +1,6 @@
 /* Mac.card: Picasso96 board driver for the Mac framebuffer of the aos31mac68k port.
  * A dumb frame buffer with one fixed mode: the resolution and depth the Mac video runs in (set by the
- * boot loader through the Mac's video driver, Display Mode on the Hardware page; qemu -kernel: -g):
+ * boot loader through the Mac's video driver, Display Mode in Hardware Options; qemu -kernel: -g):
  * 8 bits CLUT (RGBFB_CLUT), 16 bits x1555 big endian (RGBFB_R5G5B5, ModeInfo depth 15, HICOLOR) or
  * 32 bits xRGB (RGBFB_A8R8G8B8, depth 32, TRUEALPHA), as uaegfx (WinUAE picasso96.cpp FillBoardInfo)
  * files its modes. The Mac's video driver is gone after the takeover, so the board has no other mode. The cartridge exports the framebuffer in RTGINFO (cart/vecs.c); the card

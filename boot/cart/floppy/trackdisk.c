@@ -488,7 +488,7 @@ int fd_load_scsi(int u, int id, int wp)
 	return e;
 }
 
-/* Early Startup Control (cart/bootmenu/, the Floppy page): the disk of unit u; flags bit 0 drive
+/* Early Startup Control (cart/bootmenu/, Floppy Options): the disk of unit u; flags bit 0 drive
  * present, bit 1 disk inserted, bit 2 write protected, name: up to len - 1 characters */
 int fd_menu_info(int u, char *name, int len)
 {

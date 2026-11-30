@@ -16,7 +16,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              against tests/ref/wb_rom.ppm.gz, S:Boot.log on the boot partition with the console text
   wb_bench   bench: Workbench with Mac.card, no Alert or exception, screen against tests/ref/wb_bench
   menu       rom: Early Startup Control opened with the mouse button held (the menu module read from
-             the boot disk first); Hardware, Picasso96 Disabled, Memory (16 MB, Use),
+             the boot disk first); Hardware Options, Picasso96 Disabled, Memory Options (16 MB, Use),
              Use, Boot; after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM
              limit, the fast RAM total is 16 MB, and no SetSwitch follows; then a boot disk without
              the module (module table cleared) with the button held: the log line, DH0 boots
@@ -42,7 +42,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
              writes); then C:Floppy, bench/fdtest (trackdisk.device commands, DOS on DF1:), the disk
              written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
-  fdmenu     rom: Early Startup Control, Floppy: 4 Drives, file picker (Folder, Subdirectories,
+  fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
 """
@@ -209,14 +209,14 @@ def t_menu(args, d):
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
         check(q.wait_log(r'\[bootmenu\] menu module: \d+ bytes from block \d+\n', 5, start=n), 'Not loaded: menu module')
         q.mouse_button(0); time.sleep(2)
-        check(q.click(320, 213, shot), 'Not clicked: Hardware')
+        check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
         check(q.click(448, 173, shot), 'Not clicked: Picasso96 Disabled')
-        # Memory (64 MB: Maximum 57.75 MB, tiers 16 MB and 8 MB); Picasso96 Disabled is kept
-        check(q.click(357, 185, shot), 'Not clicked: Memory')
+        # Memory Options (64 MB: Maximum 57.75 MB, tiers 16 MB and 8 MB); Picasso96 Disabled is kept
+        check(q.click(357, 185, shot), 'Not clicked: Memory Options...')
         time.sleep(1)
         check(q.click(459, 111, shot), 'Not clicked: Memory 16 MB')
-        check(q.click(111, 355, shot), 'Not clicked: Use (Memory)')
+        check(q.click(111, 355, shot), 'Not clicked: Use (Memory Options)')
         time.sleep(1)
         check(q.click(111, 355, shot), 'Not clicked: Use')
         time.sleep(1)
@@ -639,7 +639,7 @@ def t_floppy(args, d):
 
 
 def t_fdmenu(args, d):
-    """Early Startup Control, Hardware, Floppy: 4 Drives; DF0: Image File... opens
+    """Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File... opens
     the file picker, which searches the Folder Floppies (hw.adf on DH0:, blank.adf on the Mac's HFS
     boot partition), then with Subdirectories (also Floppies/Games/sub.adf), then the Whole Disk
     (also far.adf in the root); hw.adf is chosen. DF1: Image File... searches the Whole Disk again
@@ -672,9 +672,9 @@ def t_fdmenu(args, d):
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
         q.mouse_button(0); time.sleep(2)
-        check(q.click(320, 213, shot), 'Not clicked: Hardware')
+        check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
-        check(q.click(215, 314, shot), 'Not clicked: Floppy')
+        check(q.click(215, 314, shot), 'Not clicked: Floppy Options...')
         time.sleep(3)
         check(q.click(98, 216, shot), 'Not clicked: 4 Drives')
         n = len(q.log())
@@ -705,14 +705,14 @@ def t_fdmenu(args, d):
         check(q.wait_log(r'picked blank\.adf', 10, start=n), 'Not chosen: blank.adf')
         time.sleep(1)
         q.screendump(os.path.join(d, 'floppy_options.ppm'))
-        check(q.click(319, 355, shot), 'Not clicked: Save (Floppy)')
+        check(q.click(319, 355, shot), 'Not clicked: Save (Floppy Options)')
         check(q.wait_log(r'DF0: DH0:Floppies/hw\.adf', 20), 'Not loaded: DF0: from DH0:Floppies/hw.adf')
         check(q.wait_log(r'DF1: Mac:Floppies/blank\.adf', 20), 'Not loaded: DF1: from the HFS Floppies folder')
         ms = q.wait_log(r'settings saved to block (\d+)', 20)
         check(ms, 'Not saved: settings')
         sblk = int(ms.group(1))
         time.sleep(1)
-        check(q.click(111, 355, shot), 'Not clicked: Use (Hardware)')
+        check(q.click(111, 355, shot), 'Not clicked: Use (Hardware Options)')
         time.sleep(1)
         start = len(q.log())
         check(q.click(165, 355, shot), 'Not clicked: Boot')

@@ -100,12 +100,12 @@ inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images w
 
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
 button state over in HWINFO[22]): the fork of Kickstart 3.1's Early Startup Control (cart/bootmenu/,
-built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module) opens. Its own pages are unchanged; added: Hardware (Chip Set Original/Enhanced/AGA, Memory: the
-setting in effect and the Memory button, Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
-video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory
-(reached from Hardware; Use and Save return there), Joystick (keyboard joystick on port 2:
+built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module) opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/Enhanced/AGA, Memory: the
+setting in effect and Memory Options..., Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
+video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory Options
+(reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
-lowlevel.library ReadJoyPort is redirected for port 1) and Serial (debug console, default
+lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
 baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
 them. Save also writes them to the reserved last block of the AOS31_Payload partition (bootcfg.h),
 which stage 2 reads at every Mac startup. Display Mode takes effect there: stage 2 sets the depth
@@ -140,7 +140,7 @@ The menu is a module on the boot disk, not part of the cartridge:
   An entry is only added at the end, and BMC_VERSION counts up with it.
   A module refuses a table older than its own version.
 
-The Memory page shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
+Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
 of that RAM by address: chip RAM $0-$1FFFFF, the fast RAM ranges, and the reserved ranges (CIA space
 $A00000-$BFFFFF, clock and custom chips $DC0000-$DFFFFF, reserved $E00000-$E7FFFF, autoconfig space
@@ -179,7 +179,7 @@ There is no floppy hardware; DF0:-DF3: are disk images of 880 KB (ADF, 901120 by
   protection) counts the change counter and runs the change interrupts at once.
 - Kickstart's disk.resource stays. It reads the drive IDs from the emulated lines, strap mounts DFn:
   for each drive, and trackdisk.device allocates a unit with AllocUnit as Kickstart's does.
-- Drives: DF0: and DF1: unless the Floppy page says otherwise (HWINFO[17] bits 20-22: 1-4 drives;
+- Drives: DF0: and DF1: unless Floppy Options says otherwise (HWINFO[17] bits 20-22: 1-4 drives;
   0 = 2; settings block version 3 [14] bits 4-6).
 - Programs that drive the hardware themselves (trackloaders) find the lines and Paula's disk DMA
   (cart/floppy/drive.c). CIA-B PRB /MTR, /SELn, /SIDE, DIR and /STEP move the heads; CIA-A PRA /RDY
@@ -216,7 +216,7 @@ Before DOS runs there is no filesystem, so an image reaches the drives in one of
   can switch the images of removable drives between starts). macscsi.device does not mount such
   disks. At a Mac startup the RomTag "trackdisk images" (priority 5, after macscsi.device and before
   strap mounts DFn:) reads them into the drives from DF0: on, in SCSI ID order.
-- Early Startup Control ▸ Hardware ▸ Floppy: Drives (1-4, used at the next start;
+- Early Startup Control ▸ Hardware Options ▸ Floppy Options...: Drives (1-4, used at the next start;
   saved with Save) and per drive DF0:-DF3: the disk in it, No Disk, the image of a SCSI disk of 1760
   blocks, or Image File..., which opens the file picker "Floppy Disk Images". The picker lists files
   named .adf or of 901120 bytes (name, size, the volume and drawer) on the boot partition (the first
@@ -230,7 +230,7 @@ Before DOS runs there is no filesystem, so an image reaches the drives in one of
   nodes; an HFS file in at most 3 extents). The picker (FilePick in cart/bootmenu/bootmenu.c) takes a
   title, a default folder and a file test, for other lists of files later. Write Protected. A disk
   from a file that was written to goes back into its file in place (the same blocks): on HFS whenever
-  it leaves the drive, on FFS while DOS does not run (the Floppy page, the next start after a
+  it leaves the drive, on FFS while DOS does not run (Floppy Options, the next start after a
   ColdReboot); afterwards C:Floppy writes it back through DOS (its name is the DOS path, e.g.
   DH0:Floppies/game.adf). OFS files are read only. fdf_blocks() gives a file's block list in file
   order for block I/O on files in place.
@@ -391,7 +391,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 |---|---|---|
 | wb_rom | Mac ROM, single image | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_rom.ppm.gz (1 % of the pixels, title bar masked), S:Boot.log starts with the cartridge's first line and holds every console line |
 | wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
-| menu | Mac ROM | mouse button held: Early Startup Control; Hardware, Picasso96 Disabled, Memory, 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
+| menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Memory Options..., 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
 | sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
 | serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS |
 | joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
@@ -405,7 +405,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | diag | Mac ROM | Early Startup Control, Hardware Diagnostic...: the page, Diagnostics.txt with every section and no RAM test error, Diagnostics.bin records |
 | snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
-| fdmenu | Mac ROM | Early Startup Control, Hardware, Floppy: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
+| fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in

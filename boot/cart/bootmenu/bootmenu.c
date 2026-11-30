@@ -5,9 +5,9 @@
  * its RomTag for this start, and calls bm_main with its call table (bm_calls.h). Unchanged: its
  * pages, functions and the KickTag/ColdReboot mechanism. Changed: the left mouse button alone opens
  * it (the Mac has one button), the main page holds three more buttons, and three pages were added
- * in the same style: Hardware (chip set, memory, Picasso96), Memory (reached from
- * Hardware: installed RAM and the fast RAM limit), Joystick (cart/adb.c joystick
- * layer: layer, layout, keys) and Serial (HWINFO[48]); see "aos31mac68k additions". */
+ * in the same style: Hardware Options (chip set, memory, Picasso96), Memory Options (reached from
+ * Hardware Options: installed RAM and the fast RAM limit), Joystick Options (cart/adb.c joystick
+ * layer: layer, layout, keys) and Serial Options (HWINFO[48]); see "aos31mac68k additions". */
 
 
 /* Define the symbol NO_DIAGNOSTIC to compile a version of this file that
@@ -251,7 +251,7 @@ static const struct TextAttr topazAttr =
 /*****************************************************************************/
 
 
-static BOOL joyPage;        /* aos31mac68k: the Joystick page is up (raw keys assign keys) */
+static BOOL joyPage;        /* aos31mac68k: the Joystick Options page is up (raw keys assign keys) */
 
 #define WIDTH  640
 #define HEIGHT 200
@@ -295,9 +295,9 @@ static BOOL joyPage;        /* aos31mac68k: the Joystick page is up (raw keys as
 #define MSG_DOBOOTNOSTARTUP    "Boot With No Startup-Sequence"
 
 /* aos31mac68k additions, in the wording of the strings above */
-#define MSG_HW                 "Hardware"
-#define MSG_JOY                "Joystick"
-#define MSG_SER                "Serial"
+#define MSG_HW                 "Hardware Options..."
+#define MSG_JOY                "Joystick Options..."
+#define MSG_SER                "Serial Options..."
 #define MSG_HWD                "Hardware Diagnostic..."      /* machine reports, level 2 (cart/diagrun.c) */
 #define MSG_HWD_TITLE          "Hardware Diagnostic"
 #define MSG_HWD_HDR            "Part                    Status"
@@ -308,7 +308,7 @@ static BOOL joyPage;        /* aos31mac68k: the Joystick page is up (raw keys as
 #define MSG_SAVE               "Save"
 #define MSG_ENABLED            "Enabled"
 #define MSG_DISABLED           "Disabled"
-#define MSG_HW_TITLE           "Hardware"
+#define MSG_HW_TITLE           "Hardware Options"
 #define MSG_HW_CHIPSET         "Chip Set"
 #define MSG_HW_ORIGINAL        "Original"
 #define MSG_HW_ECS             "Enhanced"
@@ -316,9 +316,9 @@ static BOOL joyPage;        /* aos31mac68k: the Joystick page is up (raw keys as
 #define MSG_HW_MEMORY          "Memory"
 #define MSG_HW_MAXIMUM         "Maximum"
 #define MSG_HW_CHIPONLY        "Chip Only"
-#define MSG_HW_MEMOPT          "Memory"
-#define MSG_HW_FLOPPY          "Floppy"
-#define MSG_FD_TITLE           "Floppy"
+#define MSG_HW_MEMOPT          "Memory Options..."
+#define MSG_HW_FLOPPY          "Floppy Options..."
+#define MSG_FD_TITLE           "Floppy Options"
 #define MSG_FD_DRIVES          "Drives"
 #define MSG_FD_NODISK          "No Disk"
 #define MSG_FD_NODRIVE         "No Drive"
@@ -337,7 +337,7 @@ static BOOL joyPage;        /* aos31mac68k: the Joystick page is up (raw keys as
 #define MSG_PK_NONE            "Nothing found"
 #define MSG_PK_STOPPED         "Search stopped after %ld seconds, %ld found: choose a Folder"
 #define MSG_PK_FULL            "Search stopped at %ld found: choose a Folder"
-#define MSG_MEM_TITLE          "Memory"
+#define MSG_MEM_TITLE          "Memory Options"
 #define MSG_MEM_INSTALLED      "Installed RAM"
 #define MSG_MEM_MAXIMUM        "Maximum (%s)"
 #define MSG_MEM_CUSTOM         "Custom"
@@ -367,7 +367,7 @@ static BOOL joyPage;        /* aos31mac68k: the Joystick page is up (raw keys as
 #define MSG_HW_DISPLAY         "Display Mode"
 #define MSG_HW_MACMODE         "Mac Default"
 #define MSG_HW_DISPLAY_INFO    "(Display Mode: used at the next Mac startup after Save)"
-#define MSG_JOY_TITLE          "Joystick"
+#define MSG_JOY_TITLE          "Joystick Options"
 #define MSG_JOY_LAYER          "Layer"
 #define MSG_JOY_LAYOUT         "Layout"
 #define MSG_JOY_1BUTTON        "1 Button"
@@ -378,7 +378,7 @@ static BOOL joyPage;        /* aos31mac68k: the Joystick page is up (raw keys as
 #define MSG_JOY_KEYPAD         "Keypad Keys"
 #define MSG_JOY_CURSOR         "Cursor Keys"
 #define MSG_JOY_DEFAULTS       "Defaults"
-#define MSG_SER_TITLE          "Serial"
+#define MSG_SER_TITLE          "Serial Options"
 #define MSG_SER_CONSOLE        "Debug Console"
 #define MSG_SER_BAUD           "Baud Rate"
 
@@ -438,7 +438,7 @@ static BOOL joyPage;        /* aos31mac68k: the Joystick page is up (raw keys as
 #define FD_CANCEL_ID          62
 #define FD_DRIVES_ID          63
 #define FD_DISK_ID            64      /* 64-67: DF0:-DF3: */
-#define FD_HW_ID              68      /* Hardware: Floppy */
+#define FD_HW_ID              68      /* Hardware Options: Floppy Options... */
 #define FD_WPROT_ID           69
 #define PICK_USE_ID           80      /* file picker (FilePick) */
 #define PICK_CANCEL_ID        81
@@ -1068,7 +1068,7 @@ ULONG            i;
 
 /*****************************************************************************/
 
-/* aos31mac68k additions: the Hardware, Joystick and Serial pages. They edit the
+/* aos31mac68k additions: Hardware Options, Joystick Options and Serial Options. They edit the
  * cartridge's settings in the handoff page HWINFO ($F7F000, stage2.c / bootcfg.h / cart/vecs.c
  * boot_settings), which a ColdReboot keeps; like the Display Options above they take effect with the
  * ColdReboot that ends this menu. "Save" also writes them to the settings block of the boot disk
@@ -1122,7 +1122,7 @@ ULONG i, n = 1, act = 0, m;
     return act;
 }
 
-/* Memory: the cartridge's memory figures (cart/vecs.c struct mem_info, same layout, filled by
+/* Memory Options: the cartridge's memory figures (cart/vecs.c struct mem_info, same layout, filled by
  * add_fast_ram) and the fast RAM limit HWINFO[18] ($FFFFFFFF all, 0 chip RAM only, else bytes, exec's
  * $C00000 memory counted first: vecs.c patch_extmem). Choices: Maximum (all fast RAM the reserved
  * ranges leave), two tiers below it (the largest power of two not above half and not above a quarter
@@ -1138,7 +1138,7 @@ struct mem_info
 
 #define MEM_LINES 72
 #define MEM_TIER_MIN 0x00100000
-static BOOL           hwKept;               /* Hardware choices kept over Memory */
+static BOOL           hwKept;               /* Hardware Options choices kept over Memory Options */
 static ULONG          hwKeep[3];
 static struct MinList memList;
 static struct Node    memNodes[MEM_LINES];
@@ -1191,7 +1191,7 @@ ULONG p = 1;
     return p;
 }
 
-static VOID MemSummary(char *out)           /* the setting in effect, for Hardware */
+static VOID MemSummary(char *out)           /* the setting in effect, for Hardware Options */
 {
 ULONG l = hwValid() ? HWINFO[18] : 0xFFFFFFFF;
 
@@ -1443,7 +1443,7 @@ char  sum[24];
                                       GTMX_Active,     hwKept ? hwKeep[0] : hwChip(),
                                       TAG_DONE);
 
-    /* Memory: the setting in effect and the button of its page (Memory) */
+    /* Memory: the setting in effect and the button of its page (Memory Options) */
     PutText(gd,MSG_HW_MEMORY,290,69,-1,2);
     MemSummary(sum);
     PutText(gd,sum,290,85,-1,1);
@@ -1815,7 +1815,7 @@ static int AdfTest(const char *name, int n, unsigned int size)
 }
 static const struct PickSpec adfPick = { 0, MSG_PK_ADF, "Floppies", AdfTest };
 
-/* Floppy (cart/floppy/): the number of drives (HWINFO[17] bits 20-22, bootcfg.h; used at the
+/* Floppy Options (cart/floppy/): the number of drives (HWINFO[17] bits 20-22, bootcfg.h; used at the
  * next start, when disk.resource reads the drive IDs) and the disk in each drive: the one in it, No
  * Disk, the image of a SCSI disk of 1760 blocks (trackdisk.c fd_scsi_images) or an ADF file of a
  * Floppies drawer (floppy/adffile.c: the boot partition, the Mac's HFS boot partition); Write Protected.
@@ -2000,7 +2000,7 @@ ULONG c = 0, p = 0, d = 0;
     HWINFO[17] = (HWINFO[17] & ~0x30103) | (c + 1) | (p ? 0x100 : 0) | 0x20000;
 }
 
-/* The Memory button leaves the Hardware page: its choices not yet in use are kept for its
+/* Memory Options... leaves the Hardware Options page: its choices not yet in use are kept for its
  * return (HwPage) */
 static VOID HwKeep(struct GlobalData *gd)
 {
