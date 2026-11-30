@@ -71,11 +71,12 @@ static u32 ex(void *sys, int off, u32 d0, u32 d1, u32 a0, u32 a1)
 	return lvocall(sys, off, r);
 }
 
-static void wait_lines(u32 n)                       /* VHPOSR line counter (moves every VIA tick) */
+/* the beam's line, V8 from VPOSR bit 0 and V7-V0 from VHPOSR: 0-311 in a PAL frame (HRM "Beam position") */
+static u32 beam_line(void) { u32 l = CUSTL(0x004); return ((l >> 8) & 0x1FF); }   /* one read: V8 and V7-V0 together */
+static void wait_lines(u32 n)                       /* line counter (moves every VIA tick), across the frame end */
 {
-	u32 seen = 0;
-	u16 last = CUST(0x006) >> 8;
-	while (seen < n) { u16 v = CUST(0x006) >> 8; if (v != last) { seen += (u16)(v - last) & 0xFF; last = v; } }
+	u32 seen = 0, last = beam_line();
+	while (seen < n) { u32 v = beam_line(); if (v != last) { seen += v > last ? v - last : v + 312 - last; last = v; } }
 }
 static void step(int out)
 {

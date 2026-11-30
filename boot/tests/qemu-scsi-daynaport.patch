@@ -1,0 +1,475 @@
+qemu 11.1.2 (hw/scsi): device scsi-daynaport, a DaynaPORT SCSI/Link network adapter as BlueSCSI v2
+emulates it (Wi-Fi bridge), on a qemu net backend: -netdev user,id=n0 -device
+scsi-daynaport,scsi-id=4,netdev=n0. Commands and data formats in the header of
+hw/scsi/scsi-daynaport.c. Used by the net/ programs (daynaport.device). Apply with patch -p1;
+tests/build_qemu.sh applies every patch of tests/.
+
+--- a/hw/scsi/meson.build	2026-09-29 16:33:20
++++ b/hw/scsi/meson.build	2026-11-30 17:31:57
+@@ -9,6 +9,7 @@
+   'scsi-generic.c',
+ ))
+ scsi_ss.add(when: 'CONFIG_ESP', if_true: files('esp.c'))
++scsi_ss.add(when: 'CONFIG_SCSI_DAYNAPORT', if_true: files('scsi-daynaport.c'))
+ scsi_ss.add(when: 'CONFIG_ESP_PCI', if_true: files('esp-pci.c'))
+ scsi_ss.add(when: 'CONFIG_LSI_SCSI_PCI', if_true: files('lsi53c895a.c'))
+ scsi_ss.add(when: 'CONFIG_NCR710_SCSI', if_true: files('ncr53c710.c', 'lasi_ncr710.c'))
+--- a/hw/scsi/Kconfig	2026-09-29 16:33:20
++++ b/hw/scsi/Kconfig	2026-11-30 17:31:57
+@@ -34,6 +34,11 @@
+     bool
+     select SCSI
+ 
++config SCSI_DAYNAPORT
++    bool
++    default y
++    depends on SCSI
++
+ config ESP_PCI
+     bool
+     default y if PCI_DEVICES
+--- a/hw/scsi/scsi-daynaport.c	1970-01-01 02:00:00
++++ b/hw/scsi/scsi-daynaport.c	2026-11-30 17:32:32
+@@ -0,0 +1,442 @@
++/*
++ * DaynaPORT SCSI/Link network adapter, as emulated by BlueSCSI v2 (Wi-Fi bridge on a Pico W)
++ *
++ * Behaviour follows BlueSCSI-v2 lib/SCSI2SD/src/firmware/network.c (scsiNetworkCommand,
++ * scsiNetworkEnqueue) and network.h; inquiry data from src/BlueSCSI_config.h DRIVEINFO_NETWORK
++ * and lib/SCSI2SD/src/firmware/inquiry.c (peripheral type 3 = processor).  The Wi-Fi side is a
++ * qemu net backend (e.g. -netdev user).  Commands:
++ *   08 READ(6)   cdb[3..4] allocation length, cdb[5] bit 6 = more than one packet per command.
++ *                Per packet a 6-byte header (length BE, 0, 0, 0, flags 0x10 = more follow)
++ *                then the frame padded to 60 bytes plus a 4-byte CRC32 (little endian).
++ *                Nothing queued: 6 zero bytes.
++ *   09           MAC address + three 32-bit counters (18 bytes)
++ *   0A WRITE(6)  cdb[5] = 0: one frame of cdb[3..4] bytes; otherwise 4-byte length preambles
++ *   0C 1A 80     ignored;  0D add multicast (data out);  0E cdb[5] bit 7 = enable interface
++ *   40           set MAC (6 bytes out, ignored);  1C Wi-Fi sub-commands in cdb[1] (01 scan,
++ *                02 scan complete, 03 scan results, 04 info, 05 join)
++ *   Any other command completes with GOOD status and no data, as on BlueSCSI.
++ *
++ * Usage: -netdev user,id=n0 -device scsi-daynaport,scsi-id=4,netdev=n0[,mac=..][,ssid=..]
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qemu/module.h"
++#include "qemu/cutils.h"
++#include "hw/scsi/scsi.h"
++#include "scsi/constants.h"
++#include "hw/core/qdev-properties.h"
++#include "net/net.h"
++#include "qom/object.h"
++
++#define TYPE_SCSI_DAYNAPORT "scsi-daynaport"
++OBJECT_DECLARE_SIMPLE_TYPE(DaynaPortState, SCSI_DAYNAPORT)
++
++#define DP_QUEUE      20      /* NETWORK_PACKET_QUEUE_SIZE */
++#define DP_PKT_MAX    1520    /* NETWORK_PACKET_MAX_SIZE */
++#define DP_SCSI_MAX   1524    /* DAYNAPORT_SCSI_PACKET_MAX */
++#define DP_BUF        8192
++#define DP_WIFI_ENTRY 74      /* struct wifi_network_entry */
++#define DP_WIFI_JOIN  130     /* struct wifi_join_request */
++
++struct DaynaPortState {
++    SCSIDevice qdev;
++    NICState *nic;
++    NICConf conf;
++    char *ssid;
++    bool enabled;
++    int rd, wr, count;
++    uint16_t size[DP_QUEUE];
++    uint8_t pkt[DP_QUEUE][DP_PKT_MAX];
++    uint64_t rx_frames, tx_frames, rx_dropped;
++};
++
++typedef struct DaynaPortReq {
++    SCSIRequest req;
++    uint32_t len;             /* data phase length */
++    bool out_started;
++    uint8_t buf[DP_BUF];
++} DaynaPortReq;
++
++static uint32_t dp_crc32(const uint8_t *p, size_t n)
++{
++    uint32_t crc = ~0u;
++    while (n--) {
++        crc ^= *p++;
++        for (int k = 0; k < 8; k++) {
++            crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1));
++        }
++    }
++    return ~crc;
++}
++
++static bool dp_can_receive(NetClientState *nc)
++{
++    DaynaPortState *s = qemu_get_nic_opaque(nc);
++    /* disabled: frames are taken and dropped (BlueSCSI does not queue them) */
++    return !s->enabled || s->count < DP_QUEUE;
++}
++
++static ssize_t dp_receive(NetClientState *nc, const uint8_t *buf, size_t size)
++{
++    DaynaPortState *s = qemu_get_nic_opaque(nc);
++    uint8_t *p;
++    size_t len = size;
++    uint32_t crc;
++
++    if (!s->enabled) {
++        return size;
++    }
++    if (len + 4 > DP_PKT_MAX) {
++        s->rx_dropped++;
++        return size;
++    }
++    if (s->count >= DP_QUEUE) {
++        return 0;               /* queued by the net layer until the guest reads */
++    }
++    p = s->pkt[s->wr];
++    memcpy(p, buf, len);
++    if (len < 60) {             /* the host reads frames of at least 64 bytes */
++        memset(p + len, 0, 60 - len);
++        len = 60;
++    }
++    crc = dp_crc32(p, len);
++    p[len] = crc;
++    p[len + 1] = crc >> 8;
++    p[len + 2] = crc >> 16;
++    p[len + 3] = crc >> 24;
++    s->size[s->wr] = len + 4;
++    s->wr = (s->wr + 1) % DP_QUEUE;
++    s->count++;
++    s->rx_frames++;
++    return size;
++}
++
++static void dp_send(DaynaPortState *s, const uint8_t *buf, size_t len)
++{
++    if (len > DP_PKT_MAX) {
++        len = DP_PKT_MAX;
++    }
++    s->tx_frames++;
++    qemu_send_packet(qemu_get_queue(s->nic), buf, len);
++}
++
++static void dp_wifi_entry(DaynaPortState *s, uint8_t *e)
++{
++    memset(e, 0, DP_WIFI_ENTRY);
++    pstrcpy((char *)e, 64, s->ssid ? s->ssid : "qemu");
++    memcpy(e + 64, s->conf.macaddr.a, 6);       /* bssid */
++    e[70] = (uint8_t)-40;                       /* rssi */
++    e[71] = 6;                                  /* channel */
++    e[72] = 1;                                  /* WIFI_NETWORK_FLAG_AUTH */
++}
++
++static int32_t dp_send_command(SCSIRequest *req, uint8_t *cdb)
++{
++    DaynaPortReq *r = DO_UPCAST(DaynaPortReq, req, req);
++    DaynaPortState *s = SCSI_DAYNAPORT(req->dev);
++    uint32_t size = (cdb[3] << 8) | cdb[4];
++    uint8_t *b = r->buf;
++
++    r->len = 0;
++    r->out_started = false;
++    switch (cdb[0]) {
++    case TEST_UNIT_READY:
++        break;
++    case REQUEST_SENSE:
++        memset(b, 0, 18);
++        b[0] = 0x70;
++        b[7] = 10;
++        r->len = MIN(cdb[4], 18);
++        break;
++    case INQUIRY:
++        memset(b, 0, 36);
++        b[0] = TYPE_PROCESSOR;
++        b[2] = 0x01;
++        b[3] = 0x01;
++        b[4] = 36 - 5;
++        memcpy(b + 8, "Dayna   ", 8);
++        memcpy(b + 16, "SCSI/Link       ", 16);
++        memcpy(b + 32, "2.0f", 4);
++        r->len = MIN(cdb[4], 36);
++        break;
++    case 0x08: {                                /* READ(6): receive */
++        bool multi = cdb[5] & 0x40;
++        uint32_t total = 0;
++        if (size == 1) {
++            scsi_req_complete(req, CHECK_CONDITION);
++            return 0;
++        }
++        if (!s->count) {
++            memset(b, 0, 6);
++            r->len = 6;
++            break;
++        }
++        for (bool done = false; !done; ) {
++            uint32_t len = s->size[s->rd];
++            if (total + 6 + len > DP_BUF) {
++                break;
++            }
++            uint8_t *h = b + total;
++            memcpy(h + 6, s->pkt[s->rd], len);
++            s->rd = (s->rd + 1) % DP_QUEUE;
++            s->count--;
++            total += len + 6;
++            done = !s->count;
++            if (!done && !multi) {
++                done = true;
++            }
++            if (!done && total + DP_SCSI_MAX + 6 > size) {
++                done = true;
++            }
++            if (!done && total >= (DP_SCSI_MAX + 6) * 2) {
++                done = true;
++            }
++            h[0] = len >> 8;
++            h[1] = len;
++            h[2] = h[3] = h[4] = 0;
++            h[5] = done ? 0 : 0x10;
++        }
++        r->len = total;
++        qemu_flush_queued_packets(qemu_get_queue(s->nic));
++        break;
++    }
++    case 0x09:                                  /* MAC address and statistics */
++        memset(b, 0, 18);
++        memcpy(b, s->conf.macaddr.a, 6);
++        r->len = 18;
++        break;
++    case 0x0a:                                  /* WRITE(6): send */
++        if (!size) {
++            break;
++        }
++        r->len = MIN(size, DP_BUF);
++        return -(int32_t)r->len;
++    case 0x0d:                                  /* add multicast address */
++        r->len = MIN(size, DP_BUF);
++        if (r->len) {
++            return -(int32_t)r->len;
++        }
++        break;
++    case 0x0e:                                  /* enable / disable */
++        if (cdb[5] & 0x80) {
++            s->enabled = true;
++            s->rd = s->wr = s->count = 0;
++            qemu_flush_queued_packets(qemu_get_queue(s->nic));
++        } else {
++            s->enabled = false;
++        }
++        break;
++    case 0x40:                                  /* set MAC (ignored) */
++        r->len = 6;
++        return -6;
++    case 0x1c:                                  /* Wi-Fi commands */
++        switch (cdb[1]) {
++        case 0x01:                              /* start scan */
++        case 0x02:                              /* scan finished */
++            b[0] = 1;
++            r->len = 1;
++            break;
++        case 0x03:                              /* scan results */
++            if (size < 2) {
++                scsi_req_complete(req, CHECK_CONDITION);
++                return 0;
++            }
++            if (size >= 2 + DP_WIFI_ENTRY) {
++                b[0] = 0;
++                b[1] = DP_WIFI_ENTRY;
++                dp_wifi_entry(s, b + 2);
++                r->len = 2 + DP_WIFI_ENTRY;
++            } else {
++                b[0] = b[1] = 0;
++                r->len = 2;
++            }
++            break;
++        case 0x04:                              /* current network */
++            b[0] = 0;
++            b[1] = DP_WIFI_ENTRY;
++            dp_wifi_entry(s, b + 2);
++            r->len = 2 + DP_WIFI_ENTRY;
++            break;
++        case 0x05:                              /* join */
++            if (size != DP_WIFI_JOIN) {
++                scsi_req_complete(req, CHECK_CONDITION);
++                return 0;
++            }
++            r->len = DP_WIFI_JOIN;
++            return -DP_WIFI_JOIN;
++        }
++        break;
++    default:                                    /* 0C, 1A, 80, anything else */
++        break;
++    }
++    if (!r->len) {
++        scsi_req_complete(req, GOOD);
++    }
++    return r->len;
++}
++
++static void dp_read_data(SCSIRequest *req)
++{
++    DaynaPortReq *r = DO_UPCAST(DaynaPortReq, req, req);
++    uint32_t n = r->len;
++
++    if (n) {
++        r->len = 0;
++        scsi_req_data(req, n);
++    } else {
++        scsi_req_complete(req, GOOD);
++    }
++}
++
++static void dp_write_data(SCSIRequest *req)
++{
++    DaynaPortReq *r = DO_UPCAST(DaynaPortReq, req, req);
++    DaynaPortState *s = SCSI_DAYNAPORT(req->dev);
++    uint8_t *cdb = req->cmd.buf;
++
++    if (!r->out_started) {
++        r->out_started = true;
++        scsi_req_data(req, r->len);
++        return;
++    }
++    if (cdb[0] == 0x0a) {
++        if (cdb[5] == 0) {
++            dp_send(s, r->buf, r->len);
++        } else {
++            uint32_t o = 0;
++            while (o + 4 <= r->len) {           /* [len BE, 0, 0] frame ... [0 0 0 0] */
++                uint32_t n = (r->buf[o] << 8) | r->buf[o + 1];
++                o += 4;
++                if (!n || o + n > r->len) {
++                    break;
++                }
++                dp_send(s, r->buf + o, n);
++                o += n;
++            }
++        }
++    }
++    scsi_req_complete(req, GOOD);
++}
++
++static uint8_t *dp_get_buf(SCSIRequest *req)
++{
++    DaynaPortReq *r = DO_UPCAST(DaynaPortReq, req, req);
++    return r->buf;
++}
++
++static const SCSIReqOps dp_reqops = {
++    .size         = sizeof(DaynaPortReq),
++    .send_command = dp_send_command,
++    .read_data    = dp_read_data,
++    .write_data   = dp_write_data,
++    .get_buf      = dp_get_buf,
++};
++
++static SCSIRequest *dp_alloc_req(SCSIDevice *d, uint32_t tag, uint32_t lun,
++                                 uint8_t *buf, void *hba_private)
++{
++    return scsi_req_alloc(&dp_reqops, d, tag, lun, hba_private);
++}
++
++/* Group 0 CDBs are 6 bytes; the transfer length lives in cdb[3..4] (not the SBC meaning) */
++static int dp_parse_cdb(SCSIDevice *dev, SCSICommand *cmd, uint8_t *buf,
++                        size_t buf_len, void *hba_private)
++{
++    int len = scsi_cdb_length(buf);
++
++    if (len < 0 || len > buf_len) {
++        return -1;
++    }
++    cmd->len = len;
++    memcpy(cmd->buf, buf, len);
++    cmd->lba = -1;
++    cmd->xfer = 0;
++    cmd->mode = SCSI_XFER_NONE;
++    switch (buf[0]) {
++    case INQUIRY:
++    case REQUEST_SENSE:
++        cmd->xfer = buf[4];
++        cmd->mode = SCSI_XFER_FROM_DEV;
++        break;
++    case 0x08:
++    case 0x09:
++    case 0x1c:
++        cmd->xfer = (buf[3] << 8) | buf[4];
++        cmd->mode = SCSI_XFER_FROM_DEV;
++        break;
++    case 0x0a:
++    case 0x0d:
++        cmd->xfer = (buf[3] << 8) | buf[4];
++        cmd->mode = SCSI_XFER_TO_DEV;
++        break;
++    case 0x40:
++        cmd->xfer = 6;
++        cmd->mode = SCSI_XFER_TO_DEV;
++        break;
++    }
++    return 0;
++}
++
++static NetClientInfo dp_net_info = {
++    .type = NET_CLIENT_DRIVER_NIC,
++    .size = sizeof(NICState),
++    .can_receive = dp_can_receive,
++    .receive = dp_receive,
++};
++
++static void dp_realize(SCSIDevice *dev, Error **errp)
++{
++    DaynaPortState *s = SCSI_DAYNAPORT(dev);
++    static const uint8_t zero[6];
++
++    dev->type = TYPE_PROCESSOR;
++    if (!memcmp(s->conf.macaddr.a, zero, 6)) {
++        /* BlueSCSI's default DaynaPORT-compatible MAC (platform_network.cpp defaultMAC) */
++        static const uint8_t dflt[6] = { 0x00, 0x80, 0x19, 0xc0, 0xff, 0xee };
++        memcpy(s->conf.macaddr.a, dflt, 6);
++    }
++    s->nic = qemu_new_nic(&dp_net_info, &s->conf, object_get_typename(OBJECT(dev)),
++                          DEVICE(dev)->id, &DEVICE(dev)->mem_reentrancy_guard, s);
++    qemu_format_nic_info_str(qemu_get_queue(s->nic), s->conf.macaddr.a);
++}
++
++static void dp_unrealize(SCSIDevice *dev)
++{
++    DaynaPortState *s = SCSI_DAYNAPORT(dev);
++    qemu_del_nic(s->nic);
++}
++
++static const Property dp_properties[] = {
++    DEFINE_NIC_PROPERTIES(DaynaPortState, conf),
++    DEFINE_PROP_STRING("ssid", DaynaPortState, ssid),
++};
++
++static void dp_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    SCSIDeviceClass *sc = SCSI_DEVICE_CLASS(klass);
++
++    sc->realize = dp_realize;
++    sc->unrealize = dp_unrealize;
++    sc->alloc_req = dp_alloc_req;
++    sc->parse_cdb = dp_parse_cdb;
++    dc->desc = "DaynaPORT SCSI/Link network adapter (BlueSCSI Wi-Fi)";
++    set_bit(DEVICE_CATEGORY_NETWORK, dc->categories);
++    device_class_set_props(dc, dp_properties);
++}
++
++static const TypeInfo dp_info = {
++    .name          = TYPE_SCSI_DAYNAPORT,
++    .parent        = TYPE_SCSI_DEVICE,
++    .instance_size = sizeof(DaynaPortState),
++    .class_init    = dp_class_init,
++};
++
++static void dp_register_types(void)
++{
++    type_register_static(&dp_info);
++}
++
++type_init(dp_register_types)

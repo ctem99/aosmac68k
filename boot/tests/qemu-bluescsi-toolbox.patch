@@ -1,0 +1,274 @@
+qemu 11.1.2 (hw/scsi/scsi-disk.c): the BlueSCSI v2 Toolbox vendor commands ($D0-$DA, mode page $31)
+on scsi-hd, served from the host directory of the property toolbox-dir:
+-device scsi-hd,...,toolbox-dir=<dir>. Command list in the comment above the handler. Used by
+bench/hwprobe SCSI. Apply with patch -p1; tests/build_qemu.sh applies every patch of tests/.
+
+--- a/hw/scsi/scsi-disk.c
++++ b/hw/scsi/scsi-disk.c
+@@ -112,6 +112,8 @@
+     char *product;
+     char *device_id;
+     char *loadparm;     /* only for s390x */
++    char *toolbox_dir;  /* BlueSCSI Toolbox emulation (scsi-hd) */
++    uint8_t toolbox_debug;
+     bool tray_open;
+     bool tray_locked;
+     /*
+@@ -1125,8 +1127,195 @@
+     memset(outbuf, 0, 8);
+     outbuf[5] = 1; /* CD-ROM */
+     return 8;
++}
++
++
++/*
++ * BlueSCSI v2 Toolbox vendor commands, after the firmware v2026.08.17 (BlueSCSI-v2
++ * src/BlueSCSI_Toolbox.cpp and src/BlueSCSI_Toolbox.h, lib/SCSI2SD/src/firmware/mode.c), served from
++ * the host directory of the "toolbox-dir" property:
++ *   $D0 list / $D2 count the files of that directory (40-byte entries: index, 0 = directory /
++ *       1 = file, name of up to 32 characters + NUL, size as 40 bits big endian; at most 100;
++ *       names starting with '.' are left out),
++ *   $D7 list / $DA count the CD images in its subdirectory CD<id> (files only),
++ *   $D6 CDB[1] = 1: debug flag (1 byte); CDB[1] = 0: set it from CDB[2],
++ *   $D8 next CD (CDB[1] index; accepted, no image switch here),
++ *   $D9 metadata, CDB[1]: 0 device types of IDs 0-7 ($FF = none, 0 fixed, 1 removable, 2 optical,
++ *       5 tape, 6 network), 1 capabilities (API 0, flags 7), 3 working directory ("/shared");
++ *       CDB[8] = allocation length (0 = 8, or 64 for the directory).
++ * Mode page $31 carries the firmware's vendor text while the Toolbox is on.
++ * Entries are sorted by name (the firmware returns FAT directory order).
++ */
++#include <dirent.h>
++#include <sys/stat.h>
++
++#define TOOLBOX_ENTRY 40
++#define TOOLBOX_MAX 100
++
++static int toolbox_name_cmp(const void *a, const void *b)
++{
++    return strcmp(*(char * const *)a, *(char * const *)b);
++}
++
++static int scsi_toolbox_files(const char *dir, bool cd, uint8_t *out, bool list)
++{
++    DIR *d = opendir(dir);
++    struct dirent *e;
++    char *names[TOOLBOX_MAX + 1];
++    int n = 0, i;
++
++    if (!d) {
++        return -1;
++    }
++    while ((e = readdir(d)) != NULL && n < TOOLBOX_MAX) {
++        char path[PATH_MAX];
++        struct stat st;
++        if (!e->d_name[0] || e->d_name[0] == '.') {
++            continue;
++        }
++        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
++        if (stat(path, &st) != 0 || (cd && S_ISDIR(st.st_mode))) {
++            continue;
++        }
++        names[n++] = g_strdup(e->d_name);
++    }
++    closedir(d);
++    qsort(names, n, sizeof(names[0]), toolbox_name_cmp);
++    if (!list) {
++        out[0] = n;
++    }
++    for (i = 0; i < n; i++) {
++        if (list) {
++            char path[PATH_MAX];
++            struct stat st;
++            uint64_t size = 0;
++            uint8_t *p = out + i * TOOLBOX_ENTRY;
++            snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
++            memset(p, 0, TOOLBOX_ENTRY);
++            p[0] = i;
++            p[1] = 1;
++            if (stat(path, &st) == 0) {
++                p[1] = S_ISDIR(st.st_mode) ? 0 : 1;
++                size = st.st_size;
++            }
++            strncpy((char *)p + 2, names[i], 32);
++            p[35] = size >> 32;
++            p[36] = size >> 24;
++            p[37] = size >> 16;
++            p[38] = size >> 8;
++            p[39] = size;
++        }
++        g_free(names[i]);
++    }
++    return list ? n * TOOLBOX_ENTRY : 1;
++}
++
++static uint32_t scsi_toolbox_xfer(const uint8_t *buf)
++{
++    switch (buf[0]) {
++    case 0xD0:
++    case 0xD7:
++        return TOOLBOX_ENTRY * TOOLBOX_MAX;
++    case 0xD2:
++    case 0xDA:
++        return 1;
++    case 0xD6:
++        return buf[1] == 1 ? 1 : 0;
++    case 0xD9:
++        if (buf[1] == 0 || buf[1] == 1) {
++            return buf[8] ? buf[8] : 8;
++        }
++        if (buf[1] == 3) {
++            return buf[8] ? MIN(buf[8], 64) : 64;
++        }
++        return 0;
++    default:
++        return 0;
++    }
++}
++
++static int scsi_toolbox_command(SCSIDiskState *s, SCSIRequest *req, uint8_t *outbuf)
++{
++    uint8_t *cdb = req->cmd.buf;
++    g_autofree char *cddir = g_strdup_printf("%s/CD%d", s->toolbox_dir, s->qdev.id);
++    int i;
++
++    switch (cdb[0]) {
++    case 0xD0:
++    case 0xD2:
++        return scsi_toolbox_files(s->toolbox_dir, false, outbuf, cdb[0] == 0xD0);
++    case 0xD7:
++    case 0xDA:
++        return scsi_toolbox_files(cddir, true, outbuf, cdb[0] == 0xD7);
++    case 0xD6:
++        if (cdb[1] == 1) {
++            outbuf[0] = s->toolbox_debug;
++            return 1;
++        }
++        s->toolbox_debug = cdb[2];
++        return 0;
++    case 0xD8:
++        return 0;
++    case 0xD9:
++        if (cdb[1] == 0) {
++            SCSIBus *bus = scsi_bus_from_device(&s->qdev);
++            for (i = 0; i < 8; i++) {
++                SCSIDevice *d = scsi_device_find(bus, 0, i, 0);
++                uint8_t t = 0xFF;
++                if (d && d->id == i) {
++                    switch (d->type) {
++                    case TYPE_DISK:
++                        t = (object_dynamic_cast(OBJECT(d), "scsi-hd") &&
++                             (DO_UPCAST(SCSIDiskState, qdev, d)->features &
++                              (1 << SCSI_DISK_F_REMOVABLE))) ? 1 : 0;
++                        break;
++                    case TYPE_ROM:
++                        t = 2;
++                        break;
++                    case TYPE_TAPE:
++                        t = 5;
++                        break;
++                    case TYPE_PROCESSOR:
++                        t = 6;
++                        break;
++                    }
++                }
++                outbuf[i] = t;
++            }
++            return MIN(8, cdb[8] ? cdb[8] : 8);
++        }
++        if (cdb[1] == 1) {
++            outbuf[0] = 0;
++            outbuf[1] = 0x07;
++            return MIN(8, cdb[8] ? cdb[8] : 8);
++        }
++        if (cdb[1] == 3) {
++            int len = cdb[8] ? MIN(cdb[8], 64) : 64;
++            strcpy((char *)outbuf, "/shared");
++            return len;
++        }
++        return -1;
++    default:
++        return -1;
++    }
+ }
+ 
++static int scsi_hd_parse_cdb(SCSIDevice *d, SCSICommand *cmd, uint8_t *buf,
++                             size_t buf_len, void *hba_private)
++{
++    SCSIDiskState *s = DO_UPCAST(SCSIDiskState, qdev, d);
++
++    if (s->toolbox_dir && buf[0] >= 0xD0 && buf[0] <= 0xDA && buf_len >= 10) {
++        cmd->len = 10;
++        memcpy(cmd->buf, buf, 10);
++        cmd->lba = -1;
++        cmd->xfer = scsi_toolbox_xfer(buf);
++        cmd->mode = cmd->xfer ? SCSI_XFER_FROM_DEV : SCSI_XFER_NONE;
++        return 0;
++    }
++    return scsi_req_parse_cdb(d, cmd, buf, buf_len);
++}
++
+ static int mode_sense_page(SCSIDiskState *s, int page, uint8_t **p_outbuf,
+                            int page_control)
+ {
+@@ -1139,6 +1328,7 @@
+         [MODE_PAGE_AUDIO_CTL]              = (1 << TYPE_ROM),
+         [MODE_PAGE_CAPABILITIES]           = (1 << TYPE_ROM),
+         [MODE_PAGE_APPLE_VENDOR]           = (1 << TYPE_ROM),
++        [0x31]                             = (1 << TYPE_DISK),
+     };
+ 
+     uint8_t *p = *p_outbuf + 2;
+@@ -1301,6 +1491,18 @@
+             return -1;
+         }
+ 
++    case 0x31:                  /* BlueSCSI vendor page (Toolbox on) */
++        if (!s->toolbox_dir) {
++            return -1;
++        }
++        length = 42;
++        if (page_control == 1) {
++            break;
++        }
++        memcpy(p, "BlueSCSI is the BEST STOLEN FROM BLUESCSI", 41);
++        p[41] = 0;
++        break;
++
+     case MODE_PAGE_VENDOR_SPECIFIC:
+         if (s->qdev.type == TYPE_DISK && (s->quirks &
+             (1 << SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE))) {
+@@ -2070,6 +2272,18 @@
+ 
+     outbuf = r->iov.iov_base;
+     memset(outbuf, 0, r->buflen);
++    if (s->toolbox_dir && req->cmd.buf[0] >= 0xD0 && req->cmd.buf[0] <= 0xDA) {
++        buflen = scsi_toolbox_command(s, req, outbuf);
++        if (buflen < 0) {
++            goto illegal_request;
++        }
++        r->buflen = buflen;     /* the firmware sends only what it has */
++        r->iov.iov_len = MIN(r->buflen, req->cmd.xfer);
++        if (r->iov.iov_len == 0) {
++            scsi_req_complete(&r->req, GOOD);
++        }
++        return r->iov.iov_len;
++    }
+     switch (req->cmd.buf[0]) {
+     case TEST_UNIT_READY:
+         assert(blk_is_available(s->qdev.conf.blk));
+@@ -3248,6 +3462,7 @@
+     DEFINE_PROP_UINT16("rotation_rate", SCSIDiskState, rotation_rate, 0),
+     DEFINE_PROP_INT32("scsi_version", SCSIDiskState, qdev.default_scsi_version,
+                       5),
++    DEFINE_PROP_STRING("toolbox-dir", SCSIDiskState, toolbox_dir),
+     DEFINE_PROP_BIT("quirk_mode_page_vendor_specific_apple", SCSIDiskState,
+                     quirks, SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE,
+                     0),
+@@ -3326,6 +3541,7 @@
+     sc->realize      = scsi_hd_realize;
+     sc->unrealize    = scsi_unrealize;
+     sc->alloc_req    = scsi_new_request;
++    sc->parse_cdb    = scsi_hd_parse_cdb;
+     sc->unit_attention_reported = scsi_disk_unit_attention_reported;
+     dc->desc = "virtual SCSI disk";
+     device_class_set_props(dc, scsi_hd_properties);
