@@ -57,6 +57,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              68040 (qemu with tests/qemu-m68k-fsave.patch)
   traps      bench: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
              the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates
+  windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -685,6 +686,26 @@ def t_traps(args, d):
     return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values'
 
 
+def t_windows(args, d):
+    """bench/wintest: a frame of two display windows (a 5-line DIWHIGH bar ending at line $23, then a lores
+    view from line $2A): the view fills the middle of the screen (vecs.c vecs_render scales the frame by
+    the span of its lines with bitplanes, not by the first window)"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'wintest'), 'c/wintest')], ['Run >NIL: wintest'])
+    with Q.Qemu('windows', d, bench_args(hdf), bios=False, console='A') as q:
+        check(q.wait_log(r'\[wintest\] shown', 150), 'Not shown: wintest display')
+        time.sleep(3)
+        w, h, px = q.screendump(os.path.join(d, 'windows.ppm'))
+        def rgb(x, y):
+            i = (y * w + x) * 3
+            return px[i], px[i + 1], px[i + 2]
+        bad = [(x, y, rgb(x, y)) for x, y in ((320, 240), (100, 120), (540, 400)) if not (rgb(x, y)[1] > 180 and rgb(x, y)[0] < 80)]
+        check(not bad, 'Not shown: the view in green across the screen %s' % bad)
+        check(q.wait_log(r'\[wintest\] done', 30), 'Not done: wintest')
+        time.sleep(2)
+        no_bad(q)
+    return 'view of the second window across the screen (green at the centre)'
+
+
 def t_reboot(args, d):
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'reboot'), 'c/reboot')], ['reboot'])
     with Q.Qemu('reboot', d, rom_args(hdf)) as q:
@@ -1065,7 +1086,8 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
          ('profiles', 'rom', t_profiles), ('paula', 'rom', t_paula),
-         ('fpu', 'rom', t_fpu), ('traps', 'bench', t_traps)]
+         ('fpu', 'rom', t_fpu), ('traps', 'bench', t_traps),
+         ('windows', 'bench', t_windows)]
 
 
 def main():
@@ -1086,8 +1108,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest chkautoinc-test')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'chkautoinc-test'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest wintest chkautoinc-test')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'wintest', 'chkautoinc-test'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

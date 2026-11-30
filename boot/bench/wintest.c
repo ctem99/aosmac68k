@@ -1,0 +1,110 @@
+/* wintest: a frame of two display windows, as Gloom shows its title: a 5-line hires bar whose window
+ * DIWHIGH ends at line $23 (DIWSTRT $1E81, DIWSTOP $23C1, DIWHIGH $2000), then from line $24 a lores
+ * view with DIWSTRT $2A81 / DIWSTOP $22C1 (lines $2A-$121; writing DIWSTRT/DIWSTOP drops DIWHIGH's
+ * high bits, AGA "DIWHIGH"). The bar is colour 1 = red ($F00), the view colour 1 = green ($0F0), one
+ * plane of ones each. The renderer (vecs.c vecs_render) scales the frame by the span of its lines with
+ * bitplanes, so the view fills the middle of the Mac screen (tests/run.py test windows). It takes the
+ * display over 10 s after its start ("[wintest] shown" on the debug console, RTGINFO[8]), keeps it
+ * 10 s, then gives it back ("[wintest] done"). Built by "make wintest" (bench/), one hunk. */
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+
+#define CUST(o) (*(volatile u16 *)(0xDFF000 + (o)))
+#define CUSTL(o) (*(volatile u32 *)(0xDFF000 + (o)))
+#define RTGINFO ((volatile u32 *)0x00F7F100)
+static void say(const char *s) { if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(s); }
+
+static void *open_lib(void *exec, const char *name, u32 ver)
+{
+	register void *a6 __asm__("a6") = exec;
+	register const char *a1 __asm__("a1") = name;
+	register u32 d0 __asm__("d0") = ver;
+	__asm__ volatile("jsr -552(%%a6)" : "+d"(d0), "+a"(a1) : "a"(a6) : "d1", "a0", "memory", "cc");
+	return (void *)d0;
+}
+static void close_lib(void *exec, void *lib)
+{
+	register void *a6 __asm__("a6") = exec;
+	register void *a1 __asm__("a1") = lib;
+	__asm__ volatile("jsr -414(%%a6)" : "+a"(a1) : "a"(a6) : "d0", "d1", "a0", "memory", "cc");
+}
+static void *alloc_mem(void *exec, u32 size, u32 flags)
+{
+	register void *a6 __asm__("a6") = exec;
+	register u32 d0 __asm__("d0") = size;
+	register u32 d1 __asm__("d1") = flags;
+	__asm__ volatile("jsr -198(%%a6)" : "+d"(d0), "+d"(d1) : "a"(a6) : "a0", "a1", "memory", "cc");
+	return (void *)d0;
+}
+static void free_mem(void *exec, void *p, u32 size)
+{
+	register void *a6 __asm__("a6") = exec;
+	register void *a1 __asm__("a1") = p;
+	register u32 d0 __asm__("d0") = size;
+	__asm__ volatile("jsr -210(%%a6)" : "+d"(d0), "+a"(a1) : "a"(a6) : "d1", "a0", "memory", "cc");
+}
+static void load_view(void *gfx, void *view)
+{
+	register void *a6 __asm__("a6") = gfx;
+	register void *a1 __asm__("a1") = view;
+	__asm__ volatile("jsr -222(%%a6)" : "+a"(a1) : "a"(a6) : "d0", "d1", "a0", "memory", "cc");
+}
+static void wait_tof(void *gfx)
+{
+	register void *a6 __asm__("a6") = gfx;
+	__asm__ volatile("jsr -270(%%a6)" : : "a"(a6) : "d0", "d1", "a0", "a1", "memory", "cc");
+}
+static void dos_delay(void *dos, u32 ticks)
+{
+	register void *a6 __asm__("a6") = dos;
+	register u32 d1 __asm__("d1") = ticks;
+	__asm__ volatile("jsr -198(%%a6)" : "+d"(d1) : "a"(a6) : "d0", "a0", "a1", "memory", "cc");
+}
+
+
+#define BAR 400                                   /* 80 bytes x 5 lines, hires */
+#define VIEW (40 * 248)                           /* lores 320 x 248 */
+__attribute__((section(".text.entry"))) int _start(void)
+{
+	void *exec = *(void **)4, *gfx, *dos, *oldview;
+	u8 *mem, *bar, *view;
+	u16 *cop, *c;
+	u32 size = BAR + VIEW + 1024, i;
+	gfx = open_lib(exec, "graphics.library", 39);
+	dos = open_lib(exec, "dos.library", 36);
+	if (!gfx || !dos) return 20;
+	mem = alloc_mem(exec, size, 0x10002);                                   /* MEMF_CHIP | MEMF_CLEAR */
+	if (!mem) return 20;
+	bar = mem; view = bar + BAR; cop = (u16 *)(view + VIEW);
+	for (i = 0; i < BAR + VIEW; i++) mem[i] = 0xFF;
+	c = cop;
+	*c++ = 0x096; *c++ = 0x0020;                                            /* sprites off */
+	*c++ = 0x100; *c++ = 0x9200; *c++ = 0x102; *c++ = 0; *c++ = 0x104; *c++ = 0x0024;
+	*c++ = 0x106; *c++ = 0x0C00; *c++ = 0x10C; *c++ = 0x0011; *c++ = 0x1FC; *c++ = 0;
+	*c++ = 0x08E; *c++ = 0x1E81; *c++ = 0x090; *c++ = 0x23C1; *c++ = 0x1E4; *c++ = 0x2000;
+	*c++ = 0x092; *c++ = 0x003C; *c++ = 0x094; *c++ = 0x00D4; *c++ = 0x108; *c++ = 0; *c++ = 0x10A; *c++ = 0;
+	*c++ = 0x0E0; *c++ = (u16)((u32)bar >> 16); *c++ = 0x0E2; *c++ = (u16)(u32)bar;
+	*c++ = 0x180; *c++ = 0x0000; *c++ = 0x182; *c++ = 0x0F00;
+	*c++ = 0x2401; *c++ = 0xFFFE;
+	*c++ = 0x100; *c++ = 0x1200; *c++ = 0x092; *c++ = 0x0038; *c++ = 0x094; *c++ = 0x00D0;
+	*c++ = 0x08E; *c++ = 0x2A81; *c++ = 0x090; *c++ = 0x22C1;
+	*c++ = 0x0E0; *c++ = (u16)((u32)view >> 16); *c++ = 0x0E2; *c++ = (u16)(u32)view;
+	*c++ = 0x182; *c++ = 0x00F0;
+	*c++ = 0xFFFF; *c++ = 0xFFFE;
+	dos_delay(dos, 10 * 50);
+	oldview = *(void **)((u8 *)gfx + 34);                                   /* gb_ActiView */
+	load_view(gfx, 0);
+	wait_tof(gfx); wait_tof(gfx);
+	CUSTL(0x080) = (u32)cop; CUST(0x088) = 0;
+	say("[wintest] shown\n");
+	dos_delay(dos, 10 * 50);
+	CUSTL(0x080) = *(u32 *)((u8 *)gfx + 38); CUST(0x088) = 0;              /* gb_copinit */
+	load_view(gfx, oldview);
+	wait_tof(gfx); wait_tof(gfx);
+	free_mem(exec, mem, size);
+	close_lib(exec, dos);
+	close_lib(exec, gfx);
+	say("[wintest] done\n");
+	return 0;
+}

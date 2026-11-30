@@ -340,6 +340,17 @@ chkautoinc-test:
 	$(PY) net/test_chkautoinc.py
 .PHONY: chkautoinc-test
 
+# bench/wintest: a frame of two display windows (a DIWHIGH bar, then a view) for the renderer's
+# vertical scaling; run it from S:User-Startup (one-hunk build as agatest)
+wintest: out/wintest
+out/wintest: bench/wintest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/wintest.c -o out/wintest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/wintest.elf out/wintest.o
+	$(CHKAI) out/wintest.elf
+	$(OBJCOPY) -O binary out/wintest.elf out/wintest.bin
+	$(PY) bench/mkhunk.py out/wintest.bin $@
+.PHONY: wintest
+
 # bench/traptest: an instruction that traps twice in the write trap (cart/chip.c trace_one) on VBR 0;
 # run it from S:User-Startup (one-hunk build as crashtest)
 traptest: out/traptest

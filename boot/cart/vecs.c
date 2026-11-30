@@ -1844,6 +1844,9 @@ void vecs_render(void)
 			 * 480 lines: also the right aspect for 1:2 hires pixels on a 4:3 screen). Interlaced:
 			 * 2 x the field lines; 1:1 and centred when they fit (NTSC 400 in 480), else scaled. */
 			vfirst = (int)y; hfirst = vstop - vstart;
+			/* a frame of several display windows (Gloom: a 5-line bar whose DIWHIGH ends it at line
+			 * $23, then its view from line $2A): the span of the lines that show bitplanes */
+			if (lastp + 1 - (int)y > hfirst) hfirst = lastp + 1 - (int)y;
 			if (hfirst <= 0) hfirst = 1;
 			lace_frame = (bplcon0 & 4) != 0;
 			if (lace_frame) shf = short_field(cop, cop_c2);
