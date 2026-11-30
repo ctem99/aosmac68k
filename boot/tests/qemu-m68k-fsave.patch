@@ -1,0 +1,107 @@
+qemu 11.1.2 (target/m68k): FSAVE on a 68040 CPU model writes a null frame while the FPU is in its
+reset state (no FPU instruction since the CPU reset or since FRESTORE of a null frame) and an idle
+frame otherwise; stock qemu writes an idle frame always. AmigaOS exec (Kickstart 40.063 $F815CC)
+stores the FPU registers (112 bytes) on the task's stack at every task switch when the frame is not
+null. With an idle frame always, every task stores them, and the ROM FastFileSystem's coroutines,
+which run on 512-byte stacks (Kickstart 40.063 $FAAAFC), overflow into their control blocks: access
+faults at $FAEA60, $FAEA5C, $FAEA12, $FAAB14 or $FAAB20 in the task "DH0" (8 of 18 boots with file
+activity). Stage 2 reports the frame ("[s2] FPU reset state"; tests/run.py test fpu). Apply in the qemu source tree with
+patch -p1 (after qemu-m68k-movec-68040.patch or alone) and build qemu separately (configure
+--target-list=m68k-softmmu --enable-cocoa); point QEMU at the result.
+
+--- a/target/m68k/cpu.h	2026-11-30 23:59:40
++++ b/target/m68k/cpu.h	2026-11-30 23:59:40
+@@ -107,6 +107,11 @@
+     FPReg fp_result;
+     uint32_t fpcr;
+     uint32_t fpsr;
++    /*
++     * 68040: the FPU left its null (reset) state, so FSAVE writes an idle
++     * frame; FRESTORE of a null frame and a CPU reset bring it back.
++     */
++    uint32_t fpu_used;
+     float_status fp_status;
+ 
+     uint64_t mactmp;
+--- a/target/m68k/translate.c	2026-11-30 23:59:40
++++ b/target/m68k/translate.c	2026-11-30 23:59:55
+@@ -4949,6 +4949,11 @@
+  * ??? FP exceptions are not implemented.  Most exceptions are deferred until
+  * immediately before the next FP instruction is executed.
+  */
++static void gen_fpu_used(void)
++{
++    tcg_gen_st_i32(tcg_constant_i32(1), tcg_env, offsetof(CPUM68KState, fpu_used));
++}
++
+ DISAS_INSN(fpu)
+ {
+     uint16_t ext;
+@@ -4956,6 +4961,7 @@
+     int opsize;
+     TCGv_ptr cpu_src, cpu_dest;
+ 
++    gen_fpu_used();
+     ext = read_im16(env, s);
+     opmode = ext & 0x7f;
+     switch ((ext >> 13) & 7) {
+@@ -5322,6 +5328,7 @@
+         offset = (offset << 16) | read_im16(env, s);
+     }
+ 
++    gen_fpu_used();
+     l1 = gen_new_label();
+     update_cc_op(s);
+     gen_fjmpcc(s, insn & 0x3f, l1);
+@@ -5337,6 +5344,7 @@
+     TCGv tmp;
+     uint16_t ext;
+ 
++    gen_fpu_used();
+     ext = read_im16(env, s);
+     cond = ext & 0x3f;
+     gen_fcc_cond(&c, s, cond);
+@@ -5353,6 +5361,7 @@
+     uint16_t ext;
+     int cond;
+ 
++    gen_fpu_used();
+     ext = read_im16(env, s);
+     cond = ext & 0x3f;
+ 
+@@ -5385,8 +5394,12 @@
+         return;
+     }
+     if (m68k_feature(s->env, M68K_FEATURE_M68040)) {
++        TCGv t = tcg_temp_new();
+         SRC_EA(env, addr, OS_LONG, 0, NULL);
+-        /* FIXME: check the state frame */
++        /* version byte 0: a null frame puts the FPU into its reset state */
++        tcg_gen_shri_i32(t, addr, 24);
++        tcg_gen_setcondi_i32(TCG_COND_NE, t, t, 0);
++        tcg_gen_st_i32(t, tcg_env, offsetof(CPUM68KState, fpu_used));
+     } else {
+         disas_undef(env, s, insn);
+     }
+@@ -5400,9 +5413,18 @@
+     }
+ 
+     if (m68k_feature(s->env, M68K_FEATURE_M68040)) {
+-        /* always write IDLE */
+-        TCGv idle = tcg_constant_i32(0x41000000);
+-        DEST_EA(env, insn, OS_LONG, idle, NULL);
++        /*
++         * NULL frame while the FPU is in its reset state (no FPU instruction
++         * since reset or since FRESTORE of a null frame), IDLE otherwise
++         * (M68000 Family Programmer's Reference Manual, FSAVE).
++         * Operating systems save the FPU registers only for a non-null frame
++         * (AmigaOS exec, Linux): with IDLE always, every task switch of every
++         * task stored 112 bytes of FPU context on its stack.
++         */
++        TCGv frame = tcg_temp_new();
++        tcg_gen_ld_i32(frame, tcg_env, offsetof(CPUM68KState, fpu_used));
++        tcg_gen_muli_i32(frame, frame, 0x41000000);
++        DEST_EA(env, insn, OS_LONG, frame, NULL);
+     } else {
+         disas_undef(env, s, insn);
+     }

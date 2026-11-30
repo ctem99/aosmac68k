@@ -42,6 +42,25 @@ get_cacr: movec	%cacr, %d0
 get_sr:	moveq	#0, %d0
 	move.w	%sr, %d0
 	rts
+
+/* u32 fsave_reset(void): FRESTORE of a null frame puts the FPU into its reset state, and FSAVE in
+ * that state writes a null frame, first long 0 (M68000 Family Programmer's Reference Manual,
+ * FRESTORE and FSAVE; a 68040 frame is a version byte, a size byte and size bytes more). Returns
+ * the first long of the saved frame; the frame is taken off the stack. AmigaOS exec stores the FPU
+ * registers at a task switch only for a frame that is not null (Kickstart 40.063 $F815CC), so a
+ * non-null frame here costs every task 112 bytes of stack at each switch. The Mac OS FPU state is
+ * not used after the takeover. */
+	.globl	fsave_reset
+fsave_reset:
+	clr.l	-(%sp)
+	frestore (%sp)+
+	fsave	-(%sp)
+	move.l	(%sp), %d0
+	moveq	#0, %d1
+	move.b	1(%sp), %d1
+	addq.l	#4, %d1
+	add.l	%d1, %sp
+	rts
 	.globl	get_tt
 get_tt:	/* get_tt(u32 *out4): itt0 itt1 dtt0 dtt1 */
 	move.l	4(%sp), %a0

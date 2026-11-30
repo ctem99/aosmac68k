@@ -44,7 +44,7 @@ typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; 
 #define vBufA 0x1E00
 
 extern u32 ptest_r(u32 a);
-extern u32 get_tc(void), get_vbr(void), get_cacr(void), get_sr(void);
+extern u32 get_tc(void), get_vbr(void), get_cacr(void), get_sr(void), fsave_reset(void);
 extern void get_tt(u32 *o);
 extern long mac_gestalt(u32 sel, u32 *resp);
 extern long mac_control(void *pb);
@@ -416,6 +416,18 @@ void stage2_main(u32 base, u32 scsi_id)
 	get_tt(tt);
 	kv("[s2] sr ", get_sr()); kv(" tc ", tc); kv(" cacr ", get_cacr()); kv(" vbr ", get_vbr());
 	kv(" itt0 ", tt[0]); kv(" itt1 ", tt[1]); kv(" dtt0 ", tt[2]); kv(" dtt1 ", tt[3]); puts_("\n");
+	{
+		/* FSAVE in the FPU reset state (Gestalt 'fpu ': 0 = no FPU, LC040): a null frame on a 68040.
+		 * qemu 11.1 writes an idle frame always (target/m68k/translate.c fsave): exec then stores the
+		 * FPU registers at every task switch, and the 512-byte coroutine stacks of the ROM
+		 * FastFileSystem overflow (tests/qemu-m68k-fsave.patch). */
+		u32 fpu = 0, f;
+		if (mac_gestalt(0x66707520, &fpu) == 0 && fpu) {
+			f = fsave_reset();
+			kv("[s2] FPU reset state: FSAVE frame ", f);
+			puts_(f ? " (not null: emulator fault, exec stores 112 bytes of FPU registers at each task switch)\n" : " (null)\n");
+		}
+	}
 
 	/* main screen: MainDevice ($8A4) -> GDevice (gdRefNum 0, gdPMap $16) -> PixMap (Quickdraw.a) */
 	{

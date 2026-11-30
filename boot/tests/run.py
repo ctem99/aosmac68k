@@ -43,6 +43,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
+  fpu        rom: stage 2's FSAVE check: in the FPU reset state FSAVE writes a null frame, as on a
+             68040 (qemu with tests/qemu-m68k-fsave.patch)
+  traps      bench: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
+             the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -344,6 +348,36 @@ def t_multiview(args, d):
         check(green > 2000 and blue > 2000, 'Not shown: picture (green %d, blue %d pixels)' % (green, blue))
         no_bad(q)
     return 'picture shown (green %d, blue %d pixels)' % (green, blue)
+
+
+def t_fpu(args, d):
+    """stage 2 (stage2.S fsave_reset): FRESTORE of a null frame, then FSAVE; a 68040 writes a null frame.
+    An idle frame (stock qemu 11.1) makes exec store the FPU registers at every task switch, and the ROM
+    FastFileSystem's 512-byte coroutine stacks overflow (access faults at $FAEA60 on DH0)"""
+    with Q.Qemu('fpu', d, scsi(0, os.path.join(OUT, 'HD00_512.hda'))) as q:
+        m = q.wait_log(r'\[s2\] FPU reset state: FSAVE frame ([0-9a-f]{8})', 90)
+        check(m, 'Not found: "[s2] FPU reset state" line')
+        check(m.group(1) == '00000000', 'Not null: FSAVE frame in the FPU reset state, %s (qemu without tests/qemu-m68k-fsave.patch)' % m.group(1))
+    return 'FSAVE frame in the reset state: null'
+
+
+def t_traps(args, d):
+    """bench/traptest: on VBR 0 one instruction that traps twice in the write trap (custom-page read,
+    then a write into page 0) leaves the IPL it had before (0), not IPL 7 (cart/chip.c trace_one); with
+    BPLCON0 LACE, VPOSR LOF takes both values (vecs.c lof)"""
+    import re
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'traptest'), 'c/traptest')], ['traptest'])
+    with Q.Qemu('traps', d, bench_args(hdf), bios=False, console='A') as q:
+        m = q.wait_log(r'\[traptest\] IPL after the instruction: (\d)', 150)
+        check(m, 'Not run: traptest')
+        check(m.group(1) == '0', 'Not restored: IPL after the instruction that trapped twice is %s' % m.group(1))
+        m = q.wait_log(r'\[traptest\] LOF values with LACE: (\d)', 60)
+        check(m, 'Not run: traptest LOF reads')
+        check(m.group(1) == '2', 'Not alternating: VPOSR LOF with LACE on VBR 0 (%s value(s) seen)' % m.group(1))
+        check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
+        time.sleep(3)
+        no_bad(q)
+    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values'
 
 
 def t_reboot(args, d):
@@ -723,7 +757,8 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
-         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu)]
+         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('fpu', 'rom', t_fpu),
+         ('traps', 'bench', t_traps)]
 
 
 def main():
@@ -744,8 +779,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest traptest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'traptest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
