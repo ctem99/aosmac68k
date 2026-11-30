@@ -412,6 +412,32 @@ its exceptions as on any 68040 (cart/m68k.c).
   first enters a program's interrupt handler: a JSR to a stub that pushes a format 0 word first. The
   console says "68000 interrupt frame built by hand at $...".
 
+### CPU Options
+
+Early Startup Control ▸ CPU Options... (cart/m68k.c, chip.c; HWINFO[17] bits 24-27 and HWX[6],
+settings block [14] bits 0-3 and 8-10, Automatic bits AUTO_CPUSEL, AUTO_CACHES, AUTO_COMPAT in
+autocfg.h):
+
+- CPU: Automatic (the CPU equipped), 68000, 68010, 68EC020, 68020, 68030, 68040; the CPUs above the
+  one equipped are ghosted. A CPU below the 68040 changes exec's AttnFlags to that CPU's flags (no FPU
+  flags below the 68030; bit 15, exec's private FPU flag, stays). Exec itself still needs the real
+  flags (exception frames, CacheControl, FPU context switch): its reads of AttnFlags in its own code
+  (10 places in Kickstart 40.068) are pointed at a copy of the real flags in ExecBase->ex_Reserved2
+  at resident init, and set back before every reset (cart.S goaway; exec's ColdStart calls
+  CacheControl before the cartridge's early hook) and at the early hook. Other modules
+  (utility.library, mathieeesingbas.library) and programs see the chosen CPU. Not emulated: the
+  instructions a 68000 lacks still run, and the timing stays the 68040's.
+- CPU Caches: Automatic (by CPU: 68000/68010 Disabled, 68EC020/68020 Instruction Only, 68030
+  Write-Through, 68040 Copyback), Copyback, Write-Through (RAM pages write-through: code a program
+  writes is fetched as written once the instruction cache misses), Data Only (write-through, the
+  instruction cache off: self-modifying code as on a 68000), Instruction Only, Disabled. The caches are
+  pushed at the end of every disk DMA, where a loader brings in code; exec's CacheControl cannot switch
+  on what the setting leaves off. Kickstart's own Boot Options ▸ Disable CPU Caches still switches
+  both caches off.
+- 68000 Compatibility: Automatic (Enabled), Disabled, Enabled: the rules above.
+- Choosing a CPU puts CPU Caches and 68000 Compatibility back on Automatic, which then shows that
+  CPU's values. The settings take effect at the next start.
+
 ## Shut Down
 
 `make shutdown` builds out/ShutDown; `python3 -I amiga/install.py <hdf>` puts it on a Workbench
@@ -499,6 +525,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 | cpu | -kernel | bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a format error (entered through vector 14: qemu's RTE takes any format), vectors written at VBR (TRAP #15, level 4), every check ok, no [alert]/[exc] |
+| cpumenu | Mac ROM | Early Startup Control, CPU Options...: 68000 (CPU Caches and 68000 Compatibility follow on Automatic), Use, Boot: the settings line, AttnFlags $8000 set by the cartridge, and "cputest INFO REBOOT" on Workbench reports AttnFlags with no CPU or FPU bit and CacheControl with no cache on, then ColdReboot; with the mouse button held the menu opens again: CPU Automatic (68040), Use, Boot: the CPU equipped with Copyback, AttnFlags of a 68040 and both caches on |
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
 | auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 

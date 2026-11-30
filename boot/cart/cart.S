@@ -317,8 +317,9 @@ mmu_on:
 	cpusha	%bc		/* push, not only invalidate: DE may already be on (exec CacheControl) */
 	nop
 	movec	%cacr, %d0	/* data cache on (DE, bit 31) besides the instruction cache (IE, bit 15): */
-	or.l	#0x80008000, %d0	/* exec's TypeOfCPU leaves DE off (exceptions.asm 545-549), RAM */
-	movec	%d0, %cacr	/* pages are copyback (chip.c mmu_enable) */
+	and.l	mmu_cacr_and, %d0	/* exec's TypeOfCPU leaves DE off (exceptions.asm 545-549); RAM */
+	or.l	mmu_cacr_or, %d0	/* pages copyback or write-through, caches as CPU Caches says */
+	movec	%d0, %cacr	/* (chip.c mmu_enable) */
 	nop
 	rte
 
@@ -344,6 +345,7 @@ goaway:
 	movec	%d0, %tc
 	pflusha
 	nop
+	jsr	cpu_rom_reset	/* exec's AttnFlags reads as Kickstart has them (m68k.c, CPU Options) */
 	movea.l	0x00F80004, %a0
 	subq.l	#2, %a0
 	.balignw 4, 0x4E71
@@ -519,6 +521,14 @@ alert_hook:
 	addq.l	#8, %sp
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	move.l	alert_orig, -(%sp)
+	rts
+
+/* exec CacheControl() (LVO -648) hook (m68k.c cpu_apply): cache bits the CPU Caches setting leaves
+ * off are not switched on (d0 cacheBits & cc_allow; the mask d1 still clears them) */
+	.globl	cc_hook
+cc_hook:
+	and.l	cc_allow, %d0
+	move.l	cc_orig, -(%sp)
 	rts
 
 /* exec Supervisor() (LVO -30) hook. 68040.library 37.30 probes the MMU with a supervisor routine

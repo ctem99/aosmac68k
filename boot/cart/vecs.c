@@ -848,6 +848,7 @@ void vecs_early(void)
 			(void)ASC[0x804];
 		}
 		if (romdev_patch) romdev_patch();
+		cpu_rom_restore();       /* CPU Options: exec's AttnFlags reads as Kickstart has them (m68k.c) */
 		if (patch_goaway()) puts_("[vecs] ColdReboot/CrashReset: IPL 7, data cache pushed and off before RESET\n");
 		if (have_hw && HWINFO[1] >= 3) {
 			u32 lim = HWINFO[18];
@@ -980,6 +981,7 @@ static void install_diag(void)
 		super_orig = *(volatile u32 *)(eb - 28);
 		*(volatile u32 *)(eb - 28) = (u32)super_hook;
 	}
+	if (eb && ram_addr(eb)) cpu_apply(eb);   /* CPU Options: AttnFlags, CacheControl (m68k.c) */
 	super_flush();
 	super_vbr((u32)vbr_tab);
 }
@@ -1133,6 +1135,7 @@ static void boot_settings(void)
 	puts_(", fast RAM "); if (fast_limit == 0xFFFFFFFF) puts_("all"); else { dec_(fast_limit >> 10); puts_(" KB max"); }
 	puts_(rtg_off ? ", P96 Mac.card off" : ", P96 Mac.card on"); puts_(", joystick layer ");
 	puts_(joy_on ? "on" : "off"); puts_(", layout "); puts_(joy_layout == 2 ? "CD32\n" : joy_layout == 1 ? "2 Buttons\n" : "1 Button\n");
+	cpu_settings(f);
 }
 
 void vecs_init(void)

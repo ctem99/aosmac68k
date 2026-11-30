@@ -10,7 +10,9 @@
  *        bit 8 P96 Mac.card off, bit 9 joystick layer on at startup,
  *        bits 12-13 joystick layout (0 1 Button, 1 2 Buttons, 2 CD32),
  *        bits 16-17 source (0 built-in defaults, 1 saved on the boot disk, 2 Early Startup Control),
- *        bits 20-22 floppy drives DF0:-DF3: (0 = 2 drives, else 1-4; cart/floppy/drive.c);
+ *        bits 20-22 floppy drives DF0:-DF3: (0 = 2 drives, else 1-4; cart/floppy/drive.c),
+ *        CPU Options (cart/m68k.c): bits 24-26 CPU (0 the CPU equipped, 1-6 68000, 68010, 68EC020,
+ *        68020, 68030, 68040), bit 27 68000 Compatibility off (CPU Caches: HWX[6], autocfg.h);
  *   [18] fast RAM limit in bytes ($FFFFFFFF = all, 0 = chip RAM only; the cartridge counts exec's
  *        $C00000 memory first: cart/vecs.c patch_extmem, add_fast_ram);
  *   [19..21] joystick keys, raw ADB key codes, one byte each, MSB first: up down left right /
@@ -38,7 +40,7 @@
  * [10] ~(sum of [0..9]); version 2 adds [11] Display Mode (as HWINFO[41]), [12] the Display Mode stage 2
  * last restarted the Mac for (0 = none; a second restart for the same mode is not tried) and
  * [13] ~(sum of [0..12]); version 3 adds [14] machine settings (bits 4-6 floppy drives, as HWINFO[17]
- * bits 20-22; other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64; from byte 256 the
+ * bits 20-22; bits 0-3 CPU Options as HWINFO[17] bits 24-27, bits 8-10 CPU Caches as HWX[6]; other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64; from byte 256 the
  * Early Startup Control's file picker search choices ('PICK', cart/bootmenu/bootmenu.c PickRecord;
  * their own sum; also kept in the handoff page at $F7F700). Anything else in that block (an image built before
  * the block existed: zeros) means "not saved". */
@@ -64,7 +66,7 @@ struct cfg {
 	u8 keys[12];                      /* 11 used, raw ADB codes */
 	u32 ser;                          /* HWINFO[48] */
 	u32 disp, disp_try;               /* HWINFO[41]; block [12] */
-	u32 mach;                         /* block [14]: bits 4-6 floppy drives */
+	u32 mach;                         /* block [14]: bits 4-6 floppy drives, 0-3 and 8-10 CPU Options */
 	u32 autom, paula;                 /* block [48], [49] (autocfg.h) */
 };
 

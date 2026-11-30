@@ -87,7 +87,7 @@ DEVOBJ += $(FDOBJ)
 DEVSRC += $(FDSRC)
 # Early Startup Control fork (cart/bootmenu/): the 3.1 source's headers (NDK v40 include, internal/)
 OS31SRC ?= /Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1
-BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-pointer -Wno-int-conversion \
+BMFLAGS = -fno-jump-tables -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-pointer -Wno-int-conversion \
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 

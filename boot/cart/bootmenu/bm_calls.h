@@ -9,7 +9,7 @@
 #define BM_CALLS_H
 struct fdfile;
 #define BMC_MAGIC   0x424D4354              /* 'BMCT' */
-#define BMC_VERSION 3
+#define BMC_VERSION 4
 struct bm_calls {
 	unsigned int   magic;
 	unsigned short version, size;
@@ -40,6 +40,8 @@ struct bm_calls {
 	volatile unsigned int *caps;            /* capability table, CAPS_ADDR (caps.h) */
 	/* version 3 */
 	unsigned int chip_default;              /* the chip set of this cartridge build: 0 OCS, 2 AGA */
+	/* version 4 */
+	const unsigned int *cpu_attn;           /* m68k.c: exec's AttnFlags as it found them (the CPU equipped) */
 };
 
 /* the menu module on the boot disk (mkimage.py): an AmigaDOS load file of one HUNK_CODE with

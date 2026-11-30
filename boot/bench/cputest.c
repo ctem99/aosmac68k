@@ -9,6 +9,9 @@
  *     of the private table keeps the cartridge's value; writing the value read back restores it.
  *  4. A level-4 handler written at $70(VBR): an AUD3 interrupt (INTREQ bit 10 set by the program,
  *     INTENA AUD3 on) reaches it as an autovector, at IPL 4.
+ * "cputest INFO": one line instead, "[cputest] AttnFlags $xxxx CacheControl $xxxxxxxx" (exec
+ * ExecBase +296; CacheControl(0, 0) gives the cache bits), for the CPU Options test; with REBOOT
+ * also ColdReboot on the cartridge's second boot of the session (HWINFO[13] = 2).
  * Built by "make cputest" (bench/), position independent, one hunk, no relocations. */
 typedef unsigned short u16;
 typedef unsigned int u32;
@@ -71,10 +74,54 @@ __asm__(
 static int errors;
 static void check(int ok, const char *what) { say(ok ? "[cputest] ok: " : "[cputest] FAIL: "); say(what); say("\n"); if (!ok) errors++; }
 
-__attribute__((section(".text.entry"))) int _start(void)
+/* the entry: AmigaDOS passes the argument line in a0, its length in d0 */
+__asm__(
+	"	.section .text.entry, \"ax\"\n"
+	"	.globl	_start\n"
+	"_start:	move.l	%d0, -(%sp)\n"
+	"	move.l	%a0, -(%sp)\n"
+	"	bsr.l	cmain\n"
+	"	addq.l	#8, %sp\n"
+	"	rts\n"
+	"	.text\n");
+
+static int has(const char *a, u32 n, const char *w)
+{
+	u32 i, k;
+	for (i = 0; i < n; i++) {
+		for (k = 0; w[k] && i + k < n && (a[i + k] & 0xDF) == w[k]; k++) ;
+		if (!w[k]) return 1;
+	}
+	return 0;
+}
+
+/* exec call with no arguments in a0/a1: a6 saved and loaded inside the asm (GCC may use it) */
+static u32 exec2(int lvo, u32 d0v, u32 d1v)
+{
+	register u32 d0 __asm__("d0") = d0v;
+	register u32 d1 __asm__("d1") = d1v;
+	__asm__ volatile("move.l %%a6, -(%%sp)\n\tmove.l 4.w, %%a6\n\tjsr (%%a6, %2.l)\n\tmove.l (%%sp)+, %%a6"
+	                 : "+d"(d0), "+d"(d1) : "d"(lvo) : "a0", "a1", "memory", "cc");
+	return d0;
+}
+
+static int info(int reboot)
+{
+	u16 af = *(volatile u16 *)(*(volatile u32 *)4 + 296);
+	u32 cc = exec2(-648, 0, 0);                         /* CacheControl(0, 0): the cache bits */
+	say("[cputest] AttnFlags $"); hx(af, 4); say(" CacheControl $"); hx(cc, 8); say("\n");
+	if (reboot && *(volatile u32 *)0x00F7F034 == 2) {   /* HWINFO[13]: the cartridge's boot count */
+		say("[cputest] ColdReboot\n");
+		exec2(-726, 0, 0);
+	}
+	return 0;
+}
+
+int cmain(const char *arg, u32 len)
 {
 	u16 v1 = 0, v2 = 0x5555, v3 = 0;
 	u32 vbr, old, r;
+	if (has(arg, len, "INFO")) return info(has(arg, len, "REBOOT"));
 	say("[cputest] start\n");
 
 	__asm__ volatile("move.w %%sr, %0" : "=d"(v1));

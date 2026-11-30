@@ -639,6 +639,16 @@ static volatile u32 *mmu_pte(u32 a)
 #define PG_WT  0x01u
 #define PG_NCS 0x41u
 
+/* CPU Caches (CPU Options, m68k.c cpu_settings): 0 Copyback (RAM pages copyback, both caches on),
+ * 1 Write-Through (RAM pages write-through: memory holds every write at once, so code a program
+ * writes and then runs is fetched as written once the instruction cache misses), 2 Data Only
+ * (write-through, instruction cache off: self-modifying code runs as on a 68000), 3 Instruction
+ * Only (data cache off, as on a 68020), 4 Disabled (both off, as on a 68000). cart.S mmu_on sets
+ * CACR from mmu_cacr_and/or; exec's CacheControl cannot switch on what the setting leaves off
+ * (m68k.c cc_allow). The caches are also pushed at the end of every disk DMA (floppy/drive.c). */
+int cache_mode;
+u32 mmu_cacr_and = 0xFFFFFFFF, mmu_cacr_or = 0x80008000;
+
 /* identity-map [lo, hi) (page aligned) with attributes pg; returns the end reached */
 static u32 mmu_map(u32 lo, u32 hi, u32 pg)
 {
@@ -678,6 +688,10 @@ int mmu_enable(u32 *ck, int n)
 	volatile u32 *root = (volatile u32 *)MMU_ROOT;
 	u32 i, np, nt, room, top;
 	int k, m = n;
+	u32 pg_ram = cache_mode == 0 || cache_mode == 3 ? PG_CB : PG_WT;
+	static const u32 cand[5] = { 0xFFFFFFFF, 0xFFFFFFFF, ~0x00008000u, ~0x80000000u, ~0x80008000u };
+	static const u32 cor[5] = { 0x80008000, 0x80008000, 0x80000000, 0x00008000, 0 };
+	if (cache_mode >= 0 && cache_mode <= 4) { mmu_cacr_and = cand[cache_mode]; mmu_cacr_or = cor[cache_mode]; }
 	intena = 0x4004; intreq = 0; dmacon = 0x0200; adkcon = 0;
 	for (i = 0; i < 32; i++) aga_setcol(aga_pal, i, CR(0x180 + i * 2), 0, 0);    /* colours written before the trap */
 	CW(0x01C) = intena; CW(0x01E) = 0; CW(0x002) = dmacon; CW(0x010) = 0;
@@ -700,7 +714,7 @@ int mmu_enable(u32 *ck, int n)
 	 * - the handoff page $F7F000 (HWINFO, RTGINFO): state kept across ColdReboot and read by the next
 	 *   exec cold start with the data cache off (exceptions.asm 507-536: TypeOfCPU clears CACR and
 	 *   runs CINVA, no push), so it must be in RAM whatever reset path is taken. */
-	mmu_map(0, 0x01000000, PG_CB);                   /* 1 pointer + 64 page tables: always fits */
+	mmu_map(0, 0x01000000, pg_ram);                  /* 1 pointer + 64 page tables: always fits */
 	mmu_map(MMU_ROOT, MMU_AREA_END, PG_NCS);
 	mmu_map(0x00F7F000, 0x00F80000, PG_WT);
 	mmu_map(0x00BFD000, 0x00BFF000, PG_WT);
@@ -718,7 +732,7 @@ int mmu_enable(u32 *ck, int n)
 		if (lo >= MMU_RAM_LIM) { m = k; break; }
 		if (hi > MMU_RAM_LIM) { hi = MMU_RAM_LIM; ck[2 * k + 1] = hi - lo; }
 		if (hi <= 0x01000000) continue;
-		top = mmu_map(lo < 0x01000000 ? 0x01000000 : lo, hi, PG_CB);
+		top = mmu_map(lo < 0x01000000 ? 0x01000000 : lo, hi, pg_ram);
 		if (top < hi) {
 			ck[2 * k + 1] = top - lo;
 			m = top > lo ? k + 1 : k;
