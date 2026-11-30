@@ -224,8 +224,9 @@ vbr_stubs:
 	.set	vn, vn + 1
 	.endr
 vbr_common:
-	move.l	%a0, -(%sp)
-	move.l	4(%sp), %a0
+	move.l	%a0, -(%sp)		/* these three first, as they are: bench/hwprobe/snap.c reads the */
+	move.l	4(%sp), %a0		/* Amiga table's address from the add */
+	add.l	vbr_amiga, %a0
 	tst.l	vbr_amiga
 	bne.s	2f
 	move.l	%d0, -(%sp)		/* the Amiga table is page 0: a guarded slot has its value in */
@@ -248,8 +249,7 @@ vbr_common:
 1:	lsl.l	#2, %d0
 	move.l	%d0, %a0
 	move.l	(%sp)+, %d0
-2:	add.l	vbr_amiga, %a0
-	move.l	(%a0), 4(%sp)
+2:	move.l	(%a0), 4(%sp)
 	move.l	(%sp)+, %a0
 	rts
 
