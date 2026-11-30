@@ -47,7 +47,7 @@ static void treq(u32 unit, u32 ms)
 void timers_measure(void)
 {
 	struct clk k;
-	u32 tk0 = dx_get(D_TICKS, 0), ta0 = tod(0xBFE801, 0x100), tb0 = tod(0xBFD800, 0x100), ds0[3], ds1[3], fq, v2 = 0, n;
+	u32 tk0 = dx_get(D_TICKS, 0), ta0 = tod(0xBFE801, 0x100), ds0[3], ds1[3], fq, v2 = 0, n;
 	u8 h2 = R8(VIA2 + 0x1200), h;
 	u64 e0 = eclock(&fq), e1;
 	int moved = 0;
@@ -65,7 +65,20 @@ void timers_measure(void)
 	if (dx_ok()) { u32 d = dx_get(D_TICKS, 0) - tk0; P(S_TM_TICK, d, (u32)(((u64)d * VIA_HZ * 100u) / n)); }
 	if (fq) P(S_TM_ECLK, (u32)(e1 - e0), fq, (u32)(((e1 - e0) * VIA_HZ * 10000u) / ((u64)n * fq)));
 	{ s32 d = (s32)(((tod(0xBFE801, 0x100) - ta0) & 0xFFFFFF) << 8) >> 8; P(S_TM_TODA, d, (s32)(((long long)d * VIA_HZ) / n)); }
-	{ s32 d = (s32)(((tod(0xBFD800, 0x100) - tb0) & 0xFFFFFF) << 8) >> 8; P(S_TM_TODB, d, (s32)(((long long)d * VIA_HZ) / n)); }
+	{
+		/* graphics.library sets the CIA-B TOD to the current line at every vertical blank
+		 * (graphics/c/misc.asm 210-212), so it is measured within a frame: 5 ms (< 20 ms), again
+		 * when a vertical blank fell in between (the count went down) */
+		s32 d = -1;
+		u32 t = 0, tries, b0;
+		for (tries = 0; tries < 10 && d < 0; tries++) {
+			clk_start(&k);
+			b0 = tod(0xBFD800, 0x100);
+			while ((t = clk_poll(&k)) < VIA_HZ / 200) ;
+			d = (s32)(((tod(0xBFD800, 0x100) - b0) & 0xFFFFFF) << 8) >> 8;
+		}
+		P(S_TM_TODB, d, (u32)(((u64)t * 1000000u) / VIA_HZ), (s32)(((long long)d * VIA_HZ) / (t ? t : 1)));
+	}
 	P(S_TM_DOS, (ds1[0] - ds0[0]) * 4320000u + (ds1[1] - ds0[1]) * 3000u + ds1[2] - ds0[2]);
 	treq(0, 500);
 	treq(1, 500);
