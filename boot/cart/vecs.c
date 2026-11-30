@@ -815,12 +815,12 @@ static void kernel_layout(void)
 	u32 c[16], i;
 	int n = 0;
 	const u8 *p = (const u8 *)MM_BOOTINFO;
-	for (i = 0; i < 256; i++) {                     /* through a register: chkautoinc.py, memmap.h mm_slot */
+	for (i = 0; i < 128; i++) {                     /* through a register: chkautoinc.py, memmap.h mm_slot */
 		u32 v = ((volatile u32 *)0x01000000)[i];
 		__asm__ volatile("" : "+d"(v));
 		((volatile u32 *)MM_BOOTINFO)[i] = v;
 	}
-	for (i = 0; i < 64 && p < (const u8 *)MM_BOOTINFO + 1024; i++) {
+	for (i = 0; i < 64 && p < (const u8 *)MM_BOOTINFO + 512; i++) {
 		u16 tag = (u16)((p[0] << 8) | p[1]), size = (u16)((p[2] << 8) | p[3]);
 		if (tag == 0 || size < 4) break;
 		if (tag == 0x0005 && n < 8) { c[2 * n] = be32(p + 4); c[2 * n + 1] = be32(p + 8); n++; }   /* BI_MEMCHUNK */

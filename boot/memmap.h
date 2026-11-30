@@ -57,7 +57,7 @@
 #define MM_FULL_TAB     0x00F57000u
 #define MM_TAB_END      0x00F7F000u
 #define MM_HANDOFF      0x00F7F000u
-#define MM_BOOTINFO     0x00F7F800u
+#define MM_BOOTINFO     0x00F7FA00u
 #define MM_REC_ADDR     0x00F7FC00u
 #define MM_STUB         0x00F7FF00u
 #define MM_KS           0x00F80000u
