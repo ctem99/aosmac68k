@@ -1,8 +1,10 @@
 /* aos31mac68k cartridge: shared declarations */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16; typedef int s32;
 
-#define CR(off)  (*(volatile u16 *)(0x00DFF000 + (off)))      /* read a custom-chip cell */
-#define CRL(off) (*(volatile u32 *)(0x00DFF000 + (off)))
+/* read a custom-chip cell: through the write window too, since the custom page itself traps reads
+ * while a program runs on VBR 0 (chip.c custom_rmode) */
+#define CR(off)  (*(volatile u16 *)((u32)cw + (off)))
+#define CRL(off) (*(volatile u32 *)((u32)cw + (off)))
 extern volatile u16 *cw;          /* write window: $DFF000, or the writable alias $DFE000 once the MMU is on */
 #define CW(off) (cw[(off) >> 1])
 #define CWL(off, v) do { u32 _v = (v); CW(off) = (u16)(_v >> 16); CW((off) + 2) = (u16)_v; } while (0)
@@ -13,7 +15,7 @@ extern volatile u8 *ciaa_p, *ciab_p;
 void cia_write(int b, u32 reg, u8 v);
 
 extern u16 intena, intreq, dmacon;
-extern u32 blits_c, wfaults_c, cmfaults_c, trfaults_c, bigblits_c, ciafaults_c;
+extern u32 blits_c, wfaults_c, cmfaults_c, trfaults_c, bigblits_c, ciafaults_c, rdfaults_c, lowfaults_c;
 void custom_write(u32 off, u16 v);
 extern int chip_set, chip_aga, chip_ecs;   /* chip set presented: 0 OCS, 1 ECS, 2 AGA (chip.c) */
 void chip_select(int set);
@@ -26,6 +28,16 @@ void joy_hook(void);
 int adb_from_amiga(u8 raw);         /* adb.c: ADB key code of an Amiga raw key code, $FF none */
 extern u32 aga_pal[256], pal_gen; /* palette, 24-bit RGB, and its change counter (chip.c) */
 int aga_setcol(u32 *pal, u32 n, u16 v, u16 bplcon3, u16 bplcon2);
+/* sprites (sprite.c), used by the renderer line by line */
+extern u8 spr_arm;                  /* sprites armed by CPU writes (chip.c custom_write) */
+extern u16 spr_clx;                 /* collisions of the frame being rendered (CLXDAT bits) */
+void spr_frame(const u16 *r, int wb);
+void spr_move(u16 reg, u16 v);
+int spr_dma(int y, int on);
+u32 spr_sig(int m);
+int spr_pixels(int m, const u8 *L, int w, int x0, int res, int pw, u16 con2, u16 con4, u16 clx, u16 clx2,
+               int dpf, u8 bplam, int col, u16 *px, u8 *pc, int max);
+void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2);
 extern volatile u32 dr_lo[], dr_hi[];
 extern volatile int dr_n;
 void chip_init(void);
@@ -52,6 +64,13 @@ void vbr_set(int n, u32 handler);
 void vbr_wrote(int n, u32 v);
 void vbr_adopt(u32 table);
 int  vbr_ours(int n, u32 v);
+u32  vbr_get(int n);                             /* slot n of the Amiga table (guarded slots of page 0 included) */
+void vbr_put(int n, u32 v);
+void vbr_guard_low(volatile u32 *alias);
+int  vbr_low_fix(void);
+extern volatile u32 *vbr_low_w;
+void custom_rmode(int on);                       /* chip.c: custom-page reads trapped too (VBR 0) */
+void beam_live(void);                            /* vecs.c: VPOSR/VHPOSR cells from the VIA clock now */
 
 #define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2; must match cart/link.ld */
 /* Debug console (vecs.c). RELEASE: each call reduces to the evaluation of its arguments, so no log

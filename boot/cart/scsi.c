@@ -29,6 +29,7 @@
  * for built-in controllers (scsidisk/init.asm, mountstuff.asm): a fake ConfigDev with
  * ERTF_DIAGVALID and a DiagArea (DAC_CONFIGTIME) whose BootPoint calls dos.library's init. */
 #include "vecs.h"
+#include "../caps.h"
 
 typedef signed char s8;
 
@@ -804,6 +805,25 @@ static void add_macpart(int id, u32 start, u32 count)
 	devb->nmac++;
 }
 
+/* the SCSI part of the capability table (caps.h), when stage 2 handed one over: the IDs with a device,
+ * their peripheral types, and the DaynaPORT network devices (INQUIRY type 3, vendor "Dayna") */
+static void caps_scsi(void)
+{
+	volatile u32 *c = (volatile u32 *)CAPS_ADDR;
+	u32 i, ids = 0, types = 0xFFFFFFFF, net = 0;
+	if (c[CAPS_ID] != CAPS_MAGIC) return;
+	for (i = 0; i < 7; i++) {
+		struct unit *u = &devb->u[i];
+		const char *v = u->vendor;
+		if (!u->present) continue;
+		ids |= 1u << i;
+		types = (types & ~(15u << (4 * i))) | ((u32)(u->type & 15) << (4 * i));
+		while (*v == ' ') v++;
+		if (u->type == 3 && v[0] == 'D' && v[1] == 'a' && v[2] == 'y' && v[3] == 'n' && v[4] == 'a') net |= 1u << i;
+	}
+	c[CAPS_SCSI] = CAPS_SCSI_FILLED | ids; c[CAPS_SCSITYPES] = types; c[CAPS_SCSINET] = net;
+}
+
 void scsi_init(void)
 {
 	u32 base, i;
@@ -836,6 +856,7 @@ void scsi_init(void)
 			}
 		}
 	}
+	caps_scsi();
 	{
 		/* device task: struct Task + MsgPort (exec/tasks.i, ports.i), started with AddTask */
 		u32 t = (u32)devb->task, p = (u32)devb->port, stk = AllocMem(TASK_STACK, MEMF_PUBLIC | MEMF_CLEAR);

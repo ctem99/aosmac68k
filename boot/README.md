@@ -99,9 +99,8 @@ inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images w
 ## Early Startup Control and boot settings
 
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
-button state over in HWINFO[22]): the cartridge's fork of Kickstart 3.1's Early Startup Control
-(cart/bootmenu/, built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module)
-opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory: the
+button state over in HWINFO[22]): the fork of Kickstart 3.1's Early Startup Control (cart/bootmenu/,
+built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module) opens. Its own pages are unchanged; added: Hardware Options (Chip Set OCS/ECS/AGA, Memory: the
 setting in effect and Memory Options..., Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
 video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory Options
 (reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
@@ -117,6 +116,105 @@ Mac.card offers the mode the Mac runs in to Picasso96: 8 bits CLUT, 16 bits R5G5
 A8R8G8B8. With the debug console disabled, stage 2 and the
 cartridge print nothing. The mouse button held through a ColdReboot (Boot included) opens the
 menu again, as at any reset of an Amiga.
+
+The menu is a module on the boot disk, not part of the cartridge:
+
+- The cartridge keeps a resident stub, RomTag "bootmenu" (cart/bootmenu/bm_stub.c, bm_tag.S; priority
+  -50, RTF_COLDSTART, as the ROM's). At cold start it reads the mouse button (CIA-A PRA bit 6) and looks
+  for the RomTag the menu leaves for the start after its ColdReboot. With neither it returns, and no
+  menu code is loaded.
+- Otherwise it reads the module through macscsi.device (no DOS) and relocates it into allocated memory.
+  The module is `$(O)/bootmenu.mod`: bootmenu.c linked at 0 (bm_mod.ld), an AmigaDOS load file of one
+  HUNK_CODE with HUNK_RELOC32 (p96/elf2hunk.py), about 37 KB with its zeroed data.
+- The stub then calls the module's entry (bm_main, the first byte) with a call table and frees the
+  module when it returns. The menu's own path ends with ColdReboot.
+- `mkimage.py --menu` puts the module into the payload partition after the part stage 1 loads. The
+  module table block, 2 blocks before the settings block, records its first block, block count, length
+  and checksum (cart/bootmenu/bm_calls.h). A disk without the module boots on, with the log line
+  `[bootmenu] Not loaded: menu module (no module table on the boot disk)`.
+- Call table (struct bm_calls, bm_calls.h): everything the menu uses from the cartridge goes through it,
+  so the module and the cartridge are built separately. It holds the handoff page (HWINFO), the
+  RomTag name the menu leaves for the next start, block I/O on the boot disk (settings block), the
+  console, the chip set, the joystick layer, the memory figures, Hardware Diagnostic, the floppy
+  drives and the file picker's reader (cart/floppy/fdf.h). The table carries a version and its size.
+  An entry is only added at the end, and BMC_VERSION counts up with it.
+  A module refuses a table older than its own version.
+
+Capability table (caps.h): what the machine has, for ghosting and the Automatic settings. Stage 2
+fills it under the Mac ROM at every Mac startup (s2prof.c caps_fill, the Gestalt and Slot Manager code
+of the Mac profile): machine, CPU, FPU, MMU, RAM, video RAM, sound chip (version register) and its
+output bits, video chip (DrHW of the enabled video sResource), depths and largest mode, network
+sResources, serial ports, floppy drives (.Sony drive queue entries), the monitor (the video sResource
+the ROM chose from the sense lines). The takeover copies it to the handoff page at $F7F800, which
+ColdReboot keeps. The cartridge adds the SCSI bus as macscsi.device finds it (IDs, peripheral types,
+DaynaPORT devices). The menu reads it through the call table (version 2) and logs it on the console
+when it opens.
+
+### Ghosting and Automatic (helpers for every page)
+
+What this machine or configuration cannot do is ghosted (cart/bootmenu/bootmenu.c, section
+"aos31mac68k: ghosting"). Helpers, for every page including later ones:
+
+| Helper | Use |
+|---|---|
+| `GhostGadget(gd, gadget, ghost, label)` | a whole gadget: GA_Disabled, gadtools' own rendering; after CompletePage, or at creation with GA_Disabled |
+| `GhostEntries(gd, gadget, kind, &ng, labels, spacing, mask, active)` | single entries of an MX_KIND or CYCLE_KIND gadget: bit n of mask = entry n; ng is the NewGadget the gadget was made from, spacing its GTMX_Spacing, active the entry it shows. Call right after creating the gadget, before CompletePage |
+| `GhostEvent(gd, gadget, &code)` | called by EventLoop for every GADGETDOWN/GADGETUP: a ghosted MX entry is refused (the gadget returns to its entry, TRUE), a cycle gadget moves on to the next entry it can take in the direction it was turned (FALSE, code corrected) |
+| `capVideo()`, `capSerial()` | capability checks on the capability table (no table: TRUE) |
+
+- Single entries are drawn over with Intuition's ghost pattern ($8888/$2222, pen 1, JAM1). The pattern is
+  drawn after every refresh of the page (CompletePage) and after every event on the gadget. PreparePage
+  forgets the registrations of the page before (at most 8 per page).
+- An entry that cannot be chosen is never shown as the active one: the page shows the entry that
+  takes effect instead (Picasso96 without a video chip: Disabled).
+- In use: Serial Options... without a serial port (whole gadget), Picasso96 Enabled without a video chip
+  (single entry), Display Mode without the video driver's mode list (whole gadget).
+- Every ghosting is logged on the console (`[bootmenu] ghosted: <label> (id <gadget id>)`), and every
+  refused choice (`[bootmenu] refused: ghosted entry`).
+- Test builds with faked capabilities: `make O=out/capsfake S2FLAGS=-DCAPS_FAKE=c[CAPS_SERIAL]=0,c[CAPS_VIDEO]=0`
+  (stage 2 changes the table after caps_fill; test "ghost").
+
+Every setting has an "Automatic" entry first, which shows what it resolves to on this machine, for
+example "Automatic (AGA)". It is the default on a fresh disk. A manual choice overrides one setting;
+Optimal Settings on the main page sets every setting back to Automatic (takes effect with Boot, like
+Use). The resolution is one header for stage 2 and the menu (autocfg.h):
+
+| Setting | Automatic resolves to |
+|---|---|
+| Chip Set | the cartridge build's chip set (AGA; OCS for `make ocs`) |
+| Memory | Maximum |
+| Picasso96 | Enabled with a video chip and at least 1 MB of video RAM, else Disabled |
+| Display Mode | Mac Default: the mode the ROM chose from the monitor sense lines |
+| Floppy drives | 2 Drives |
+| Joystick Layer, Layout | Disabled, CD32 |
+| Debug Console, Baud Rate | Enabled, 9600 |
+| Paula | the highest level within the CPU budget (Paula below) |
+
+- State: the automatic mask in HWX[2] (handoff page $F7F900, autocfg.h: one bit per setting, AUTO_*;
+  bits 16-23 for CPU Options). HWINFO and HWX hold the resolved values, so the cartridge needs no
+  knowledge of Automatic. Stage 2 resolves at every Mac startup, the menu on Use and Optimal Settings.
+- Settings that do not fit this machine fall back to Automatic (auto_fit, stage 2): Picasso96 Enabled
+  without a video chip, a fast RAM limit above the RAM, a Display Mode the video driver does not
+  offer, a Paula level the machine cannot take. Stage 2 logs the mask
+  (`[s2] automatic settings <mask>, Paula level <n>`).
+- Measurements (stage 2, capability table [22..24], over 6 Ticks each): CPU index (iterations of a
+  3-cycle subq/bne loop, 100 = a 25 MHz 68040), RAM read KB/s (64 KB summed), video RAM KB/s (64 KB
+  read and written back).
+- Settings block version 4 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum.
+  Versions 1-3 stay valid; their settings are manual choices, and the settings added since are
+  Automatic.
+
+| Helper (bootmenu.c, "aos31mac68k: Automatic") | Use |
+|---|---|
+| `AutoLabels(out, labels, resolved, buf)` | label array for an MX or cycle gadget: "Automatic (resolved)" first (text in buf, AUTO_TEXT bytes), then labels |
+| `AutoText(buf, resolved)` | the "Automatic (resolved)" text alone (a list built in place, as Memory Options does) |
+| `AutoActive(bit, value)` | the entry to show: 0 while the setting is automatic, else value + 1 |
+| `AutoTake(bit, active)` | on Use: -1 = Automatic chosen (bit set), else the manual value index (bit cleared) |
+| `AutoResolve()` | the resolved values of every automatic setting into HWINFO and HWX; at the end of each Use |
+| autocfg.h `auto_apply`, `auto_fit`, `paula_ghost`, `auto_paula` | the resolution itself, shared with stage 2 |
+
+Main page: Kickstart's entries and Hardware Diagnostic... on the left, the port's settings pages on
+the right, Optimal Settings below them; row 124 is free in both columns.
 
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
@@ -256,13 +354,47 @@ table", at address 0 as on a 68000.
   hold the cartridge's values get the previous Amiga table's handlers. This needs the new table to send
   level 6 to the cartridge (a copy of the table found does); a new table with its own handler at $78
   cannot be caught (MOVEC is not trapped).
+- VBR 0 (a program running on the table at address 0 itself, as WHDLoad's installed program does with
+  NoVBRMove): page 0 is write protected and the cartridge's slots there (access fault, trace, the Mac
+  interrupt levels) keep its handlers, so the CPU reaches the cartridge on that table too. A long a
+  program writes into such a slot becomes the Amiga table's value of the slot for the state it was
+  written in (VBR on vbr_tab, or VBR 0); writing the cartridge's own value back changes nothing (WHDLoad
+  swaps low chip memory between the operating system and the installed program and writes back what
+  it read). Other cells of page 0 take writes as they come. A tick that finds VBR 0 leaves it there.
 - Hooks for programs that manage vectors themselves (cart/vecs.h): vbr_amiga (the Amiga table),
-  vbr_adopt(table), vbr_ours(slot, value), vbr_tab.
+  vbr_adopt(table), vbr_ours(slot, value), vbr_get/vbr_put(slot), vbr_tab.
 - The interrupt and exception handlers run their C code on a 16 KB stack of their own (cart.S
   ISTACK); only the exception frame and 16 bytes of registers go on the interrupted stack.
 - Limits: a handler entered through a frame a program builds by hand for a 68000 (6 bytes, then RTE)
   fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
   installed through vbr_tab, loops.
+
+## WHDLoad
+
+`python3 -I amiga/whdload.py <hdf>` sets two WHDLoad options on a volume image: NoMMU in
+S:WHDLoad.prefs (read at every WHDLoad start), and NoMMU and NoVBRMove as tool types of every project
+icon whose default tool is WHDLoad (WHDLoad 18.2 rejects NoVBRMove in S:WHDLoad.prefs: "error parsing
+global configuration file"). A game started from a Shell needs NoVBRMove on the command line.
+
+- NoMMU: WHDLoad leaves the MMU as it finds it ("ignore MMU"). With its own translation tables
+  ("use MMU", the 68040 default) the custom-chip and CIA pages are plain memory and the write trap,
+  the blitter and every register with a meaning stop working.
+- NoVBRMove: the installed program runs with VBR 0 (see "Vector table and interrupts of programs").
+  With a vector table of WHDLoad's own, its level 5 and 6 entries pass the interrupt on to the vector
+  at $74 / $78 of the program's memory, which WHDLoad fills with $CCCCCCCC: the first Mac interrupt
+  jumped there, WHDLoad ended with an access fault (its exit code 24) and then waited at IPL 7 for a
+  display line that never came.
+
+While VBR is 0 the custom page is invalid instead of write protected, so reads trap as well: a read
+gives VPOSR/VHPOSR as the beam stands at that moment (WHDLoad's kernel waits for display lines with
+interrupts masked, when no VIA1 tick moves the counter), and the copper's writes to INTREQ up to that
+line take effect (WHDLoad restores the display through a copper list ending in MOVE $8004,INTREQ and
+waits for that bit). In the tick, copper writes to INTREQ take effect when the beam passes their line
+(COPER interrupts). A trapped read costs an access fault and a trace exception, as does a write into
+page 0 on qemu; on a 68040 the handler completes a write from the write-back buffer.
+
+Not covered: WHDLoad without these options; WHDLoad's MMU features (Snoop, memory protection,
+ChipNoCache); programs that poll the beam with interrupts masked without setting VBR 0.
 
 ## Shut Down
 
@@ -326,7 +458,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy; the release test also
+tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -341,6 +473,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
 | multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
+| sprites | -kernel | bench/sprtest: all 8 sprites with DMA (reuse in one list) and in manual mode (copper and CPU writes), an attached pair, BPLCON2 priorities in single and dual playfield (PF2H scroll), AGA BPLCON4 colour banks and 32-pixel sprites; every display pixel of each phase and the CLXDAT values equal bench/check_sprtest.py's model |
 | release | Mac ROM, single image | make RELEASE=1 with the trace scan clean (binaries and image), Workbench screen = tests/ref/release.ppm.gz, no serial output |
 | hwprobe | Mac ROM | bench/hwprobe SYSTEM, CART, TEST and SCSI from S:User-Startup: the four reports in S:Probe, all 10 blitter patterns pass, serial.device answers afterwards, no [alert]/[exc] |
 | profile | Mac ROM | P held during the stage 2 countdown: Mac profile.txt with every section (ROM checksum matching), Mac profile.bin records, the HFS volume readable by hfsutils, the takeover after it |
@@ -349,6 +482,8 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
+| ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
+| auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in

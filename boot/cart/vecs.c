@@ -420,6 +420,45 @@ static u32 via_elapsed(void)
 	return d;
 }
 
+/* VPOSR/VHPOSR as the beam stands now: the tick's position plus the VIA clocks since that tick, read
+ * on VBR 0 when a program reads the custom page (chip.c acc_fault_c), possibly with interrupts
+ * masked for longer than a tick. The tick's own state is left as it is. */
+/* Copper writes to INTREQ ($09C; HRM "Copper": the copper writes registers $80 and up, and a MOVE
+ * to INTREQ is how a copper list raises COPER or signals a program). The display model runs the list
+ * once per frame (copper_run); these moves take effect when the beam reaches their line: in the tick
+ * as the line count passes them (ci_apply), and on VBR 0 when a program reads the custom page with
+ * interrupts masked (beam_live). WHDLoad restores the display through a copper list that ends with
+ * MOVE $8004,INTREQ and waits for that bit at IPL 7. */
+#define MAXCI 16
+static u16 ci_line[MAXCI], ci_val[MAXCI];
+static int ci_n, ci_next;
+static u32 ci_lc = 1;                 /* COP1LC of the list the moves come from (1: none parsed) */
+static void ci_apply(u32 v)
+{
+	int any = 0;
+	if (!((dmacon & 0x0280) == 0x0280)) return;  /* DMAEN + COPEN */
+	while (ci_next < ci_n && ci_line[ci_next] <= v) {
+		u16 w = ci_val[ci_next++];
+		intreq = (w & 0x8000) ? (u16)(intreq | (w & 0x7FFF)) : (u16)(intreq & ~w);
+		any = 1;
+	}
+	if (any) CW(0x01E) = intreq;
+}
+static u32 copper_run(void);
+static volatile u8 in_render;
+void beam_live(void)
+{
+	static u32 last_v;
+	u32 acc = t2_acc + (u16)(t2_last - t2_now()), v = vpos_c + acc / 50;
+	while (v >= 312) v -= 312;
+	CW(0x004) = (u16)((CR(0x004) & 0xFFFE) | ((v >> 8) & 1));
+	CW(0x006) = (u16)((v << 8) | ((acc % 50) * 227 / 50));
+	if (v < last_v) ci_next = 0;                      /* a new frame: the list runs again */
+	last_v = v;
+	if (!in_render && ci_lc != CRL(0x080)) copper_run();
+	ci_apply(v);
+}
+
 /* Amiga interrupt levels for the dispatched INTREQ bits (Amiga HRM: PORTS 2, VERTB 3, EXTER 6).
  * EXTER runs at 5 here so the VIA tick (IPL 6) can always nest and keep the virtual CIAs counting. */
 volatile u16 disp_sr;
@@ -445,7 +484,11 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	{
 		u32 vbr;                         /* a program moved VBR: its table becomes the Amiga table (vbr.c) */
 		__asm__ volatile("movec %%vbr, %0" : "=d"(vbr));
-		if (vbr != (u32)vbr_tab) {
+		/* VBR 0: the program runs on the table at 0 (WHDLoad NoVBRMove), whose guarded slots
+		 * still lead here (vbr.c); it stays, and the custom page traps reads (chip.c) */
+		custom_rmode(vbr == 0);
+		if (vbr == 0) vbr_amiga = 0;
+		else if (vbr != (u32)vbr_tab) {
 			vbr_adopt(vbr);
 			__asm__ volatile("movec %0, %%vbr" :: "d"((u32)vbr_tab));
 		}
@@ -509,12 +552,15 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 
 		vpos_c += lines;
 		while (vpos_c >= 312) {
+			ci_apply(311);                             /* the rest of the frame's copper INTREQ moves */
+			ci_next = 0;
 			vpos_c -= 312;
 			frames_c++;
 			vbl_pend = 1;
 			intreq |= 0x0020;                          /* VERTB */
 			if (frames_c % render_div == 0) render = 1;
 		}
+		ci_apply(vpos_c);
 		if (render) { render_due = 1; render_wait = 0; }
 		/* Draw after graphics' VBlank server has run, not in the frame's first tick: for an
 		 * interlaced view it loads COP2LC (LOF/SHF list) only while the beam is still above the
@@ -613,7 +659,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 					/* the handler of the Amiga level in the Amiga vector table (vbr.c): exec's
 					 * (IntVects, cart.S), or a program's own (entered as an autovector) */
 					static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
-					u32 slot = 24u + alev[b], h = vbr_amiga[slot];
+					u32 slot = 24u + alev[b], h = vbr_get((int)slot);
 					disp_vec = (u16)(slot * 4);
 					disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
 					if (h & 1) return -1;              /* no handler a CPU could enter */
@@ -834,9 +880,9 @@ u32 exc_report(u32 frame)
 	u16 sr = *(volatile u16 *)frame, fv = *(volatile u16 *)(frame + 6);
 	u32 pc = *(volatile u32 *)(frame + 2), v = (fv & 0xfff) >> 2;
 	/* exec Supervisor() raises a privilege violation on purpose at "ori.w #$2000,sr" (007C 2000) */
-	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return vbr_amiga[8];
+	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return vbr_get(8);
 	/* reported while the Amiga table holds exec's handler: a program's own handler expects it */
-	if (vbr_amiga[v & 255] == vbr_exec_tab[v & 255] && exc_count++ < 32) {
+	if (vbr_get((int)(v & 255)) == vbr_exec_tab[v & 255] && exc_count++ < 32) {
 		u32 eb = *(volatile u32 *)4;
 		puts_("[exc] vector "); hex(v, 2); puts_(" sr "); hex(sr, 4); puts_(" pc "); hex(pc, 8);
 		puts_(" fmt "); hex(fv >> 12, 1);
@@ -844,8 +890,8 @@ u32 exc_report(u32 frame)
 		if (eb && ram_addr(eb)) { puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114)); }
 		puts_("\n");
 	}
-	if (vbr_amiga[v & 255] == vbr_exec_tab[v & 255]) crash_exc(frame, v);   /* crash.c: the crash report */
-	return vbr_amiga[v & 255];
+	if (vbr_get((int)(v & 255)) == vbr_exec_tab[v & 255]) crash_exc(frame, v);   /* crash.c: the crash report */
+	return vbr_get((int)(v & 255));
 }
 
 void alert_report(u32 num, u32 caller)
@@ -894,6 +940,8 @@ static void heartbeat(u32 pc, u32 ipl)
 	if (paula_under_c) { puts_(" aund "); hex(paula_under_c, 4); }
 	if (cmfaults_c) { puts_(" movem "); hex(cmfaults_c, 4); }
 	if (trfaults_c) { puts_(" traced "); hex(trfaults_c, 6); }
+	if (lowfaults_c) { puts_(" low "); hex(lowfaults_c, 6); }
+	if (rdfaults_c) { puts_(" rd "); hex(rdfaults_c, 6); }
 	if (super_probe_c) { puts_(" mmuprobe "); hex(super_probe_c, 2); }
 	{ u32 cacr; __asm__ volatile("movec %%cacr, %0" : "=d"(cacr)); puts_(" cacr "); hex(cacr, 8); }   /* tick: supervisor */
 	puts_(" adb "); hex(adb_sr_c, 6); puts_("/"); hex(adb_replies_c, 4); puts_(" st "); hex(adb_last_status, 2); hex(adb_last_state, 1);
@@ -1145,6 +1193,7 @@ void vecs_init(void)
 	joy_hook();                    /* joystick layer: lowlevel.library ReadJoyPort (adb.c) */
 	vbr_set(30, (u32)l6_handler);            /* level-6 autovector (VIA1 in GLUE A/UX mode) */
 	if (have_hw) vbr_set(25, (u32)l6_handler);   /* level 1: VIA1 if GLUE stayed in classic mode */
+	vbr_guard_low((volatile u32 *)0x00DFA000);   /* page 0 through its writable alias (chip.c) */
 	VIA1[vIER] = 0x7f;
 	VIA1[vIFR] = 0x7f;
 	VIA1[vACR] = (u8)((VIA1[vACR] & 0x1f) | 0x40);   /* T1 free-running; T2 one-shot (keeps counting) */
@@ -1262,6 +1311,9 @@ static u32 copper_run(void)
 	u32 pc = CRL(0x080) & 0x001FFFFE, c1 = pc, c2 = CRL(0x084) & 0x001FFFFE, n = 0, steps = 0;
 	u16 line = 0;
 	int hi = 0;
+	/* the same list as before keeps the frame's progress (its earlier moves were applied already) */
+	if (ci_lc != CRL(0x080)) ci_next = 0;
+	ci_n = 0; ci_lc = CRL(0x080);
 	while (steps++ < 8192 && n < MAXEV && pc && pc < 0x00200000) {
 		u16 a = *(volatile u16 *)pc, b = *(volatile u16 *)(pc + 2);
 		pc += 4;
@@ -1273,6 +1325,7 @@ static u32 copper_run(void)
 			if (reg == 0x082) c1 = (c1 & 0xFFFF0000) | b;
 			if (reg == 0x084) c2 = (c2 & 0xFFFF) | ((u32)b << 16);
 			if (reg == 0x086) c2 = (c2 & 0xFFFF0000) | b;
+			if (reg == 0x09C && ci_n < MAXCI) { ci_line[ci_n] = line; ci_val[ci_n] = b; ci_n++; }
 			ev[n].line = line; ev[n].reg = reg; ev[n].val = b; n++;
 		} else if (!(b & 1)) {
 			u16 v = (u16)((a >> 8) & 0xFF), L;
@@ -1284,6 +1337,7 @@ static u32 copper_run(void)
 		}
 	}
 	cop_c2 = c2;
+	if (ci_next > ci_n) ci_next = ci_n;
 	return n;
 }
 
@@ -1368,24 +1422,46 @@ static void ham_line(const u8 *idx, int n, int ham8, const u32 *p24, u32 *out)
 	}
 }
 
-/* One line of sprite 0 (the pointer) as a list of pixels of the output line. wb = bytes per sprite
- * data word (FMODE bits 3-2: 16, 32 or 64 pixels wide); row k's DATA and DATB words follow the two
- * control words of the same width. x35 = horizontal start, pw35 = sprite pixel width (BPLCON3
- * SPRES), both in 35 ns units (1/4 lores pixel); res = playfield resolution (0 lores, 1 hires,
- * 2 super-hires), hstart = DIW start in lores pixels, w = line width in playfield pixels. */
-#define MAXSP 256
-static int spr_line(u32 sp, int wb, int k, int x35, int pw35, int res, int hstart, int w, u8 cbase, u16 *px, u8 *pc)
+#define MAXSP 1024                              /* visible sprite pixels in one line (8 sprites x 64 x 2 hires pixels) */
+#define MAXW 2048                                /* pixels in one fetched line (super-hires overscan is < 1500) */
+
+/* plane byte -> 8 pixels with bit 0 set where the bit is set (vecs_render fills it) */
+static u32 c2p_t[256][2];
+/* planar -> chunky, a byte (8 pixels) of planes p0, p0 + step, ... at a time: n8 bytes from each base */
+static void c2p_line(u32 *out, const u32 *base, int p0, int step, int planes, int n8, u32 x32)
 {
-	const volatile u8 *A = (const volatile u8 *)(sp + 2 * (u32)wb + (u32)k * 2 * (u32)wb), *B = A + wb;
-	int b, n = 0, unit = 4 >> res, a = x35 - hstart * 4;
-	for (b = 0; b < wb * 8; b++, a += pw35) {
-		u32 c = ((A[b >> 3] >> (7 - (b & 7))) & 1) | (((B[b >> 3] >> (7 - (b & 7))) & 1) << 1);
-		int x0, x1;
-		if (!c || a + pw35 <= 0) continue;
-		x0 = a < 0 ? 0 : a / unit; x1 = (a + pw35 - 1) / unit;
-		for (; x0 <= x1; x0++) if (x0 < w && n < MAXSP) { px[n] = (u16)x0; pc[n] = (u8)(cbase + c); n++; }
+	int i, p;
+	for (i = 0; i < n8; i++) {
+		u32 a = 0, b = 0;
+		for (p = p0; p < planes; p += step) { u8 v = ((volatile u8 *)base[p])[i]; a |= c2p_t[v][0] << p; b |= c2p_t[v][1] << p; }
+		out[2 * i] = a ^ x32; out[2 * i + 1] = b ^ x32;
 	}
-	return n;
+}
+
+/* Dual playfield (HRM "Dual-Playfield Mode"; AGA: BPLCON3 PF2OF; WinUAE drawing.cpp gen_pfield_tables,
+ * decode_denise_specials): playfield 1 = planes 1, 3, 5, 7 (colours 0-7, AGA 0-15), playfield 2 =
+ * planes 2, 4, 6, 8 (colours 8-15; AGA: + PF2OF, BPLCON3 bits 12-10: 0, 2, 4, 8, 16, 32, 64, 128),
+ * playfield 1 in front unless PF2PRI (BPLCON2 bit 6), a zero pixel transparent. OCS/ECS: where the
+ * playfield in front has priority code PFxP 5-7, its non-zero pixels show colour 0. Fetched pixel ->
+ * colour register, for the line's BPLCON2 and BPLCON3. */
+static const u8 *dpf_map(u16 c2, u16 c3)
+{
+	static u8 t[256];
+	static u32 key = 0xFFFFFFFF;
+	static const u8 ofs[8] = { 0, 2, 4, 8, 16, 32, 64, 128 };
+	u32 k = (u32)(c2 & 0x7F) | ((u32)(c3 & 0x1C00) << 8) | ((u32)chip_set << 24), i;
+	if (k == key) return t;
+	key = k;
+	for (i = 0; i < 256; i++) {
+		u32 a = (i & 1) | ((i >> 1) & 2) | ((i >> 2) & 4) | ((i >> 3) & 8);
+		u32 b = ((i >> 1) & 1) | ((i >> 2) & 2) | ((i >> 3) & 4) | ((i >> 4) & 8), v, code;
+		int f2 = (c2 & 0x40) ? b != 0 : (a == 0 && b != 0);
+		if (f2) { v = b + (chip_aga ? ofs[(c3 >> 10) & 7] : 8u); code = (c2 >> 3) & 7; }
+		else { v = a; code = c2 & 7; }
+		if (!chip_aga && (f2 ? b : a) && code >= 5) v = 0;
+		t[i] = (u8)v;
+	}
+	return t;
 }
 
 /* Render policy (dirty lines): a full redraw when the display setup changes (copper moves or the
@@ -1394,8 +1470,7 @@ static int spr_line(u32 sp, int wb, int k, int x35, int pw35, int res, int hstar
  * 64th line (CPU writes to bitplanes show within 64 frames) instead of a whole-screen redraw
  * once a second, which stalled everything for one long frame. */
 static u32 last_sig, roll;
-static int spr_ovs = -1, spr_ove = -1;
-static u32 spr_osig;
+static u32 spr_lsig[320];                       /* sprite content signature per line (sprite.c spr_sig) */
 static u8 dline[320];
 
 static u32 sig_add(u32 h, u32 v) { return (h ^ v) * 16777619u; }
@@ -1505,8 +1580,6 @@ static void ecs_shres_line(u8 *L, int w)        /* L: playfield 0-3, sprite pixe
 	}
 }
 
-#define MAXW 2048                                /* pixels in one fetched line (super-hires overscan is < 1500) */
-
 /* AGA additions (active in the AGA build only; WinUAE custom.cpp/drawing.cpp, AGA guide):
  *   planes     BPLCON0 BPU3; BPL7PT/BPL8PT ($F8-$FE).
  *   palette    256 x 24 bit through BPLCON3 bank/LOCT (aga_setcol), replayed per line like OCS colours.
@@ -1521,8 +1594,10 @@ static void ecs_shres_line(u8 *L, int w)        /* L: playfield 0-3, sprite pixe
  *   BPLCON1    8-bit scroll in 35 ns units (bits 9-8, 3-0, 11-10), limited to the fetch width.
  *   BPLCON0    SHRES (bit 6): 4 pixels per lores pixel; shown 2:1 when wider than the Mac screen.
  *   DIWHIGH    ($1E4, when written after DIWSTRT/DIWSTOP): V8-V10 and H8 of the window edges.
- *   HAM8       see ham_line. Sprite 0: SPRES (BPLCON3 bits 7-6), SPRxCTL bits 4-3 (70/35 ns).
- * Not done: dual playfield (PF2OF), sprites 1-7, BSCAN2/SSCAN2, border blank, programmable beam. */
+ *   HAM8       see ham_line. Sprites (sprite.c): SPRES (BPLCON3 bits 7-6), SPRxCTL bits 4-3 (70/35 ns),
+ *              ESPRM/OSPRM colour banks.
+ *   PF2OF      dual playfield colour offset (dpf_map).
+ * Not done: BSCAN2/SSCAN2, border blank, programmable beam. */
 /* renderer decisions of the last frame (file scope for the diagnostic table, diag.h) */
 static u32 lastcop, lastc2, lastcon, lastn;
 static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_ehb;
@@ -1539,7 +1614,6 @@ void vecs_render(void)
 	static u32 fpal[256], pal0[256], refpal[256], pal[256];
 	static u16 spx[MAXSP];
 	static u8 spc[MAXSP];
-	static u32 c2p_t[256][2];               /* plane byte -> 8 pixels with bit 0 set where the bit is set */
 	static int c2p_ok;
 	static const u8 bwsh[4] = { 0, 1, 1, 2 };
 	u8 *raw = (u8 *)raw32;
@@ -1547,8 +1621,8 @@ void vecs_render(void)
 	u32 dlo[32], dhi[32], bgpx;
 	const u32 *lp;
 	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb;
-	int svs = -1, sve = -1, shs = 0, lace_frame = 0, shf = 0, firstp, lastp, hl = 1;
-	u32 sp = 0, ssig = 0;
+	int lace_frame = 0, shf = 0, firstp, lastp, hl = 1;
+	u16 dmac;
 
 	if (!c2p_ok) {
 		for (i = 0; i < 256; i++) {
@@ -1681,32 +1755,11 @@ void vecs_render(void)
 	if (nd > 32) nd = 32;
 	for (i = 0; i < (u32)nd; i++) { dlo[i] = dr_lo[i] - 2; dhi[i] = dr_hi[i] + 2; }
 	dr_n = 0;
-	/* pointer (sprite 0): position/shape signature; mark old and new rows */
-	/* SPR0PT is loaded by graphics' copper list each frame: take it from the copper moves, not
-	 * from the CPU-written cells */
-	{
-		u16 shi = r[0x120 >> 1], slo = r[0x122 >> 1];
-		for (i = 0; i < nev; i++) {
-			if (ev[i].reg == 0x120) shi = ev[i].val;
-			if (ev[i].reg == 0x122) slo = ev[i].val;
-		}
-		sp = (((u32)shi << 16) | slo) & 0x001FFFFE;
-	}
+	/* sprites (sprite.c): the registers as the CPU left them; the DMA and the copper's moves follow
+	 * line by line. FMODE bits 3-2: 16, 32 or 64 pixels per data word. */
 	swb = !chip_aga || !(s_sfm & 0x000C) ? 2 : (s_sfm & 0x000C) == 0x000C ? 8 : 4;
-	if (sp) {
-		u16 pos = *(volatile u16 *)sp, ctl = *(volatile u16 *)(sp + (u32)swb);
-		svs = (pos >> 8) | ((ctl & 4) << 6); sve = (ctl >> 8) | ((ctl & 2) << 7);
-		shs = (((pos & 0xFF) << 1) | (ctl & 1)) << 2;               /* 35 ns units */
-		if (chip_aga) shs |= (ctl >> 3) & 3;                         /* SH1 (bit 4, 70 ns), SH0 (bit 3, 35 ns) */
-		if (sve <= svs || sve - svs > 256) svs = sve = -1;
-		ssig = sp ^ ((u32)pos << 8) ^ ((u32)ctl << 20) ^ (u32)swb;
-		if (svs >= 0) for (i = 0; i < (u32)(sve - svs) * (u32)swb; i++) ssig = sig_add(ssig, *(volatile u16 *)(sp + 2 * (u32)swb + i * 2));
-	}
-	if (ssig != spr_osig) {
-		int a;
-		for (a = spr_ovs; a >= 0 && a < spr_ove && a < 320; a++) dline[a] = 1;
-		for (a = svs; a >= 0 && a < sve && a < 320; a++) dline[a] = 1;
-	}
+	spr_frame(r, swb);
+	dmac = dmacon;
 	/* line palette: one for the frame (refpal), or replayed from the frame's start when it changes */
 	lp = refpal;
 	if (s_multi) { for (i = 0; i < 256; i++) fpal[i] = pal0[i]; lp = fpal; pal_valid = 0; }
@@ -1714,6 +1767,8 @@ void vecs_render(void)
 	for (y = 0; y < 312; y++) {
 		u16 bplcon0, diwstrt, diwstop, ddfstrt, ddfstop, c1, dh;
 		int planes, res, mult, bw, words, w, wd, cx, vstart, vstop, hstart, hstop, xs, ox, row, rowe, skip, draw, ham, ehb, dec;
+		int skip2, cut, dpf, swiv, sm, out;
+		u32 lsig;
 		s16 mod1, mod2;
 		while (e < nev && ev[e].line <= y) {
 			u16 reg = ev[e].reg;
@@ -1722,8 +1777,11 @@ void vecs_render(void)
 			else if (reg >= 0x180 && reg < 0x1C0) { if (s_multi && aga_setcol(fpal, (u32)(reg - 0x180) >> 1, ev[e].val, r[0x106 >> 1], r[0x104 >> 1])) palok = 0; }
 			else if (reg == 0x8E || reg == 0x90) dhv = 0;
 			else if (reg == 0x1E4) dhv = chip_ecs;          /* DIWHIGH: ECS Agnus and later */
+			else if (reg >= 0x120 && reg < 0x180) spr_move(reg, ev[e].val);
+			else if (reg == 0x096) dmac = (ev[e].val & 0x8000) ? (u16)(dmac | (ev[e].val & 0x7FFF)) : (u16)(dmac & ~ev[e].val);
 			e++;
 		}
+		sm = spr_dma((int)y, (dmac & 0x0220) == 0x0220);          /* DMACON DMAEN + SPREN */
 		diwstrt = r[0x8E >> 1]; diwstop = r[0x90 >> 1]; dh = r[0x1E4 >> 1];
 		vstart = (diwstrt >> 8) | (dhv ? (dh & 7) << 8 : 0);
 		vstop = (diwstop >> 8) | (dhv ? ((dh >> 8) & 7) << 8 : (diwstop & 0x8000) ? 0 : 0x100);
@@ -1746,12 +1804,19 @@ void vecs_render(void)
 		hstop = (diwstop & 0xFF) | (dhv ? ((dh >> 13) & 1) << 8 : 0x100);
 		c1 = r[0x102 >> 1];
 		{
-			/* all in 35 ns units (1/4 lores pixel), then playfield pixels */
-			int m = 2 - res + bw, lead = m >= 2 ? 16 : m == 1 ? 8 : 4, dl = (c1 & 15) << 2;
-			if (chip_aga) dl = (dl | ((c1 >> 8) & 3) | (((c1 >> 10) & 3) << 6)) & ((64 << bw) - 1);   /* 16/32/64 lores px */
-			skip = ((hstart - 2 * (int)ddfstrt - lead - 1) * 4 - dl) / (4 >> res);
+			/* all in 35 ns units (1/4 lores pixel), then playfield pixels. BPLCON1: PF1H scrolls the odd
+			 * planes (playfield 1), PF2H the even planes (playfield 2); HRM "Playfield Horizontal Scrolling".
+			 * cut = window pixels left of the first fetched pixel (not shown). */
+			int m = 2 - res + bw, lead = m >= 2 ? 16 : m == 1 ? 8 : 4, dl = (c1 & 15) << 2, dl2 = ((c1 >> 4) & 15) << 2, b0;
+			if (chip_aga) {                                   /* 16/32/64 lores px */
+				dl = (dl | ((c1 >> 8) & 3) | (((c1 >> 10) & 3) << 6)) & ((64 << bw) - 1);
+				dl2 = (dl2 | ((c1 >> 12) & 3) | (((c1 >> 14) & 3) << 6)) & ((64 << bw) - 1);
+			}
+			b0 = (hstart - 2 * (int)ddfstrt - lead - 1) * 4;
+			skip = (b0 - dl) / (4 >> res); skip2 = (b0 - dl2) / (4 >> res);
 			w = (hstop - hstart) * mult;
-			if (skip < 0) { w += skip; skip = 0; }
+			cut = 0;
+			if (skip < 0) { w += skip; cut = -skip; skip2 += cut; skip = 0; }
 			if (skip + w > words * 16) w = words * 16 - skip;
 			if (w <= 0) { for (p = 0; p < (u32)planes; p++) pt[p] += words * 2 + ((p & 1) ? mod2 : mod1); continue; }
 		}
@@ -1794,6 +1859,8 @@ void vecs_render(void)
 		rowe = (((int)y - vfirst + 1) * (int)fbh) / hfirst;
 		if (oy >= 0) { row = oy + 2 * ((int)y - vfirst); rowe = row + 2; }
 		draw = full || dline[y] || (y & 63) == roll;
+		lsig = sm ? spr_sig(sm) : 0;                     /* what the sprites show on this line */
+		if (lsig != spr_lsig[y]) { draw = 1; spr_lsig[y] = lsig; }
 		if (!draw)
 			for (p = 0; p < (u32)planes && !draw; p++) {
 				u32 a = pt[p] & 0x001FFFFE, b = a + (u32)words * 2, k;
@@ -1801,10 +1868,23 @@ void vecs_render(void)
 				for (k = 0; k < (u32)nd; k++) if (a < dhi[k] && b > dlo[k]) { draw = 1; break; }
 			}
 		if (rowe > (int)fbh) rowe = (int)fbh;
-		if (draw && row >= 0 && rowe > row) {
-			int rr, half, nh = ys == 2 ? 2 : 1;
-			u32 x32 = chip_aga ? (u32)(r[0x10C >> 1] >> 8) * 0x01010101u : 0;      /* BPLAM */
-			if (!direct && !ham && (!palok || pal_ehb != ehb)) {
+		out = draw && row >= 0 && rowe > row;
+		dpf = (bplcon0 & 0x0C00) == 0x0400;               /* BPLCON0 DBLPF */
+		/* a line with sprites is gone through even when it is not redrawn: their collisions */
+		if (out || sm) {
+			int rr, half, nh = ys == 2 ? 2 : 1, pw, x0, en, need;
+			u16 c2 = r[0x104 >> 1], c3 = r[0x106 >> 1], c4 = r[0x10C >> 1], clx = r[0x098 >> 1], clx2 = r[0x10E >> 1];
+			u8 am = chip_aga && !dpf ? (u8)(c4 >> 8) : 0;    /* BPLAM (not in dual playfield) */
+			u32 x32 = am * 0x01010101u;
+			/* sprite pixel width (AGA BPLCON3 SPRES: 0 ECS rule, 1 lores, 2 hires, 3 super-hires) */
+			int sres = chip_aga ? (c3 >> 6) & 3 : 0;
+			pw = sres == 3 ? 1 : (sres == 2 || (sres == 0 && res == 2)) ? 2 : 4;
+			x0 = hstart * 4 + cut * (4 >> res);
+			en = ((clx >> 6) & 63) | (chip_aga ? (clx2 & 0xC0) : 0);
+			/* OCS/ECS, single playfield, 5 or more planes, PF2P 5-7: a pixel with plane 5 set shows
+			 * colour 16 (WinUAE drawing.cpp decode_denise_specials, "SWIV" scoreboard) */
+			swiv = !chip_aga && !dpf && !ham && planes >= 5 && ((c2 >> 3) & 7) >= 5;
+			if (out && !direct && !ham && (!palok || pal_ehb != ehb)) {
 				for (i = 0; i < 256; i++) pal[i] = pix24(lp[i]);
 				if (ehb) for (i = 0; i < 32; i++) pal[32 + i] = pix24(half24(lp[i]));
 				if (chip_ecs && !chip_aga)                  /* ECS super-hires (ecs_shres_pal) */
@@ -1818,29 +1898,38 @@ void vecs_render(void)
 			for (half = 0; half < nh; half++) {
 				u32 base[8];
 				int r0 = row, r1 = rowe, nsp = 0, k;
-				for (p = 0; p < (u32)planes; p++) {
-					s32 bpr = (s32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2;
-					s32 off = nh == 1 ? 0 : shf ? (half ? 0 : -bpr) : (half ? bpr : 0);
-					base[p] = (pt[p] + (u32)off) & 0x001FFFFE;
+				if (half && !out) break;
+				/* the playfield pixels: for the display, or for sprite/playfield collisions when CLXCON
+				 * enables planes (none enabled: every pixel matches) */
+				need = out || en;
+				if (need) {
+					int n8 = (skip + w + 7) >> 3;
+					for (p = 0; p < (u32)planes; p++) {
+						s32 bpr = (s32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2;
+						s32 off = nh == 1 ? 0 : shf ? (half ? 0 : -bpr) : (half ? bpr : 0);
+						base[p] = (pt[p] + (u32)off) & 0x001FFFFE;
+					}
+					if (skip2 == skip || planes < 2) c2p_line(raw32, base, 0, 1, planes, n8, x32);
+					else {
+						/* PF1H != PF2H: odd and even planes fetched apart, the even ones shifted */
+						const u8 *e2 = (const u8 *)rgbl;    /* free until ham_line, after the merge */
+						int lim = words * 16, j;
+						c2p_line(raw32, base, 0, 2, planes, n8, 0);
+						c2p_line(rgbl, base, 1, 2, planes, lim >> 3, 0);
+						for (k = 0; k < w; k++) {
+							j = skip2 + k;
+							if (j >= 0 && j < lim) raw[skip + k] |= e2[j];
+							raw[skip + k] ^= am;
+						}
+					}
 				}
+				if (half == 0) { if (need) spr_bplcol(raw + skip, w, am, clx, clx2); else spr_clx |= 1; }
+				if (sm) nsp = spr_pixels(sm, need ? raw + skip : 0, w, x0, res, pw, c2, c4, clx, clx2, dpf, need ? am : 0, half == 0, spx, spc, MAXSP);
+				if (!out) break;
 				if (nh == 2) {
 					if (oy >= 0) { r0 = row + half; r1 = r0 + 1; }
 					else { int s = 2 * ((int)y - vfirst) + half; r0 = s * (int)fbh / (2 * hl); r1 = (s + 1) * (int)fbh / (2 * hl); }
 					if (r1 > (int)fbh) r1 = (int)fbh;
-				}
-				/* planar -> chunky a byte (8 pixels) per plane at a time through c2p_t */
-				for (i = 0; i < (u32)(skip + w + 7) >> 3; i++) {
-					u32 a = 0, b = 0;
-					for (p = 0; p < (u32)planes; p++) { u8 v = ((volatile u8 *)base[p])[i]; a |= c2p_t[v][0] << p; b |= c2p_t[v][1] << p; }
-					raw32[2 * i] = a ^ x32; raw32[2 * i + 1] = b ^ x32;
-				}
-				/* sprite 0 = the Intuition pointer (HRM SPRxPOS/SPRxCTL/SPRxDATA/DATB; colours 17-19, AGA:
-				 * from BPLCON4 ESPRM), put into the line before the row is written: the row never shows
-				 * without the pointer */
-				if (svs >= 0 && (int)y >= svs && (int)y < sve) {
-					int sres = chip_aga ? (r[0x106 >> 1] >> 6) & 3 : 0;
-					int pw = sres == 3 ? 1 : (sres == 2 || (sres == 0 && res == 2)) ? 2 : 4;
-					nsp = spr_line(sp, swb, (int)y - svs, shs, pw, res, hstart, w, chip_aga ? (u8)(r[0x10C >> 1] & 0xF0) : 16, spx, spc);
 				}
 				if (ham) {
 					u32 *L = rgbl + skip;
@@ -1850,6 +1939,8 @@ void vecs_render(void)
 					for (rr = r0; rr < r1; rr++) out_rgb(fb + (u32)rr * fbrow, ox, wd, xs, L + cx);
 				} else {
 					u8 *L = raw + skip;
+					if (dpf) { const u8 *t = dpf_map(c2, c3); for (k = 0; k < w; k++) L[k] = t[L[k]]; }
+					else if (swiv) for (k = 0; k < w; k++) if (L[k] & 0x10) L[k] = 0x10;
 					for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
 					if (res == 2 && chip_ecs && !chip_aga) ecs_shres_line(L, w);
 					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
@@ -1860,7 +1951,7 @@ void vecs_render(void)
 		for (p = 0; p < (u32)planes; p++) pt[p] += words * 2 + ((p & 1) ? mod2 : mod1);
 	}
 	for (i = 0; i < 320; i++) dline[i] = 0;
-	spr_ovs = svs; spr_ove = sve; spr_osig = ssig;
+	CW(0x00E) = (u16)(spr_clx | 0x8000);             /* CLXDAT: this frame's collisions (sprite.c) */
 	(void)ys; (void)oy;
 }
 

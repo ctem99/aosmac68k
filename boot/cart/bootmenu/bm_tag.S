@@ -1,6 +1,7 @@
-/* aos31mac68k: RomTag of the Early Startup Control fork (bootmenu.c). Same name, version and priority
- * as Kickstart 3.1's bootmenu module (bootmenutag.asm: "bootmenu", RTF_COLDSTART, pri -50), whose
- * RomTag cart/devices/romdev.c disables in the RAM copy of Kickstart. */
+/* aos31mac68k: RomTag of the Early Startup Control stub (bm_stub.c), which loads the menu module
+ * (bootmenu.c) from the boot disk. Same name, version and priority as Kickstart 3.1's bootmenu module
+ * (bootmenutag.asm: "bootmenu", RTF_COLDSTART, pri -50), whose RomTag cart/devices/romdev.c disables
+ * in the RAM copy of Kickstart. */
 	.text
 	.globl	bm_romtag
 bm_romtag:
@@ -17,19 +18,13 @@ bm_romtag:
 bm_romtag_end:
 bm_name:	.asciz	"bootmenu"
 #ifdef RELEASE
-bm_idstring:	.asciz	"bootmenu 40.6 (30.11.2026)\r\n"
+bm_idstring:	.asciz	"bootmenu 40.7 (30.11.2026)\r\n"
 #else
-bm_idstring:	.asciz	"bootmenu 40.6 (30.11.2026) aos31mac68k\r\n"
+bm_idstring:	.asciz	"bootmenu 40.7 (30.11.2026) aos31mac68k\r\n"
 #endif
 	.even
 bm_init:
 	movem.l	%d2-%d7/%a2-%a6, -(%sp)
-	jsr	BootMenuInit
+	jsr	bm_stub_init
 	movem.l	(%sp)+, %d2-%d7/%a2-%a6
-	rts
-
-/* RawDoFmt PutChProc for bm_gcc.h sprintf: d0 = character, a3 = buffer pointer */
-	.globl	bm_putch
-bm_putch:
-	move.b	%d0, (%a3)+
 	rts

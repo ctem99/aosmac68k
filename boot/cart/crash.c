@@ -312,7 +312,7 @@ static void build(int kind, u32 frame, u32 vec, u32 alert, u32 caller)
 	nl();
 	head_(C_H_MACH);
 	ps(C_VBR); ph(rd_vbr(), 8); ps(C_CACR); ph(rd_cacr(), 8); ps(C_TC); ph(rd_tc(), 8); nl();
-	if (kind == 1) { ps(C_AMIGAV); ph(vbr_amiga[vec & 255], 8); nl(); }
+	if (kind == 1) { ps(C_AMIGAV); ph(vbr_get((int)(vec & 255)), 8); nl(); }
 	nl();
 	head_(C_H_LOG);
 #ifdef RELEASE

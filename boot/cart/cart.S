@@ -224,10 +224,32 @@ vbr_stubs:
 	.set	vn, vn + 1
 	.endr
 vbr_common:
-	move.l	%a0, -(%sp)
-	move.l	4(%sp), %a0
+	move.l	%a0, -(%sp)		/* these three first, as they are: bench/hwprobe/snap.c reads the */
+	move.l	4(%sp), %a0		/* Amiga table's address from the add */
 	add.l	vbr_amiga, %a0
-	move.l	(%a0), 4(%sp)
+	tst.l	vbr_amiga
+	bne.s	2f
+	move.l	%d0, -(%sp)		/* the Amiga table is page 0: a guarded slot has its value in */
+	move.l	%a0, %d0		/* vbr_low[0] (VBR on vbr_tab) or vbr_low[1] (VBR 0), at the */
+	lsr.l	#2, %d0			/* index vbr_guard[slot] - 1 (vbr.c) */
+	lea	vbr_guard, %a0
+	move.b	(%a0, %d0.l), %d0
+	beq.s	1f
+	and.l	#0xFF, %d0
+	lsl.l	#2, %d0
+	lea	vbr_low - 4, %a0
+	add.l	%d0, %a0
+	movec	%vbr, %d0
+	tst.l	%d0
+	bne.s	3f
+	lea	64(%a0), %a0
+3:	move.l	(%a0), 8(%sp)
+	move.l	(%sp)+, %d0
+	move.l	(%sp)+, %a0
+	rts
+1:	move.l	(%sp)+, %d0
+	move.l	4(%sp), %a0		/* the slot offset (the Amiga table is at 0) */
+2:	move.l	(%a0), 4(%sp)
 	move.l	(%sp)+, %a0
 	rts
 
@@ -306,7 +328,9 @@ mmu_on:
  * clears CACR and runs CINVA without a push, so with copyback pages a dirty line, a stacked return
  * address included, would be lost. ColdReboot has pushed already (CacheControl(0,-1), exceptions.asm
  * 880-883); CrashReset (Alert dead end) reaches GoAway without it (exceptions.asm 877). RESET and
- * JMP share a longword, as in MagicResetCode; the MMU stays on (identity map) across RESET. */
+ * JMP share a longword, as in MagicResetCode. The MMU goes off before RESET (identity map, so the
+ * code here runs on): exec's ColdStart writes the vectors at address 0 before the cartridge's early
+ * hook, and page 0 is write protected (chip.c, vbr.c vbr_guard_low). */
 	.globl	goaway
 	.balignw 4, 0x4E71
 goaway:
@@ -316,6 +340,9 @@ goaway:
 	nop
 	moveq	#0, %d0
 	movec	%d0, %cacr
+	nop
+	movec	%d0, %tc
+	pflusha
 	nop
 	movea.l	0x00F80004, %a0
 	subq.l	#2, %a0

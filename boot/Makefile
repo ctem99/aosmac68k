@@ -29,7 +29,7 @@ AMIGA_PART ?= $(HOME)/Documents/WınUAE/HDF/WB31-CLEAN.hdf
 SINGLE  = $(O)/HD0_512-single.hda
 
 all: $(OUT) $(O)/vecs.elf
-	$(SCAN) $(O)/stage2.bin $(O)/cart.bin $(HWT) $(OUT)
+	$(SCAN) $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(HWT) $(OUT)
 
 ocs:
 	$(MAKE) O=out/ocs CHIPSET=ocs all
@@ -48,15 +48,15 @@ $(O)/stage1.bin: stage1.S | $(O)
 # word (HWINFO[48], layout in cart/devices/serial.c) whatever the saved settings say;
 # make S2FLAGS=-DRAMCAP=0x01400000 O=out/r20: the loader hands over that many bytes of RAM (stage2.c)
 S2FLAGS ?=
-$(O)/stage2.o: stage2.c bootcfg.h hwctx.h report.h | $(O)
+$(O)/stage2.o: stage2.c bootcfg.h caps.h autocfg.h hwctx.h report.h | $(O)
 	$(CC) $(CFLAGS) $(CHIPFLAGS) $(S2FLAGS) -mpcrel -c stage2.c -o $@
 # boot settings (bootcfg.c, bootcfg.h): the settings block of the boot disk -> HWINFO
-$(O)/bootcfg.o: bootcfg.c bootcfg.h | $(O)
+$(O)/bootcfg.o: bootcfg.c bootcfg.h autocfg.h | $(O)
 	$(CC) $(CFLAGS) -mpcrel -c bootcfg.c -o $@
 $(O)/stage2s.o: stage2.S mactrap.inc | $(O)
 	$(CC) $(CFLAGS) -c stage2.S -o $@
 # Mac profile (s2prof.c, report.h): level 1 of the machine reports
-$(O)/s2prof.o: s2prof.c report.h | $(O)
+$(O)/s2prof.o: s2prof.c report.h caps.h | $(O)
 	$(CC) $(CFLAGS) -Os -mpcrel -c s2prof.c -o $@
 
 # PIC check: link at 0 and at 0x10000; the binaries must be identical
@@ -70,7 +70,7 @@ $(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/s2prof.o $(O)/stage2s.o stage
 	m68k-elf-nm $(O)/stage2.elf | awk '/ _alloc_end$$/ {print "0x"$$1}' > $(O)/alloc.txt
 
 # Mac-native replacements of Kickstart modules (cart/devices/)
-DEVOBJ  = romdev.o battclock.o romtags.o audio.o serial.o parallel.o selftest.o bootmenu.o bm_tag.o bootlog.o
+DEVOBJ  = romdev.o battclock.o romtags.o audio.o serial.o parallel.o selftest.o bm_stub.o bm_tag.o bootlog.o
 # make DEVFLAGS=-DDEV_SELFTEST: boot-time self test of the devices (cart/devices/selftest.c)
 # make DEVFLAGS=-DFD_TRACE: every trackdisk.device command and disk DMA start on the console (cart/floppy/)
 # make DEVFLAGS=-DDEV_SNDTEST: four boot beeps, one per sound chip set-up (selftest.c dev_sndtest);
@@ -78,7 +78,7 @@ DEVOBJ  = romdev.o battclock.o romtags.o audio.o serial.o parallel.o selftest.o 
 DEVFLAGS ?=
 DEVSRC  = cart/devices/romdev.c cart/devices/battclock.c cart/devices/romtags.S cart/devices/devs.h \
           cart/devices/audio.c cart/devices/serial.c cart/devices/parallel.c cart/devices/selftest.c \
-          cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_tag.S \
+          cart/bootmenu/bm_stub.c cart/bootmenu/bm_calls.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_tag.S \
           cart/bootlog.c
 # floppy drives without floppy hardware (cart/floppy/): trackdisk.device, drive lines, disk DMA, MFM
 FDOBJ   = fd_drive.o fd_mfm.o fd_td.o fd_adf.o fd_tag.o
@@ -91,11 +91,12 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/crash.c cart/diagrun.c cart/vecs.h cart/diag.h report.h cart/link.ld $(DEVSRC) | $(O)
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/crash.c cart/diagrun.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
 	$(CC) $(CFLAGS) -c cart/paula.c -o $(O)/paula.o
+	$(CC) $(CFLAGS) -c cart/sprite.c -o $(O)/sprite.o
 	$(CC) $(CFLAGS) -c cart/scsi.c -o $(O)/scsi.o
 	$(CC) $(CFLAGS) -c cart/adb.c -o $(O)/adb.o
 	$(CC) $(CFLAGS) -c cart/vbr.c -o $(O)/vbr.o
@@ -108,7 +109,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/paula.c cart/scsi.c cart
 	$(CC) $(CFLAGS) -c cart/devices/serial.c -o $(O)/serial.o
 	$(CC) $(CFLAGS) -c cart/devices/parallel.c -o $(O)/parallel.o
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/devices/selftest.c -o $(O)/selftest.o
-	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
+	$(CC) $(CFLAGS) $(CHIPFLAGS) $(BMFLAGS) -c cart/bootmenu/bm_stub.c -o $(O)/bm_stub.o
 	$(CC) $(CFLAGS) -c cart/bootmenu/bm_tag.S -o $(O)/bm_tag.o
 	$(CC) $(CFLAGS) -fomit-frame-pointer -c cart/bootlog.c -o $(O)/bootlog.o
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/drive.c -o $(O)/fd_drive.o
@@ -116,15 +117,26 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/paula.c cart/scsi.c cart
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/trackdisk.c -o $(O)/fd_td.o
 	$(CC) $(CFLAGS) -c cart/floppy/adffile.c -o $(O)/fd_adf.o
 	$(CC) $(CFLAGS) -c cart/floppy/fd_tag.S -o $(O)/fd_tag.o
-	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) $(O)/cart.elf
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
+
+# Early Startup Control module (cart/bootmenu/): an AmigaDOS load file of one hunk on the payload
+# partition (mkimage.py --menu), loaded by the stub bm_stub.c only when the menu is wanted
+BMSRC = cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_calls.h \
+        cart/bootmenu/bm_mod.S cart/bootmenu/bm_mod.ld cart/floppy/fdf.h caps.h autocfg.h bootcfg.h p96/elf2hunk.py
+$(O)/bootmenu.mod: $(BMSRC) | $(O)
+	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
+	$(CC) $(CFLAGS) -c cart/bootmenu/bm_mod.S -o $(O)/bm_mod.o
+	$(LD) -q -T cart/bootmenu/bm_mod.ld -o $(O)/bootmenu.elf $(O)/bootmenu.o $(O)/bm_mod.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(CHKAI) $(O)/bootmenu.elf
+	$(PY) p96/elf2hunk.py $(O)/bootmenu.elf $@ > /dev/null
 
 # qemu -kernel bench ELF of the same cartridge (no Mac ROM boot; bootinfo path)
 $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cp cart/ks.rom $(O)/ks.rom
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
-	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
 # hardware test (hwtest/, README.md "Hardware test"): linked at 0, relocated and started by stage 2 when D
 # or F is held at the Mac startup; placed after the payload in the AOS31_Payload partition (mkimage.py)
@@ -150,13 +162,13 @@ $(HWT): $(HWT_OBJ) hwtest/hwtest.ld hwtest/mkimg.py
 	$(CHKAI) $(O)/hwtest/hwtest.elf
 	$(PY) hwtest/mkimg.py $(O)/hwtest/hwtest.elf $@
 
-$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py $(HWT)
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --hwtest $(HWT)
+$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py $(HWT)
+	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod --hwtest $(HWT)
 
 single: $(SINGLE)
 	$(SCAN) $(SINGLE)
-$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py $(HWT)
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --hwtest $(HWT)
+$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py $(HWT)
+	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod --hwtest $(HWT)
 
 # Picasso96 board driver for the Mac framebuffer: $(O)/p96/Mac.card (install: p96/install.py <hdf>)
 p96:
@@ -173,7 +185,7 @@ MKREL = $(if $(filter 1,$(RELEASE)),--release)
 release: all p96
 	$(MAKE) scan
 scan:
-	$(PY) tests/scan.py $(O)/stage2.bin $(O)/cart.bin $(O)/hwtest/hwtest.img $(O)/HD00_512.hda $(O)/p96/Mac.card \
+	$(PY) tests/scan.py $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(O)/hwtest/hwtest.img $(O)/HD00_512.hda $(O)/p96/Mac.card \
 	  $(wildcard $(O)/HD0_512-single.hda) $(SCAN_EXTRA)
 .PHONY: release scan
 
@@ -204,6 +216,16 @@ out/agatest: bench/agatest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/agatest.elf out/agatest.bin
 	$(PY) bench/mkhunk.py out/agatest.bin $@
 .PHONY: agatest
+
+# bench/sprtest: sprite test (all 8 sprites, DMA and manual mode, attached pairs, priorities, dual
+# playfield, collisions, AGA colour banks); expected pixels in bench/check_sprtest.py
+sprtest: out/sprtest
+out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/sprtest.c -o out/sprtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/sprtest.elf out/sprtest.o
+	$(OBJCOPY) -O binary out/sprtest.elf out/sprtest.bin
+	$(PY) bench/mkhunk.py out/sprtest.bin $@
+.PHONY: sprtest
 
 # bench/hwprobe: hardware probe and monitor (README.md "Hardware probe"); several C files linked at 0,
 # one HUNK_CODE with RELOC32 (p96/elf2hunk.py). -fno-auto-inc-dec: m68k-elf-gcc 16.2 -O2 miscompiles

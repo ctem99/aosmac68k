@@ -15,10 +15,11 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   wb_rom     rom, single image: Workbench with Mac.card (SetSwitch on), no Alert or exception, screen
              against tests/ref/wb_rom.ppm.gz, S:Boot.log on the boot partition with the console text
   wb_bench   bench: Workbench with Mac.card, no Alert or exception, screen against tests/ref/wb_bench
-  menu       rom: Early Startup Control opened with the mouse button held; Hardware Options,
-             Picasso96 Disabled, Memory Options (16 MB, Use), Use, Boot; after the ColdReboot the
-             settings line says Mac.card off and a 16 MB fast RAM limit, the fast RAM total is 16 MB,
-             and no SetSwitch follows
+  menu       rom: Early Startup Control opened with the mouse button held (the menu module read from
+             the boot disk first; the capability table as stage 2 and the cartridge filled it); Hardware Options, Picasso96 Disabled, Memory Options (16 MB, Use),
+             Use, Boot; after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM
+             limit, the fast RAM total is 16 MB, and no SetSwitch follows; then a boot disk without
+             the module (module table cleared) with the button held: the log line, DH0 boots
   sound      bench: bench/audtest plays a 998.6 Hz tone for 1.00 s; qemu's WAV output checked for
              pitch (2 %) and duration (15 %)
   serial     rom: bench/sertest with bench/sertest_host.py over the modem port (TCP), scenario main
@@ -26,7 +27,11 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              shows up, down, left, right and red in turn
   multiview  rom: MultiView with an IFF ILBM picture from S:User-Startup: window with its colours on
              the screen, no Alert or exception
-  reboot     rom: bench/reboot calls ColdReboot from S:User-Startup; the second boot reaches Workbench
+  reboot     rom: bench/reboot calls ColdReboot from S:User-Startup; the second boot reaches Workbench;
+             no menu module is loaded on either start
+  sprites    bench: bench/sprtest draws all 8 sprites (DMA and manual mode, attached pairs,
+             priorities, dual playfield, AGA colour banks); every display pixel of each phase and the
+             CLXDAT values checked against bench/check_sprtest.py
   release    rom: make RELEASE=1 (binaries and the single image pass the trace scan, tests/scan.py), the
              image boots to Workbench (screen against tests/ref/release) with no serial output
   hwprobe    rom: bench/hwprobe SYSTEM, CART, TEST and SCSI reports in S:Probe
@@ -37,6 +42,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
              writes); then C:Floppy, bench/fdtest (trackdisk.device commands, DOS on DF1:), the disk
              written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
+  ghost      rom: faked capabilities (no serial port, no video chip; make S2FLAGS=-DCAPS_FAKE=...):
+             Serial Options... ghosted, Picasso96 Enabled ghosted and its click refused, Disabled applied
+  auto       rom: a settings block from another machine (memory and display mode do not fit: Automatic),
+             the resolved Automatic entries, a manual choice undone by Optimal Settings
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
@@ -199,16 +208,25 @@ def t_menu(args, d):
     shot = os.path.join(d, 'p.ppm')
     with Q.Qemu('menu', d, rom_args(hdf)) as q:
         check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        n = len(q.log())
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        check(q.wait_log(r'\[bootmenu\] menu module: \d+ bytes from block \d+\n', 5, start=n), 'Not loaded: menu module')
+        # capability table (caps.h): stage 2's part (Quadra 800: machine 35, 68040 with FPU and MMU, EASC,
+        # DAFB, SONIC, 2 serial ports) and the cartridge's SCSI part (IDs 0 and 1, disks)
+        m = q.wait_log(r'\[bootmenu\] capabilities:([ 0-9A-Fa-f]*)\n', 5, start=n)
+        check(m, 'Not handed over: capability table')
+        f = m.group(1).lower().split()
+        check(len(f) == 16 and f[:4] == ['23', '5', '3', '4'] and f[6] == '800000b0' and f[8] == '1c' and f[10] == '10110'
+              and f[11] == '2' and f[13] == '80000003' and f[14] == 'ffffff00', 'Not matched: capability table (%s)' % m.group(1))
         q.mouse_button(0); time.sleep(2)
-        check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
+        check(q.click(465, 118, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
-        check(q.click(448, 173, shot), 'Not clicked: Picasso96 Disabled')
-        # Memory Options (64 MB: Maximum 57.75 MB, tiers 16 MB and 8 MB); Picasso96 Disabled is kept
-        check(q.click(357, 185, shot), 'Not clicked: Memory Options...')
+        check(q.click(388, 198, shot), 'Not clicked: Picasso96 Disabled')
+        # Memory Options (64 MB: Automatic, Maximum 57.75 MB, tiers 16 MB and 8 MB); Picasso96 Disabled is kept
+        check(q.click(275, 185, shot), 'Not clicked: Memory Options...')
         time.sleep(1)
-        check(q.click(459, 111, shot), 'Not clicked: Memory 16 MB')
+        check(q.click(459, 136, shot), 'Not clicked: Memory 16 MB')
         check(q.click(111, 355, shot), 'Not clicked: Use (Memory Options)')
         time.sleep(1)
         check(q.click(111, 355, shot), 'Not clicked: Use')
@@ -226,7 +244,136 @@ def t_menu(args, d):
         time.sleep(20)
         check('SetSwitch on' not in q.log()[after:], 'Not applied: Mac.card started after the reboot')
         no_bad(q)
-    return 'Picasso96 Disabled and Memory 16 MB applied via ColdReboot'
+    # a boot disk without the module: the module table block (bm_calls.h BMOD_TABLE, 2 blocks before the
+    # settings block, the payload partition's last block) cleared
+    img = boot_copy(d)
+    start, count = apm_partition(img, b'AOS31_Payload')
+    with open(img, 'r+b') as f:
+        f.seek((start + count - 3) * 512)
+        check(f.read(4) == b'BMOD', 'Not found: module table of the boot image')
+        f.seek((start + count - 3) * 512); f.write(bytes(512))
+    with Q.Qemu('menu-nomod', os.path.join(d, 'nomod'), scsi(0, img) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown (no module)')
+        q.mouse_button(1)
+        m = q.wait_log(r'\[bootmenu\] Not loaded: menu module \(no module table on the boot disk\)', 60)
+        check(m, 'Not logged: boot disk without the menu module')
+        q.mouse_button(0)
+        check(q.wait_log(r'SetSwitch on', 90, start=m.start()), 'Not reached: Workbench without the menu module')
+        no_bad(q)
+    os.remove(img)
+    return 'Picasso96 Disabled and Memory 16 MB applied via ColdReboot; no module: logged, Workbench'
+
+
+def t_ghost(args, d):
+    """ghosting with faked capabilities: a boot image whose stage 2 reports no serial port and no video
+    chip (make S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (a click opens nothing), Hardware
+    Options shows Picasso96 Enabled ghosted and Disabled chosen, a click on Enabled is refused; Use,
+    Boot: Mac.card off after the ColdReboot"""
+    o = os.path.join(OUT, 'capsfake')
+    sh(['make', '-s', '-C', BOOT, '-j8', 'O=' + o, 'S2FLAGS=-DCAPS_FAKE=c[CAPS_SERIAL]=0,c[CAPS_VIDEO]=0',
+        os.path.join(o, 'HD00_512.hda')])
+    hdf = prep_hdf(args, d)
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('ghost', d, scsi(0, os.path.join(o, 'HD00_512.hda')) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0)
+        check(q.wait_log(r'\[bootmenu\] ghosted: Serial Options\.\.\. \(id 18\)', 10), 'Not ghosted: Serial Options...')
+        time.sleep(2)
+        q.screendump(os.path.join(d, 'main.ppm'))
+        n = len(q.log())
+        check(q.click(465, 182, shot), 'Not clicked: Serial Options...')
+        time.sleep(1)
+        check(q.click(465, 118, shot), 'Not clicked: Hardware Options...')
+        m = q.wait_log(r'\[bootmenu\] ghosted: Enabled \(id 30\)', 10, start=n)
+        check(m, 'Not ghosted: Picasso96 Enabled (or Serial Options... opened its page)')
+        check('[bootmenu] entry: Automatic (Disabled)' in q.log()[n:], 'Not resolved: Picasso96 Automatic (Disabled) without a video chip')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'hardware.ppm'))
+        n = len(q.log())
+        check(q.click(388, 173, shot), 'Not clicked: Picasso96 Enabled')
+        check(q.wait_log(r'\[bootmenu\] refused: ghosted entry', 5, start=n), 'Not refused: Picasso96 Enabled')
+        check(q.click(111, 355, shot), 'Not clicked: Use')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        check(q.wait_log(r'boot settings[^\n]*Mac\.card off', 30, start=m.start()), 'Not applied: Picasso96 Disabled')
+        no_bad(q)
+    return 'Serial Options... and Picasso96 Enabled ghosted, the click refused, Disabled applied'
+
+
+def settings_block(img, words):
+    """write a settings block (bootcfg.h, version 4) into the image: words = {index: value}"""
+    start, count = apm_partition(img, b'AOS31_Payload')
+    b = [0] * 128
+    for k, v in words.items(): b[k] = v & 0xFFFFFFFF
+    b[0], b[1] = 0x414F5343, 4
+    b[10] = ~sum(b[:10]) & 0xFFFFFFFF
+    b[13] = ~sum(b[:13]) & 0xFFFFFFFF
+    b[15] = ~sum(b[:15]) & 0xFFFFFFFF
+    b[50] = ~(b[48] + b[49]) & 0xFFFFFFFF
+    with open(img, 'r+b') as f:
+        f.seek((start + count - 1) * 512)
+        f.write(struct.pack('>128I', *b))
+
+
+def t_auto(args, d):
+    """Automatic settings (autocfg.h). A settings block saved "on another machine": every setting manual,
+    Picasso96 Enabled, a 512 MB fast RAM limit and a 1024x768 display mode (neither fits qemu's 64 MB
+    Quadra 800), Paula Maximum. Stage 2 takes the two that do not fit back to Automatic (mask $0A).
+    The menu shows the resolved entries (Automatic (AGA), (Enabled), (Mac Default), (Maximum)); a manual
+    choice (Joystick Options, Layer Enabled, Use), then Optimal Settings and Boot: after the ColdReboot
+    the joystick layer is off again and every setting is automatic"""
+    hdf = prep_hdf(args, d)
+    img = boot_copy(d)
+    dm = (1024 << 20) | (768 << 8) | 8
+    settings_block(img, {2: 3, 3: 0x20000000, 4: 0, 5: 2, 6: 0x5B575658, 7: 0x31524C41, 8: 0x23454EFF, 9: 0,
+                         11: dm, 14: 0, 48: 0, 49: 3})
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('auto', d, scsi(0, img) + scsi(1, hdf)) as q:
+        m = q.wait_log(r'\[s2\] automatic settings ([0-9a-f]{8})', 60)
+        check(m and m.group(1) == '0000000a', 'Not fallen back: memory and display mode (%s)' % (m.group(0) if m else 'no line'))
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        n = len(q.log())
+        check(q.click(465, 118, shot), 'Not clicked: Hardware Options...')
+        for e in ('Automatic (AGA)', 'Automatic (Enabled)', 'Automatic (Mac Default)'):
+            check(q.wait_log(r'\[bootmenu\] entry: ' + e.replace('(', '\\(').replace(')', '\\)'), 10, start=n), 'Not shown: ' + e)
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'hardware.ppm'))
+        check(q.click(275, 185, shot), 'Not clicked: Memory Options...')
+        check(q.wait_log(r'\[bootmenu\] entry: Automatic \(Maximum\)', 10, start=n), 'Not shown: Automatic (Maximum)')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'memory.ppm'))
+        check(q.click(527, 355, shot), 'Not clicked: Cancel (Memory Options)')
+        time.sleep(1)
+        check(q.click(527, 355, shot), 'Not clicked: Cancel (Hardware Options)')
+        time.sleep(1)
+        check(q.click(465, 150, shot), 'Not clicked: Joystick Options...')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'joystick.ppm'))
+        check(q.click(24, 173, shot), 'Not clicked: Layer Enabled')
+        check(q.click(111, 355, shot), 'Not clicked: Use (Joystick Options)')
+        time.sleep(1)
+        n = len(q.log())
+        check(q.click(320, 287, shot), 'Not clicked: Optimal Settings')
+        check(q.wait_log(r'Optimal Settings: every setting Automatic', 5, start=n), 'Not set: Optimal Settings')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        m2 = q.wait_log(r'boot settings[^\n]*', 30, start=m.start())
+        check(m2 and 'joystick layer off' in m2.group(0) and 'fast RAM all' in m2.group(0),
+              'Not applied: Optimal Settings (%s)' % (m2.group(0) if m2 else 'no settings line'))
+        no_bad(q)
+    os.remove(img)
+    return 'memory and display mode fell back to Automatic; entries resolved; Optimal Settings applied'
 
 
 def tone(path):
@@ -353,7 +500,40 @@ def t_reboot(args, d):
         check(q.wait_log(r'SetSwitch on', 60, start=m.start()), 'Not reached: Workbench after the reboot')
         time.sleep(3)
         no_bad(q)
-    return 'second boot reached Workbench'
+        check('[bootmenu] menu module' not in q.log(), 'Loaded: menu module without the mouse button')
+    return 'second boot reached Workbench, no menu module loaded'
+
+
+def t_sprites(args, d):
+    import re
+    sys.path.insert(0, os.path.join(BOOT, 'bench'))
+    import check_sprtest as C
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'sprtest'), 'c/sprtest')], ['Run >NIL: sprtest'])
+    shots, clx = [], {}
+    with Q.Qemu('sprites', d, bench_args(hdf), bios=False, console='A') as q:
+        check(q.wait_log(r'\[sprtest\] start', 150), 'Not started: sprtest')
+        for ph in (1, 2, 3, 4):
+            m = q.wait_log(r'\[sprtest\] phase %d (ready clxdat ([0-9a-f]{4})|skipped)' % ph, 60)
+            check(m, 'Not reached: sprtest phase %d' % ph)
+            if 'skipped' in m.group(1): continue
+            time.sleep(0.5)
+            p = os.path.join(d, 'phase%d.ppm' % ph)
+            q.screendump(p)
+            shots.append((ph, p))
+            clx[ph] = [int(m.group(2), 16)]
+            if ph == 1:
+                m = q.wait_log(r'\[sprtest\] phase 1 clxcon 1082 clxdat ([0-9a-f]{4})', 30)
+                check(m, 'Not printed: CLXDAT with CLXCON $1082')
+                clx[1].append(int(m.group(1), 16))
+        check(q.wait_log(r'\[sprtest\] done', 60), 'Not completed: sprtest')
+        no_bad(q)
+    for ph, p in shots:
+        bad, n = C.check(p, ph)
+        if bad:
+            raise Fail('Not matched: phase %d, %d of %d pixels (first x %d y %d colour %d want %s got %s)' % ((ph, len(bad), n) + bad[0][:2] + bad[0][4:]))
+        want = C.expected_clx(ph)
+        check(clx[ph] == want, 'Not matched: phase %d CLXDAT %s (expected %s)' % (ph, ' '.join('%04x' % v for v in clx[ph]), ' '.join('%04x' % v for v in want)))
+    return 'phases %s: every pixel and CLXDAT as expected' % ','.join(str(ph) for ph, _ in shots)
 
 
 def t_release(args, d):
@@ -486,7 +666,7 @@ def t_diag(args, d):
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
         q.mouse_button(0); time.sleep(2)
-        check(q.click(320, 308, shot), 'Not clicked: Hardware Diagnostic...')
+        check(q.click(175, 214, shot), 'Not clicked: Hardware Diagnostic...')
         m = q.wait_log(r'\[diag\] report (written|not)[^\n]*', 90)
         check(m and 'written to' in m.group(0), 'Not written: Diagnostics (%s)' % (m.group(0) if m else 'no line'))
         time.sleep(2)
@@ -615,13 +795,13 @@ def t_fdmenu(args, d):
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
         q.mouse_button(0); time.sleep(2)
-        check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
+        check(q.click(465, 118, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
-        check(q.click(215, 314, shot), 'Not clicked: Floppy Options...')
+        check(q.click(215, 300, shot), 'Not clicked: Floppy Options...')
         time.sleep(3)
-        check(q.click(98, 216, shot), 'Not clicked: 4 Drives')
+        check(q.click(24, 241, shot), 'Not clicked: 4 Drives')
         n = len(q.log())
-        check(q.click(330, 128, shot), 'Not clicked: DF0: cycle (Image File...)')
+        check(q.click(346, 128, shot), 'Not clicked: DF0: cycle (Image File...)')
         check(q.wait_log(r'\[fd\] search Floppies: 2 files\n', 30, start=n), 'Not found: Folder Floppies, 2 files')
         time.sleep(1)
         q.screendump(os.path.join(d, 'picker_folder.ppm'))
@@ -639,7 +819,7 @@ def t_fdmenu(args, d):
         check(q.wait_log(r'picked hw\.adf', 10, start=n), 'Not chosen: hw.adf')
         time.sleep(1)
         n = len(q.log())
-        check(q.click(330, 162, shot), 'Not clicked: DF1: cycle (Image File...)')
+        check(q.click(346, 162, shot), 'Not clicked: DF1: cycle (Image File...)')
         check(q.wait_log(r'\[fd\] search \(whole disk\): 4 files\n', 60, start=n), 'Not kept: Whole Disk')
         time.sleep(1)
         check(q.click(100, 114, shot), 'Not clicked: blank.adf in the list')
@@ -685,10 +865,10 @@ def t_fdmenu(args, d):
 
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
-         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release),
-         ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile), ('crash', 'rom', t_crash),
-         ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
-         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu)]
+         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
+         ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
+         ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
+         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto)]
 
 
 def main():
@@ -709,8 +889,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

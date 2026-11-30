@@ -1,0 +1,36 @@
+qemu 11.1.2 (target/m68k): MOVEC with a control register a 68040 does not have (CAAR $802,
+BUSCR $008, PCR $808, ...) raises an illegal instruction exception on a 68040 CPU model instead of
+cpu_abort(). WHDLoad 18.2 probes the CPU with MOVEC CAAR; stock qemu then exits with
+"qemu: fatal: Unimplemented control register read 0x802". Apply in the qemu source tree with
+patch -p1 and build qemu separately (configure --target-list=m68k-softmmu --enable-cocoa); point
+QEMU at the result (tests/qemu.py reads the QEMU environment variable).
+
+--- a/target/m68k/translate.c	2026-09-29 16:33:21
++++ b/target/m68k/translate.c	2026-11-30 18:50:41
+@@ -4571,6 +4571,26 @@
+         reg = AREG(ext, 12);
+     } else {
+         reg = DREG(ext, 12);
++    }
++    /*
++     * A 68040 has no CAAR, BUSCR or PCR (and nothing outside the 040 set):
++     * MOVEC with such a register raises an illegal instruction exception on
++     * the real CPU (software probes for a 68060 rely on that). The helpers
++     * would cpu_abort() and end the whole emulator instead.
++     */
++    if (m68k_feature(s->env, M68K_FEATURE_M68040) &&
++        !m68k_feature(s->env, M68K_FEATURE_M68060)) {
++        switch (ext & 0xfff) {
++        case M68K_CR_SFC: case M68K_CR_DFC: case M68K_CR_CACR:
++        case M68K_CR_TC: case M68K_CR_ITT0: case M68K_CR_ITT1:
++        case M68K_CR_DTT0: case M68K_CR_DTT1: case M68K_CR_USP:
++        case M68K_CR_VBR: case M68K_CR_MSP: case M68K_CR_ISP:
++        case M68K_CR_MMUSR: case M68K_CR_URP: case M68K_CR_SRP:
++            break;
++        default:
++            gen_exception(s, s->base.pc_next, EXCP_ILLEGAL);
++            return;
++        }
+     }
+     creg = tcg_constant_i32(ext & 0xfff);
+     if (insn & 1) {

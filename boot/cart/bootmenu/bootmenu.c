@@ -1,6 +1,8 @@
 /* aos31mac68k: fork of the AmigaOS 3.1 Early Startup Control (v40_src/kickstart/bootmenu/bootmenu.c,
- * 40.x), built with GCC (bm_gcc.h, bm_lvo.h) as a cartridge RomTag that replaces the ROM's "bootmenu"
- * module (cart/devices/romdev.c; bm_tag.S: same name, priority -50, RTF_COLDSTART). Unchanged: its
+ * 40.x), built with GCC (bm_gcc.h, bm_lvo.h) as a module on the boot disk: the extension's resident
+ * stub "bootmenu" (bm_stub.c, bm_tag.S: the name, priority -50 and RTF_COLDSTART of the ROM's module,
+ * which cart/devices/romdev.c disables) loads it only when the mouse button is held or the menu left
+ * its RomTag for this start, and calls bm_main with its call table (bm_calls.h). Unchanged: its
  * pages, functions and the KickTag/ColdReboot mechanism. Changed: the left mouse button alone opens
  * it (the Mac has one button), the main page holds three more buttons, and three pages were added
  * in the same style: Hardware Options (chip set, memory, Picasso96), Memory Options (reached from
@@ -54,6 +56,37 @@
 #include <hardware/dmabits.h>
 #include "bm_gcc.h"
 #include "../floppy/fdf.h"
+#include "bm_calls.h"
+#include "../../caps.h"
+#include "../../autocfg.h"
+
+/* the Kickstart extension's entries and data, through the stub's call table (bm_calls.h) */
+static const struct bm_calls *bmc;
+#define HWINFO                    (bmc->hwinfo)
+#define BMC_HAS(f)                ((ULONG)&((struct bm_calls *)0)->f < bmc->size)
+#define HWX                       ((volatile ULONG *)((ULONG)HWINFO + HWX_OFF))   /* $F7F900 (autocfg.h) */
+#define AUTO_TEXT                 40      /* "Automatic (...)" label */
+#define chip_set                  (*bmc->chip_set)
+#define joy_on                    (*bmc->joy_on)
+#define MEMINFO                   ((struct mem_info *)bmc->mem_info)
+#define adb_from_amiga(r)         bmc->adb_from_amiga(r)
+#define diag_run(r)               bmc->diag_run(r)
+#define fd_menu_info(u, n, l)     bmc->fd_menu_info(u, n, l)
+#define fd_menu_eject(u)          bmc->fd_menu_eject(u)
+#define fd_menu_protect(u, w)     bmc->fd_menu_protect(u, w)
+#define fd_load_scsi(u, i, w)     bmc->fd_load_scsi(u, i, w)
+#define fd_scsi_images()          bmc->fd_scsi_images()
+#define fdf_search(p, s, t, l, m, f) bmc->fdf_search(p, s, t, l, m, f)
+#define fdf_stopped()             bmc->fdf_stopped()
+#define fdf_volume(f)             bmc->fdf_volume(f)
+#define fdf_load(u, f, w)         bmc->fdf_load(u, f, w)
+#ifdef RELEASE
+#define puts_(s) ((void)(s))
+#define dec_(v) ((void)(v))
+#else
+#define puts_(s)                  bmc->puts(s)
+#define dec_(v)                   bmc->dec(v)
+#endif
 
 
 /*****************************************************************************/
@@ -224,7 +257,9 @@ static const struct TextAttr topazAttr =
 
 
 static BOOL joyPage;        /* aos31mac68k: the Joystick Options page is up (raw keys assign keys) */
-extern void puts_(const char *s);   /* cart/vecs.c: serial console */
+static UWORD ghostN;        /* aos31mac68k: entries ghosted on this page (GhostEntries) */
+static struct Gadget *serGad;  /* aos31mac68k: main page, Serial Options... */
+static BOOL capVideo(VOID), capSerial(VOID);
 
 #define WIDTH  640
 #define HEIGHT 200
@@ -283,7 +318,7 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MSG_DISABLED           "Disabled"
 #define MSG_HW_TITLE           "Hardware Options"
 #define MSG_HW_CHIPSET         "Chip Set"
-#define MSG_HW_ORIGINAL        "Original"
+#define MSG_HW_ORIGINAL        "OCS"
 #define MSG_HW_ECS             "ECS"
 #define MSG_HW_AGA             "AGA"
 #define MSG_HW_MEMORY          "Memory"
@@ -354,6 +389,8 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define MSG_SER_TITLE          "Serial Options"
 #define MSG_SER_CONSOLE        "Debug Console"
 #define MSG_SER_BAUD           "Baud Rate"
+#define MSG_AUTO               "Automatic (%s)"
+#define MSG_OPTIMAL            "Optimal Settings"
 
 
 /*****************************************************************************/
@@ -420,6 +457,7 @@ extern void puts_(const char *s);   /* cart/vecs.c: serial console */
 #define PICK_FOLDER_ID        84
 #define PICK_SUBDIRS_ID       85
 #define MAIN_HWDIAG_ID        90      /* Hardware Diagnostic... (machine reports) */
+#define MAIN_OPTIMAL_ID       100     /* Optimal Settings (Automatic) */
 
 
 /*****************************************************************************/
@@ -598,7 +636,7 @@ struct BMConfig *config = gd->gd_Config;
     config->bc_RomTag.rt_MatchTag      = &config->bc_RomTag;
     config->bc_RomTag.rt_EndSkip       = &config->bc_KickMem;
     config->bc_RomTag.rt_Pri           = -50;
-    config->bc_RomTag.rt_Name          = MSG_MAIN_TITLE;
+    config->bc_RomTag.rt_Name          = (STRPTR)bmc->title;   /* the stub's copy: this module is gone at the next start */
 /*  config->bc_RomTag.rt_Flags         = 0;
  *  config->bc_RomTag.rt_Version       = 0;
  *  config->bc_RomTag.rt_Type          = NT_UNKNOWN;
@@ -705,6 +743,7 @@ static VOID PreparePage(struct GlobalData *gd, struct NewGadget *ng, STRPTR titl
     PutText(gd,title,0,13,WIDTH,2);
    
     joyPage = FALSE;
+    ghostN  = 0;
 
     gadgets = CreateContext(&gd->gd_LastAdded);
 
@@ -721,11 +760,161 @@ static VOID PreparePage(struct GlobalData *gd, struct NewGadget *ng, STRPTR titl
 /*****************************************************************************/
 
 
+/* aos31mac68k: ghosting, for every page (README.md "Ghosting and Automatic"). What this machine or
+ * configuration cannot do is ghosted:
+ *  - a whole gadget: GhostGadget, gadtools' own rendering (GA_Disabled);
+ *  - single entries of an MX or cycle gadget, which gadtools cannot ghost one by one: GhostEntries
+ *    registers the gadget, the entries' mask and the NewGadget it was made from. The entries are
+ *    drawn over with the pattern Intuition ghosts disabled gadgets with ($8888/$2222 in pen 1, JAM1;
+ *    intuition/ghost, AmigaOS 3.1) after every refresh of the page, and a choice of one is refused
+ *    in GhostEvent: an MX gadget returns to its entry, a cycle gadget moves on to the next entry it
+ *    can take, in the direction it was turned.
+ * PreparePage forgets the registrations of the page before. */
+#define GHOST_MAX 8
+struct Ghost
+{
+    struct Gadget *gh_Gad;
+    STRPTR        *gh_Labels;
+    ULONG          gh_Mask;             /* bit n: entry n ghosted */
+    WORD           gh_Left, gh_Top, gh_Width, gh_Height;
+    UWORD          gh_Kind, gh_Spacing, gh_Active, gh_N;
+};
+static struct Ghost ghosts[GHOST_MAX];
+static UWORD        ghostN;
+static UWORD        ghostPat[] = { 0x8888, 0x2222 };
+
+static VOID GhostGadget(struct GlobalData *gd, struct Gadget *g, BOOL ghost, STRPTR label)
+{
+    if (!g)
+        return;
+    GT_SetGadgetAttrs(g,window,NULL,GA_Disabled,ghost,TAG_DONE);
+#ifndef RELEASE
+    if (ghost)
+    {
+        char b[12];
+        puts_("[bootmenu] ghosted: ");
+        puts_(label);
+        sprintf(b," (id %ld)",(LONG)g->GadgetID);
+        puts_(b);
+        puts_("\n");
+    }
+#endif
+}
+
+static VOID GhostDraw(struct GlobalData *gd, struct Ghost *gh)
+{
+struct RastPort *rp = &screen->RastPort;
+UWORD            i, step = gh->gh_Spacing + 8;      /* gadtools mx.c: font height + GTMX_Spacing */
+
+    SetAPen(rp,1);
+    SetDrMd(rp,JAM1);
+    rp->AreaPtrn = ghostPat;
+    rp->AreaPtSz = 1;
+    for (i = 0; i < gh->gh_N; i++)
+    {
+        if (!(gh->gh_Mask & (1 << i)))
+            continue;
+        if (gh->gh_Kind == MX_KIND)             /* knob (17 x 9) and the label right of it */
+            RectFill(rp,gh->gh_Left,gh->gh_Top + i * step,
+                     gh->gh_Left + 17 + 8 + TextLength(rp,gh->gh_Labels[i],strlen(gh->gh_Labels[i])) - 1,
+                     gh->gh_Top + i * step + 8);
+        else if (i == gh->gh_Active)            /* cycle: its face while a ghosted entry shows */
+            RectFill(rp,gh->gh_Left + 20,gh->gh_Top + 2,gh->gh_Left + gh->gh_Width - 3,gh->gh_Top + gh->gh_Height - 3);
+    }
+    rp->AreaPtrn = NULL;
+    rp->AreaPtSz = 0;
+}
+
+static VOID GhostRefresh(struct GlobalData *gd)
+{
+UWORD i;
+
+    for (i = 0; i < ghostN; i++)
+        GhostDraw(gd,&ghosts[i]);
+}
+
+/* entries of the MX or cycle gadget g (made from ng, with these labels, GTMX_Spacing spacing, entry
+ * active shown) that cannot be chosen: bit n of mask = entry n */
+static VOID GhostEntries(struct GlobalData *gd, struct Gadget *g, UWORD kind, struct NewGadget *ng,
+                         STRPTR *labels, UWORD spacing, ULONG mask, UWORD active)
+{
+struct Ghost *gh;
+
+    if (!g || !mask || ghostN >= GHOST_MAX)
+        return;
+    gh = &ghosts[ghostN++];
+    gh->gh_Gad     = g;
+    gh->gh_Labels  = labels;
+    gh->gh_Mask    = mask;
+    gh->gh_Kind    = kind;
+    gh->gh_Left    = ng->ng_LeftEdge;
+    gh->gh_Top     = ng->ng_TopEdge;
+    gh->gh_Width   = ng->ng_Width;
+    gh->gh_Height  = ng->ng_Height;
+    gh->gh_Spacing = spacing;
+    gh->gh_Active  = active;
+    for (gh->gh_N = 0; labels[gh->gh_N]; gh->gh_N++)
+        ;
+#ifndef RELEASE
+    {
+        char  b[12];
+        UWORD i;
+        puts_("[bootmenu] ghosted:");
+        for (i = 0; i < gh->gh_N; i++)
+            if (mask & (1 << i))
+            {
+                puts_(" ");
+                puts_(labels[i]);
+            }
+        sprintf(b," (id %ld)",(LONG)ng->ng_GadgetID);
+        puts_(b);
+        puts_("\n");
+    }
+#endif
+}
+
+/* a choice of a registered gadget: TRUE = refused (the gadget is back on an entry it can take);
+ * *code is the entry in effect */
+static BOOL GhostEvent(struct GlobalData *gd, struct Gadget *g, UWORD *code)
+{
+struct Ghost *gh;
+UWORD         i, n, c = *code;
+BOOL          fwd;
+
+    for (i = 0; i < ghostN && ghosts[i].gh_Gad != g; i++)
+        ;
+    if (i == ghostN)
+        return FALSE;
+    gh = &ghosts[i];
+    n  = gh->gh_N;
+    if (c >= n || !(gh->gh_Mask & (1 << c)))
+    {
+        gh->gh_Active = c;
+        GhostDraw(gd,gh);
+        return FALSE;
+    }
+    if (gh->gh_Kind == MX_KIND)
+        c = gh->gh_Active;
+    else
+    {
+        fwd = c == (gh->gh_Active + 1) % n;
+        for (i = 0; i < n && (gh->gh_Mask & (1 << c)); i++)
+            c = fwd ? (c + 1) % n : (c + n - 1) % n;
+    }
+    gh->gh_Active = c;
+    GT_SetGadgetAttrs(g,window,NULL,gh->gh_Kind == MX_KIND ? GTMX_Active : GTCY_Active,c,TAG_DONE);
+    GhostDraw(gd,gh);
+    *code = c;
+    puts_("[bootmenu] refused: ghosted entry\n");
+    return gh->gh_Kind == MX_KIND;
+}
+
 static VOID CompletePage(struct GlobalData *gd)
 {
     AddGList(window,gadgets,-1,-1,NULL);
     RefreshGList(gadgets,window,NULL,-1);
     GT_RefreshWindow(window,NULL);
+    GhostRefresh(gd);
 }
 
 
@@ -750,7 +939,9 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_DOBOOTNS_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
-    ng.ng_LeftEdge   = 185;
+    /* two columns (aos31mac68k): Kickstart's entries and the diagnostics on the left, the port's
+     * settings pages on the right; Optimal Settings below. Row 124 is kept free in both columns. */
+    ng.ng_LeftEdge   = 40;
     ng.ng_TopEdge    = 56;
     ng.ng_Width      = 270;
     ng.ng_GadgetText = MSG_BOOT;
@@ -764,47 +955,49 @@ struct NewGadget ng;
                                       GA_Disabled, gd->gd_AvailChips == AC_ORIGINAL,
                                       TAG_DONE);
 
-#ifdef NO_DIAGNOSTIC
-    DrawBevelBox(&screen->RastPort,125,52,390,55,
-                                    GT_VisualInfo,  visualInfo,
-                                    GTBB_Recessed,  TRUE,
-                                    GTBB_FrameType, BBFT_RIDGE,
-                                    TAG_DONE);
-#else
+#ifndef NO_DIAGNOSTIC
     ng.ng_TopEdge    = 90;
     ng.ng_GadgetText = MSG_DIAG;
     ng.ng_GadgetID   = MAIN_DIAG_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+#endif
 
-    ng.ng_TopEdge    = 107;            /* aos31mac68k additions */
-    ng.ng_GadgetText = MSG_HW;
-    ng.ng_GadgetID   = MAIN_HW_ID;
-    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
-
-    ng.ng_TopEdge    = 124;
-    ng.ng_GadgetText = MSG_JOY;
-    ng.ng_GadgetID   = MAIN_JOY_ID;
-    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
-
-    ng.ng_TopEdge    = 141;
-    ng.ng_GadgetText = MSG_SER;
-    ng.ng_GadgetID   = MAIN_SER_ID;
-    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
-
-    ng.ng_TopEdge    = 158;
+    ng.ng_TopEdge    = 107;
     ng.ng_GadgetText = MSG_HWD;
     ng.ng_GadgetID   = MAIN_HWDIAG_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
-    DrawBevelBox(&screen->RastPort,125,49,390,130,
+    ng.ng_LeftEdge   = 330;
+    ng.ng_TopEdge    = 56;
+    ng.ng_GadgetText = MSG_HW;
+    ng.ng_GadgetID   = MAIN_HW_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    ng.ng_TopEdge    = 73;
+    ng.ng_GadgetText = MSG_JOY;
+    ng.ng_GadgetID   = MAIN_JOY_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    ng.ng_TopEdge    = 90;
+    ng.ng_GadgetText = MSG_SER;
+    ng.ng_GadgetID   = MAIN_SER_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+    serGad = gd->gd_LastAdded;
+
+    ng.ng_LeftEdge   = 185;
+    ng.ng_TopEdge    = 146;
+    ng.ng_GadgetText = MSG_OPTIMAL;
+    ng.ng_GadgetID   = MAIN_OPTIMAL_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    DrawBevelBox(&screen->RastPort,30,49,580,119,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
                                     GTBB_FrameType, BBFT_RIDGE,
                                     TAG_DONE);
-#endif
 
-   
     CompletePage(gd);
+    GhostGadget(gd,serGad,!capSerial(),MSG_SER);        /* no serial port */
 }
 
 
@@ -1008,7 +1201,6 @@ ULONG             tag;
 /* Hardware Diagnostic (machine reports, level 2): cart/diagrun.c runs the Kickstart extension's probes
  * and writes Diagnostics.txt/.bin on the boot disk; the page lists each part's result in the layout
  * of the Expansion Board Diagnostic page above. Continue returns to the main page. */
-extern int diag_run(UBYTE *res);
 static VOID HwDiagPage(struct GlobalData *gd)
 {
 static STRPTR parts[] = { "Memory", "SCSI Bus", "VIA1", "VIA2", "SCC", "Sound Chip", "ADB", "VIA1 Timer", MSG_HWD_REPORT };
@@ -1048,25 +1240,16 @@ ULONG            i;
  * ColdReboot that ends this menu. "Save" also writes them to the settings block of the boot disk
  * (bootcfg.h, HWINFO[23] = its LBA) through macscsi.device, where stage 2 reads them at Mac startup. */
 
-#define HWINFO ((volatile ULONG *)0x00F7F000)
 #define HW_MAGIC 0x414F5348
 #define DM_MAX 11                          /* video mode list and packing as bootcfg.h DM() */
 #define DM_W(m) ((m) >> 20)
 #define DM_H(m) (((m) >> 8) & 0xFFF)
 #define DM_D(m) ((m) & 0xFF)
 #define HW_DM_SLOT(i) ((i) < 4 ? 44 + (i) : 56 + (i) - 4)
-extern int chip_set;                       /* cart/chip.c: 0 OCS, 1 ECS, 2 AGA */
-extern volatile UBYTE joy_on;              /* cart/adb.c joystick layer */
-extern int adb_from_amiga(UBYTE raw);
-#ifdef RELEASE
-#define puts_(s) ((void)(s))
-#define dec_(v) ((void)(v))
-#else
-extern void puts_(const char *s);
-extern void dec_(ULONG v);
-#endif
 
 static STRPTR chipLabels[]    = { MSG_HW_ORIGINAL, MSG_HW_ECS, MSG_HW_AGA, NULL };
+static STRPTR chipAuto[5], p96Auto[4], drivesAuto[6], layerAuto[4], layoutAuto[5], consoleAuto[4], baudAuto[14];
+static char   autoText[8][AUTO_TEXT], serAutoText[AUTO_TEXT];
 static STRPTR enableLabels[]  = { MSG_ENABLED, MSG_DISABLED, NULL };
 static STRPTR layerLabels[]   = { MSG_DISABLED, MSG_ENABLED, NULL };
 static STRPTR layoutLabels[]  = { MSG_JOY_1BUTTON, MSG_JOY_2BUTTONS, MSG_JOY_CD32, NULL };
@@ -1077,8 +1260,8 @@ static const UBYTE keysKeypad[11] = { 0x5B, 0x57, 0x56, 0x58, 0x31, 0x52, 0x4C, 
 static const UBYTE keysCursor[11] = { 0x3E, 0x3D, 0x3B, 0x3C, 0x31, 0x7C, 0x4C, 0x41, 0x23, 0x45, 0x4E };
 
 static struct Gadget *ourGad[4];
-static STRPTR         dmLabels[DM_MAX + 2];
-static ULONG          dmModes[DM_MAX + 1];
+static STRPTR         dmLabels[DM_MAX + 3];
+static ULONG          dmModes[DM_MAX + 2];
 static char           dmText[DM_MAX][24];
 static struct Gadget *joyListGad;
 static UBYTE          joyKeys[11];
@@ -1088,13 +1271,102 @@ static struct Node    joyNodes[11];
 static char           joyText[11][36];
 
 static BOOL  hwValid(void) { return HWINFO[0] == HW_MAGIC && HWINFO[1] >= 3; }
+
+/* the capability table (caps.h), or NULL: none handed over (qemu -kernel bench) */
+static volatile ULONG *Caps(void)
+{
+volatile ULONG *c = BMC_HAS(caps) ? (volatile ULONG *)bmc->caps : NULL;
+
+    return c && c[CAPS_ID] == CAPS_MAGIC && c[CAPS_VER] >= 1 ? c : NULL;
+}
+
+/* aos31mac68k: Automatic, for every page (README.md "Ghosting and Automatic"; autocfg.h). Every
+ * setting has an entry "Automatic (<what it resolves to on this machine>)" first; the automatic mask
+ * in HWX[2] holds one bit per setting (AUTO_*), and HWINFO/HWX hold the resolved value. A manual
+ * choice clears the bit of its setting; Optimal Settings sets every bit. */
+static BOOL  hwxValid(VOID) { return HWX[0] == HWX_MAGIC; }
+static ULONG AutoMask(VOID) { return hwxValid() ? HWX[2] : 0; }
+static VOID  HwxInit(VOID)
+{
+    if (!hwxValid())
+    {
+        HWX[0] = HWX_MAGIC; HWX[1] = 1; HWX[2] = 0; HWX[3] = PAULA_MINIMUM;
+    }
+}
+/* "Automatic (resolved)" into buf (AUTO_TEXT bytes) */
+static STRPTR AutoText(char *buf, STRPTR resolved)
+{
+    sprintf(buf,MSG_AUTO,resolved);
+    puts_("[bootmenu] entry: ");
+    puts_(buf);
+    puts_("\n");
+    return buf;
+}
+/* out: AutoText(buf, resolved), then labels; NULL-terminated */
+static STRPTR *AutoLabels(STRPTR *out, STRPTR *labels, STRPTR resolved, char *buf)
+{
+ULONG i;
+
+    out[0] = AutoText(buf,resolved);
+    for (i = 0; labels[i]; i++)
+        out[i + 1] = labels[i];
+    out[i + 1] = NULL;
+    return out;
+}
+/* the entry to show for setting bit with manual value index value */
+static ULONG AutoActive(ULONG bit, ULONG value) { return (AutoMask() & bit) ? 0 : value + 1; }
+/* the entry chosen: -1 = Automatic (bit set), else the manual value index (bit cleared) */
+static LONG  AutoTake(ULONG bit, ULONG active)
+{
+    HwxInit();
+    if (!active)
+    {
+        HWX[2] |= bit;
+        return -1;
+    }
+    HWX[2] &= ~bit;
+    return (LONG)active - 1;
+}
+/* the automatic settings' resolved values into HWINFO and HWX */
+static VOID  AutoResolve(VOID)
+{
+    if (hwxValid())
+        auto_apply((const volatile unsigned int *)Caps(),HWX[2],(volatile unsigned int *)HWINFO,(volatile unsigned int *)HWX);
+}
+
+/* what the capability table says this machine lacks (no table: nothing) */
+static BOOL capVideo(VOID)  { volatile ULONG *c = Caps(); return !c || c[CAPS_VIDEO] != 0; }
+static BOOL capSerial(VOID) { volatile ULONG *c = Caps(); return !c || c[CAPS_SERIAL] != 0; }
+
+#ifndef RELEASE
+static VOID CapsLog(VOID)
+{
+volatile ULONG *c = Caps();
+static const UBYTE f[] = { CAPS_MACH, CAPS_CPU, CAPS_FPU, CAPS_MMU, CAPS_RAM, CAPS_VRAM, CAPS_SND, CAPS_SNDBITS,
+                           CAPS_VIDEO, CAPS_DEPTHS, CAPS_NET, CAPS_SERIAL, CAPS_FLOPPY, CAPS_SCSI, CAPS_SCSITYPES, CAPS_SCSINET };
+char  b[16];
+ULONG i;
+
+    puts_("[bootmenu] capabilities:");
+    if (!c)
+        puts_(" none handed over");
+    for (i = 0; c && i < sizeof(f); i++)
+    {
+        sprintf(b," %lx",c[f[i]]);
+        puts_(b);
+    }
+    puts_("\n");
+}
+#endif
 static ULONG hwChip(void)  { ULONG c = HWINFO[17] & 3; return c ? c - 1 : (ULONG)chip_set; }
 static ULONG hwDisplay(void)    /* Display Mode labels from the loader's list; -> active label */
 {
-ULONG i, n = 1, act = 0, m;
+ULONG i, n = 2, act = 1, m;
 
-    dmLabels[0] = MSG_HW_MACMODE;
+    dmLabels[0] = AutoText(autoText[2],MSG_HW_MACMODE);   /* autocfg.h: the mode the ROM chose from the monitor sense lines */
     dmModes[0] = 0;
+    dmLabels[1] = MSG_HW_MACMODE;
+    dmModes[1] = 0;
     for (i = 0; HWINFO[1] >= 4 && i < DM_MAX && (m = HWINFO[HW_DM_SLOT(i)]); i++, n++)
     {
         sprintf(dmText[i], "%ldx%ld %ld Bit", (LONG)DM_W(m), (LONG)DM_H(m), (LONG)DM_D(m));
@@ -1104,7 +1376,7 @@ ULONG i, n = 1, act = 0, m;
             act = n;
     }
     dmLabels[n] = NULL;
-    return act;
+    return (AutoMask() & AUTO_DISPLAY) ? 0 : act;
 }
 
 /* Memory Options: the cartridge's memory figures (cart/vecs.c struct mem_info, same layout, filled by
@@ -1120,7 +1392,6 @@ struct mem_info
     ULONG n, lo[16], hi[16], used[16];
     ULONG fast_max, fast_used;
 };
-extern struct mem_info mem_info;
 
 #define MEM_LINES 72
 #define MEM_TIER_MIN 0x00100000
@@ -1130,9 +1401,9 @@ static struct MinList memList;
 static struct Node    memNodes[MEM_LINES];
 static char           memText[MEM_LINES][52];
 static ULONG          memN;
-static STRPTR         memLabels[6];
+static STRPTR         memLabels[7];
 static char           memLabelText[3][24];
-static ULONG          memVal[5];            /* HWINFO[18] per choice; memCustom: the slider's value */
+static ULONG          memVal[6];            /* HWINFO[18] per choice; memCustom: the slider's value */
 static ULONG          memCustom, memChip, memLevels, memLevel;
 
 static VOID MemSize(char *out, ULONG b)     /* "57.75 MB", "512 KB" */
@@ -1154,7 +1425,7 @@ static ULONG MemStep(ULONG i)               /* Custom: 512 KB .. 3.5 MB, then 4 
 
 static ULONG MemValue(ULONG i)              /* the last level is the maximum itself */
 {
-    return i + 1 >= memLevels ? mem_info.fast_max : MemStep(i);
+    return i + 1 >= memLevels ? MEMINFO->fast_max : MemStep(i);
 }
 
 static ULONG MemLevelOf(ULONG v)
@@ -1181,7 +1452,9 @@ static VOID MemSummary(char *out)           /* the setting in effect, for Hardwa
 {
 ULONG l = hwValid() ? HWINFO[18] : 0xFFFFFFFF;
 
-    if (l == 0xFFFFFFFF || (mem_info.fast_max && l >= mem_info.fast_max))
+    if (AutoMask() & AUTO_MEMORY)
+        sprintf(out, MSG_AUTO, MSG_HW_MAXIMUM);
+    else if (l == 0xFFFFFFFF || (MEMINFO->fast_max && l >= MEMINFO->fast_max))
         strcpy(out, MSG_HW_MAXIMUM);
     else if (!l)
         strcpy(out, MSG_HW_CHIPONLY);
@@ -1202,7 +1475,7 @@ static VOID MemLine(struct GlobalData *gd, STRPTR fmt, STRPTR a, STRPTR s, STRPT
 /* the listview lines: the Mac's RAM ranges, the totals, then every part of that RAM by address */
 static VOID MemFill(struct GlobalData *gd)
 {
-struct mem_info *m = &mem_info;
+struct mem_info *m = MEMINFO;
 ULONG  plo[MEM_LINES], phi[MEM_LINES], t, total = 0, i, j, k, n = 0;
 STRPTR pname[MEM_LINES], tn;
 char   a[24], s[16], name[16];
@@ -1272,7 +1545,7 @@ static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_
 /* the choices from the maximum; -> the active one for HWINFO[18] */
 static ULONG MemChoices(VOID)
 {
-ULONG max = mem_info.fast_max, t1, t2, l, i, n = 0, act;
+ULONG max = MEMINFO->fast_max, t1, t2, l, i, n = 0, act;
 
     MemSize(memLabelText[2], max);
     sprintf(memLabelText[0], MSG_MEM_MAXIMUM, memLabelText[2]);
@@ -1310,7 +1583,15 @@ ULONG max = mem_info.fast_max, t1, t2, l, i, n = 0, act;
         if (l == memVal[i])
             act = i;
     memLevel = MemLevelOf(act == memCustom ? l : act == 0 || act == memChip ? max : l);
-    return act;
+    for (i = n + 1; i > 0; i--)              /* Automatic first (autocfg.h: Maximum) */
+    {
+        memLabels[i] = memLabels[i - 1];
+        if (i <= n)
+            memVal[i] = memVal[i - 1];
+    }
+    memLabels[0] = AutoText(autoText[3],MSG_HW_MAXIMUM); memVal[0] = 0xFFFFFFFF;
+    memCustom++; memChip++;
+    return (AutoMask() & AUTO_MEMORY) ? 0 : act + 1;
 }
 
 static VOID MemShowSize(struct GlobalData *gd)
@@ -1410,8 +1691,8 @@ static VOID OurButtons(struct GlobalData *gd, struct NewGadget *ng, UWORD useID)
 static VOID HwPage(struct GlobalData *gd)
 {
 struct NewGadget ng;
-ULONG dact;
-char  sum[24];
+ULONG dact, pact;
+char  sum[AUTO_TEXT];
 
     dact = hwDisplay();
     PreparePage(gd,&ng,MSG_HW_TITLE);
@@ -1419,22 +1700,23 @@ char  sum[24];
 
     ng.ng_TopEdge    = 75;
     ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
-    ng.ng_LeftEdge   = 140;
+    ng.ng_LeftEdge   = 30;
     ng.ng_GadgetText = MSG_HW_CHIPSET;
     ng.ng_GadgetID   = HW_CHIPSET_ID;
+    AutoLabels(chipAuto,chipLabels,chipLabels[BMC_HAS(chip_default) && bmc->chip_default <= 2 ? bmc->chip_default : 2],autoText[0]);
     ourGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
-                                      GTMX_Labels,     chipLabels,
+                                      GTMX_Labels,     chipAuto,
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     hwKept ? hwKeep[0] : hwChip(),
+                                      GTMX_Active,     hwKept ? hwKeep[0] : AutoActive(AUTO_CHIPSET,hwChip()),
                                       TAG_DONE);
 
     /* Memory: the setting in effect and the button of its page (Memory Options) */
-    PutText(gd,MSG_HW_MEMORY,290,69,-1,2);
+    PutText(gd,MSG_HW_MEMORY,208,69,-1,2);
     MemSummary(sum);
-    PutText(gd,sum,290,85,-1,1);
+    PutText(gd,sum,208,85,-1,1);
     ng.ng_Flags      = 0;
-    ng.ng_LeftEdge   = 282;
+    ng.ng_LeftEdge   = 200;
     ng.ng_TopEdge    = 93;
     ng.ng_Width      = 150;
     ng.ng_GadgetText = MSG_HW_MEMOPT;
@@ -1445,19 +1727,24 @@ char  sum[24];
     ng.ng_TopEdge    = 75;
     ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
 
-    ng.ng_LeftEdge   = 440;
+    ng.ng_LeftEdge   = 380;
     ng.ng_GadgetText = MSG_HW_P96;
     ng.ng_GadgetID   = HW_P96_ID;
+    pact = hwKept ? hwKeep[1] : AutoActive(AUTO_P96,(HWINFO[17] >> 8) & 1);
+    if (!capVideo() && pact == 1)
+        pact = 0;                               /* Enabled needs a video chip: Automatic (Disabled) */
+    AutoLabels(p96Auto,enableLabels,enableLabels[auto_p96_off((const volatile unsigned int *)Caps()) ? 1 : 0],autoText[1]);
     ourGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
-                                      GTMX_Labels,     enableLabels,
+                                      GTMX_Labels,     p96Auto,
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     hwKept ? hwKeep[1] : (HWINFO[17] >> 8) & 1,
+                                      GTMX_Active,     pact,
                                       TAG_DONE);
+    GhostEntries(gd,ourGad[2],MX_KIND,&ng,p96Auto,5,capVideo() ? 0 : 2,pact);
 
     ng.ng_LeftEdge   = 260;
     ng.ng_TopEdge    = 137;
-    ng.ng_Width      = 200;
+    ng.ng_Width      = 240;
     ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
     ng.ng_GadgetText = MSG_HW_DISPLAY;
     ng.ng_GadgetID   = HW_DISPLAY_ID;
@@ -1475,41 +1762,21 @@ char  sum[24];
     PutText(gd,MSG_HW_DISPLAY_INFO,0,174,WIDTH,1);
     hwKept = FALSE;
 
-    DrawBevelBox(&screen->RastPort,100,52,440,75,
+    DrawBevelBox(&screen->RastPort,20,52,600,75,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
                                     GTBB_FrameType, BBFT_RIDGE,
                                     TAG_DONE);
     CompletePage(gd);
+    GhostGadget(gd,ourGad[3],!dmLabels[2],MSG_HW_DISPLAY);   /* no video driver mode list: only the Mac's own mode */
 }
 
 /* "Save": the settings block of the boot disk (bootcfg.h) through macscsi.device; 0 = done */
 static LONG SettingsIO(struct GlobalData *gd, UWORD cmd, ULONG *b)
 {
-struct MsgPort   *mp;
-struct IOStdReq  *io;
-LONG              err = -1;
-
     if (!hwValid() || !HWINFO[23])
         return -1;
-    if (mp = CreateMsgPort())
-    {
-        if (io = (struct IOStdReq *)CreateIORequest(mp,sizeof(struct IOStdReq)))
-        {
-            if (!OpenDevice("macscsi.device",HWINFO[16],(struct IORequest *)io,0))
-            {
-                io->io_Command = cmd;
-                io->io_Data    = b;
-                io->io_Length  = 512;
-                io->io_Offset  = HWINFO[23] * 512;
-                err = DoIO((struct IORequest *)io);
-                CloseDevice((struct IORequest *)io);
-            }
-            DeleteIORequest((struct IORequest *)io);
-        }
-        DeleteMsgPort(mp);
-    }
-    return err;
+    return bmc->disk_io(cmd == CMD_WRITE,HWINFO[23],1,b);
 }
 
 /* File picker: a page that finds files on the boot partitions before DOS runs (cart/floppy/
@@ -1528,7 +1795,7 @@ LONG              err = -1;
 #define PICK_TEXT   72
 struct PickScope { UBYTE ps_Flags, ps_Pad; char ps_Folder[30]; };
 struct PickRec   { ULONG pr_Magic, pr_Sum; struct PickScope pr_Scope[PICK_SLOTS]; };
-#define PICKREC ((struct PickRec *)0x00F7F700)
+#define PICKREC ((struct PickRec *)((ULONG)HWINFO + 0x700))   /* $F7F700 */
 struct PickSpec
 {
     UBYTE   ps_Slot;                       /* its PickScope */
@@ -1827,11 +2094,6 @@ static const struct PickSpec adfPick = { 0, MSG_PK_ADF, "Floppies", AdfTest };
  * Disk, the image of a SCSI disk of 1760 blocks (trackdisk.c fd_scsi_images) or an ADF file of a
  * Floppies drawer (floppy/adffile.c: the boot partition, the Mac's HFS boot partition); Write Protected.
  * Use changes the drives at once; the disks stay in them across the Boot ColdReboot. */
-extern int  fd_menu_info(int u, char *name, int len);
-extern void fd_menu_eject(int u);
-extern void fd_menu_protect(int u, int wp);
-extern int  fd_load_scsi(int u, int id, int wp);
-extern ULONG fd_scsi_images(void);
 static STRPTR         fdDriveLabels[] = { "1 Drive", "2 Drives", "3 Drives", "4 Drives", NULL };
 #define FD_ENTRIES 12                       /* the disk in it, No Disk, 7 SCSI IDs, the file chosen, Image File..., NULL */
 #define FD_PICKED  (-4)
@@ -1870,15 +2132,16 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
     }
 
     ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
-    ng.ng_LeftEdge   = 90;
+    ng.ng_LeftEdge   = 16;
     ng.ng_TopEdge    = 72;
     ng.ng_GadgetText = MSG_FD_DRIVES;
     ng.ng_GadgetID   = FD_DRIVES_ID;
+    AutoLabels(drivesAuto,fdDriveLabels,fdDriveLabels[1],autoText[4]);     /* autocfg.h: 2 drives */
     fdGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
-                                      GTMX_Labels,     fdDriveLabels,
+                                      GTMX_Labels,     drivesAuto,
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     fdKept ? fdKeep[0] : (d >= 1 && d <= 4 ? d : 2) - 1,
+                                      GTMX_Active,     fdKept ? fdKeep[0] : AutoActive(AUTO_FLOPPY,(d >= 1 && d <= 4 ? d : 2) - 1),
                                       TAG_DONE);
 
     for (u = 0; u < 4; u++)
@@ -1907,7 +2170,7 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
         fdActive[u] = act;
 
         ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
-        ng.ng_LeftEdge   = 236;
+        ng.ng_LeftEdge   = 252;
         ng.ng_TopEdge    = 62 + u * 18;
         ng.ng_Width      = 180;
         ng.ng_GadgetText = (STRPTR)drv[u];
@@ -1919,7 +2182,7 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
                                       TAG_DONE);
 
         ng.ng_Flags      = PLACETEXT_RIGHT;
-        ng.ng_LeftEdge   = 426;
+        ng.ng_LeftEdge   = 442;
         ng.ng_Width      = 26;
         ng.ng_GadgetText = MSG_FD_WPROT;
         ng.ng_GadgetID   = FD_WPROT_ID;
@@ -1931,7 +2194,7 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
     fdKept = FALSE;
     ng.ng_Width = 87;
     PutText(gd,MSG_FD_INFO,0,153,WIDTH,1);
-    DrawBevelBox(&screen->RastPort,60,52,535,84,
+    DrawBevelBox(&screen->RastPort,8,52,624,84,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
                                     GTBB_FrameType, BBFT_RIDGE,
@@ -1942,10 +2205,14 @@ static const char drv[4][5] = { "DF0:", "DF1:", "DF2:", "DF3:" };
 static VOID FdUse(struct GlobalData *gd)
 {
 ULONG d = 1, u, c, w;
+LONG  v;
 char  name[32];
 
     GT_GetGadgetAttrs(fdGad[0],window,NULL,GTMX_Active,&d,TAG_DONE);
-    HWINFO[17] = (HWINFO[17] & ~0x00700000) | ((d + 1) << 20) | 0x20000;
+    if ((v = AutoTake(AUTO_FLOPPY,d)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0x00700000) | ((v + 1) << 20);
+    HWINFO[17] |= 0x20000;
+    AutoResolve();
     for (u = 0; u < 4; u++)
     {
         int fl = fd_menu_info(u,name,sizeof(name));
@@ -2003,13 +2270,19 @@ ULONG u;
 static VOID HwUse(struct GlobalData *gd)
 {
 ULONG c = 0, p = 0, d = 0;
+LONG  v;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[2],window,NULL,GTMX_Active,&p,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&d,TAG_DONE);
-    if (HWINFO[1] >= 4 && d <= DM_MAX && dmLabels[d])
+    if ((v = AutoTake(AUTO_DISPLAY,d)) >= 0 && HWINFO[1] >= 4 && d <= DM_MAX + 1 && dmLabels[d])
         HWINFO[41] = dmModes[d];
-    HWINFO[17] = (HWINFO[17] & ~0x30103) | (c + 1) | (p ? 0x100 : 0) | 0x20000;
+    if ((v = AutoTake(AUTO_CHIPSET,c)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~3) | (v + 1);
+    if ((v = AutoTake(AUTO_P96,p)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0x100) | (v ? 0x100 : 0);
+    HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
+    AutoResolve();
 }
 
 /* Memory Options... leaves the Hardware Options page: its choices not yet in use are kept for its
@@ -2042,31 +2315,31 @@ ULONG i, k;
     OurButtons(gd,&ng,JOY_USE_ID);
 
     ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
-    ng.ng_LeftEdge   = 40;
+    ng.ng_LeftEdge   = 16;
     ng.ng_TopEdge    = 62;
     ng.ng_GadgetText = MSG_JOY_LAYER;
     ng.ng_GadgetID   = JOY_LAYER_ID;
     ourGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
-                                      GTMX_Labels,     layerLabels,
+                                      GTMX_Labels,     AutoLabels(layerAuto,layerLabels,layerLabels[0],autoText[5]),
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     (HWINFO[17] >> 9) & 1,
+                                      GTMX_Active,     AutoActive(AUTO_JOYLAYER,(HWINFO[17] >> 9) & 1),
                                       TAG_DONE);
 
-    ng.ng_TopEdge    = 112;
+    ng.ng_TopEdge    = 118;
     ng.ng_GadgetText = MSG_JOY_LAYOUT;
     ng.ng_GadgetID   = JOY_LAYOUT_ID;
     ourGad[1] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
-                                      GTMX_Labels,     layoutLabels,
+                                      GTMX_Labels,     AutoLabels(layoutAuto,layoutLabels,layoutLabels[2],autoText[6]),
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     hwValid() ? (HWINFO[17] >> 12) & 3 : 2,
+                                      GTMX_Active,     AutoActive(AUTO_JOYLAYOUT,hwValid() ? (HWINFO[17] >> 12) & 3 : 2),
                                       TAG_DONE);
 
     ng.ng_Flags      = PLACETEXT_ABOVE | NG_HIGHLABEL;
-    ng.ng_LeftEdge   = 190;
+    ng.ng_LeftEdge   = 210;
     ng.ng_TopEdge    = 52;
-    ng.ng_Width      = 290;
+    ng.ng_Width      = 280;
     ng.ng_Height     = 116;
     ng.ng_GadgetText = MSG_JOY_KEYS;
     ng.ng_GadgetID   = JOY_KEYS_ID;
@@ -2126,10 +2399,16 @@ ULONG i;
 static VOID JoyUse(struct GlobalData *gd)
 {
 ULONG l = 0, t = 0, i;
+LONG  v;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&l,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[1],window,NULL,GTMX_Active,&t,TAG_DONE);
-    HWINFO[17] = (HWINFO[17] & ~0x33200) | (l ? 0x200 : 0) | (t << 12) | 0x20000;
+    if ((v = AutoTake(AUTO_JOYLAYER,l)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0x200) | (v ? 0x200 : 0);
+    if ((v = AutoTake(AUTO_JOYLAYOUT,t)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0x3000) | (v << 12);
+    HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
+    AutoResolve();
     for (i = 0; i < 3; i++)
         HWINFO[19 + i] = ((ULONG)joyKeys[4 * i] << 24) | ((ULONG)joyKeys[4 * i + 1] << 16) | ((ULONG)joyKeys[4 * i + 2] << 8) | (i == 2 ? 0xFF : joyKeys[4 * i + 3]);
 }
@@ -2143,28 +2422,28 @@ struct NewGadget ng;
 
     ng.ng_TopEdge    = 75;
     ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
-    ng.ng_LeftEdge   = 194;
+    ng.ng_LeftEdge   = 150;
     ng.ng_GadgetText = MSG_SER_CONSOLE;
     ng.ng_GadgetID   = SER_CONSOLE_ID;
     ourGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
-                                      GTMX_Labels,     enableLabels,
+                                      GTMX_Labels,     AutoLabels(consoleAuto,enableLabels,enableLabels[0],autoText[7]),
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
-                                      GTMX_Active,     HWINFO[48] & 1,
+                                      GTMX_Active,     AutoActive(AUTO_CONSOLE,HWINFO[48] & 1),
                                       TAG_DONE);
 
     ng.ng_LeftEdge   = 354;
     ng.ng_TopEdge    = 82;
-    ng.ng_Width      = 110;
+    ng.ng_Width      = 170;
     ng.ng_Flags      = PLACETEXT_ABOVE | NG_HIGHLABEL;
     ng.ng_GadgetText = MSG_SER_BAUD;
     ng.ng_GadgetID   = SER_BAUD_ID;
     ourGad[1] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
-                                      GTCY_Labels,     baudLabels,
-                                      GTCY_Active,     hwBaud(),
+                                      GTCY_Labels,     AutoLabels(baudAuto,baudLabels,baudLabels[6],serAutoText),
+                                      GTCY_Active,     AutoActive(AUTO_BAUD,hwBaud()),
                                       TAG_DONE);
 
-    DrawBevelBox(&screen->RastPort,125,52,390,75,
+    DrawBevelBox(&screen->RastPort,125,52,420,75,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
                                     GTBB_FrameType, BBFT_RIDGE,
@@ -2174,11 +2453,17 @@ struct NewGadget ng;
 
 static VOID SerUse(struct GlobalData *gd)
 {
-ULONG c = 0, b = 6;
+ULONG c = 0, b = 0;
+LONG  v;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[1],window,NULL,GTCY_Active,&b,TAG_DONE);
-    HWINFO[48] = (c ? 1 : 0) | ((ULONG)baudIndex[b < 12 ? b : 6] << 8);   /* other bits reserved 0 */
+    HWINFO[48] &= 0xFF03;                                  /* other bits reserved 0 */
+    if ((v = AutoTake(AUTO_CONSOLE,c)) >= 0)
+        HWINFO[48] = (HWINFO[48] & ~3) | (v ? 1 : 0);
+    if ((v = AutoTake(AUTO_BAUD,b)) >= 0)
+        HWINFO[48] = (HWINFO[48] & ~0xFF00) | ((ULONG)baudIndex[v < 12 ? v : 6] << 8);
+    AutoResolve();
 }
 
 
@@ -2249,8 +2534,10 @@ static VOID MemUse(struct GlobalData *gd)
 ULONG c = 0;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
-    HWINFO[18] = c == memCustom ? (memLevels ? MemValue(memLevel) : 0xFFFFFFFF) : memVal[c];
+    if (AutoTake(AUTO_MEMORY,c) >= 0)
+        HWINFO[18] = c == memCustom ? (memLevels ? MemValue(memLevel) : 0xFFFFFFFF) : memVal[c];
     HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
+    AutoResolve();
 }
 
 /* "Save": the settings block of the boot disk (bootcfg.h), CMD_WRITE through macscsi.device */
@@ -2270,8 +2557,8 @@ struct PickRec   *pr;
     pr = PickRecord(gd);                     /* the file pickers' search choices (read first) */
     if (!(b = AllocMem(512,MEMF_PUBLIC | MEMF_CLEAR)))
         return;
-    b[0] = 0x414F5343;                     /* 'AOSC', version 3 */
-    b[1] = 3;
+    b[0] = 0x414F5343;                     /* 'AOSC', version 4 */
+    b[1] = 4;
     b[2] = hwChip() + 1;
     l    = HWINFO[18];                     /* bootcfg.h: 0 all, 1 8 MB, 2 chip only, else the limit in bytes */
     b[3] = l == 0xFFFFFFFF ? 0 : l == 0 ? 2 : l == 0x00800000 ? 1 : l;
@@ -2290,6 +2577,9 @@ struct PickRec   *pr;
     for (s2 = 0, i = 0; i < 15; i++)
         s2 += b[i];
     b[15] = ~s2;
+    b[48] = AutoMask();                      /* version 4: automatic mask, Paula level (autocfg.h) */
+    b[49] = hwxValid() ? HWX[3] : PAULA_MINIMUM;
+    b[50] = ~(b[48] + b[49]);
     CopyMem((APTR)tag,(UBYTE *)b + 64,sizeof(tag));
     CopyMem(pr,b + 64,sizeof(*pr));
     err = SettingsIO(gd,CMD_WRITE,b);
@@ -2341,6 +2631,10 @@ STRPTR               state;
             {
                 MemSlider(gd,icode);
             }
+            else if ((class == IDCMP_GADGETUP || class == IDCMP_GADGETDOWN) && gad && GhostEvent(gd,gad,&icode))
+            {
+                /* a ghosted entry: refused (GhostEvent) */
+            }
             else if (class == IDCMP_GADGETUP)
             {
                 switch (gad->GadgetID)
@@ -2366,6 +2660,13 @@ STRPTR               state;
                                            break;
 
                     case MAIN_HWDIAG_ID  : HwDiagPage(gd);
+                                           break;
+
+                    case MAIN_OPTIMAL_ID : HwxInit();             /* every setting Automatic (autocfg.h) */
+                                           HWX[2] = AUTO_ALL;
+                                           AutoResolve();
+                                           HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
+                                           puts_("[bootmenu] Optimal Settings: every setting Automatic\n");
                                            break;
 
                     case HW_SAVE_ID      : HwUse(gd);
@@ -2435,7 +2736,7 @@ STRPTR               state;
 
                     case JOY_DEFAULTS_ID : JoyPreset(gd,keysKeypad);
                                            GT_SetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,0,TAG_DONE);
-                                           GT_SetGadgetAttrs(ourGad[1],window,NULL,GTMX_Active,2,TAG_DONE);
+                                           GT_SetGadgetAttrs(ourGad[1],window,NULL,GTMX_Active,0,TAG_DONE);
                                            break;
 
                     case SER_SAVE_ID     : SerUse(gd);
@@ -2710,6 +3011,9 @@ struct BMConfig          *config;
     else if (mbuttons)   /* if the mouse button is down, put up the GUI */
     {
         puts_("[bootmenu] Early Startup Control (mouse button held)\n");
+#ifndef RELEASE
+        CapsLog();
+#endif
         InitGlobalData(gd);
 
         devices     = 0;
@@ -2818,4 +3122,18 @@ struct BMConfig          *config;
     CloseLibrary(UtilityBase);
 
     return(0);
+}
+
+
+/*****************************************************************************/
+
+
+/* aos31mac68k: the module's entry, called by the stub (bm_stub.c) at the first byte of the load file
+ * (bm_mod.ld puts .text.entry first) with the extension's call table */
+__attribute__((section(".text.entry"))) ULONG bm_main(const struct bm_calls *t)
+{
+    if (t->magic != BMC_MAGIC || t->version < BMC_VERSION)
+        return 0;
+    bmc = t;
+    return BootMenuInit();
 }
