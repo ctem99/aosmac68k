@@ -127,8 +127,9 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
-tests/qemu.py. A failed test runs once more (--retries): the Mac ROM boot on qemu stops at the
-happy Mac now and then. --update-refs stores new reference screens.
+tests/qemu.py. A failed test runs once more (--retries; the Mac ROM boot on qemu stops at the
+happy Mac now and then, more often with several Mac ROM runs starting together); the failed run's
+files stay in out/tests/<test>.run1/. --update-refs stores new reference screens.
 
 ## Releases
 

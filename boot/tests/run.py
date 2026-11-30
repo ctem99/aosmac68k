@@ -399,6 +399,9 @@ def main():
                     res = ('FAIL', 'Not completed: %s' % e)
                 if res[0] == 'PASS' or attempt == args.retries: break
                 first = first or res[1]
+                keep = d + '.run%d' % (attempt + 1)      # the failed run's logs and screens
+                if os.path.isdir(keep): shutil.rmtree(keep)
+                os.rename(d, keep); os.makedirs(d)
             if first:
                 res = (res[0], '%s (run %d; first run: %s)' % (res[1], attempt + 1, first))
             if not args.keep:
