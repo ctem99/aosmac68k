@@ -30,7 +30,9 @@ def check(elf):
         return ['Not checked: %s (no function symbols with a size)' % elf], 0
     starts = [a for a, _, _ in fns]
     bad = []
-    dis = subprocess.run(['m68k-elf-objdump', '-d', elf], capture_output=True, text=True, check=True).stdout
+    # decoded as 68040 code: the instruction set of every binary checked here, and a superset of the 68000
+    # code of the loader's gate (an ELF that links 68000 objects first would otherwise be read as 68000)
+    dis = subprocess.run(['m68k-elf-objdump', '-d', '-m', 'm68k:68040', elf], capture_output=True, text=True, check=True).stdout
     for line in dis.splitlines():
         f = line.split('\t')
         m = re.match(r'\s*([0-9a-f]+):$', f[0])

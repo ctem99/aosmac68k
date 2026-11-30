@@ -17,6 +17,16 @@
  * after the first long, which holds it). Position independent like the rest of stage 2. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16; typedef int s32;
 #include "report.h"
+/* Built for the 68000 (-mcpu=68000) like gate.c, so the profile runs on every Mac that reaches the
+ * loader: byte buffers read with word and long casts are long aligned (the 68000 takes an address
+ * error on odd word addresses, MC68000UM 6.3.4); traps a ROM lacks are skipped (gate.c gate_trap). */
+#define AL __attribute__((aligned(4)))
+extern int gate_trap(u32 trap);
+extern u32 gate_gestalt(u32 sel);
+extern u32 gate_romsize(void);
+extern void gate_model(char *d);
+extern int gate_ok(void);
+extern int gate_sumok(void);
 
 /* report strings (LANGUAGE.md LR-10): the profile's string table */
 #define T_TITLE    "Mac profile (level 1: Mac ROM, before AmigaOS starts)"
@@ -95,6 +105,12 @@ typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; 
 #define T_NODEV    ": no device"
 #define T_SELF     ": host adapter (the Mac)"
 #define T_TRUNC    "Not written: rest of the Mac profile (file full)"
+#define T_LOADER   "Loader: "
+#define T_SUPP     "supported model, Kickstart started after the profile"
+#define T_NOSUPP   "not supported yet, the Mac starts from its next disk"
+#define T_CPUFLAG  " (CPUFlag)"
+#define R_NOTRAP   "trap not in this ROM"
+#define R_NOSCAN   "SCSI ID (model not supported yet)"
 #define R_NODEF    "selector not defined"
 #define R_EMPTY    "no card in the slot"
 #define R_CRC      "declaration data CRC failure"
@@ -115,7 +131,9 @@ extern long mac_gestalt(u32 sel, u32 *resp);
 extern long mac_slot(u32 selector, void *spb);
 extern long scsi_io(u32 id, const u8 *cdb, u32 cdblen, void *buf, u32 len, u32 write);
 extern long mac_file(u32 op, void *pb);         /* stage2.S: 0 Open, 1 Close, 2 Write, 3 Create, 4 GetEOF, 5 FlushVol */
-extern void s2_log(const char *s);                 /* stage2.c: the console (nothing in RELEASE) */
+extern void s2_log(const char *s);                 /* stage2.c: the console (nothing in RELEASE); 68040 code */
+extern int s2_console;                             /* stage2.c: set once stage2_main runs (a 68040 is there) */
+static void plog(const char *s) { if (s2_console) s2_log(s); }
 extern long mac_readxpram(u32 cnt_start, void *buf);
 extern long mac_initfs(u32 fcbs);
 extern long mac_countadbs(void);
@@ -132,7 +150,7 @@ static void pd2(u32 v) { if (v < 10) pc('0'); pd(v); }
 static void psd(s32 v) { if (v < 0) { pc('-'); v = -v; } pd((u32)v); }
 static void ph(u32 v, int n) { static const char h[] = "0123456789ABCDEF"; pc('$'); while (n--) pc(h[(v >> (4 * n)) & 15]); }
 static void line(const char *s) { ps(s); nl(); }
-static void head(const char *s) { s2_log(s); line(s); }   /* section header; on the console too, so a hang shows where */
+static void head(const char *s) { plog(s); line(s); }   /* section header; on the console too, so a hang shows where */
 static void pchars(const u8 *p, u32 n) { u32 i; for (i = 0; i < n; i++) pc(p[i] >= 32 && p[i] < 127 ? (char)p[i] : '.'); }
 static void pos4(u32 v) { pc((char)(v >> 24)); pc((char)(v >> 16)); pc((char)(v >> 8)); pc((char)v); }
 static void hexrow(const u8 *p, u32 n, u32 addr)
@@ -155,6 +173,7 @@ static void drec(u32 tag, const void *p, u32 n)
 	dn += 8 + m;
 }
 static void drec3(u32 tag, u32 a, u32 b, u32 c) { u32 v[3]; v[0] = a; v[1] = b; v[2] = c; drec(tag, v, 12); }
+static void notrap(const char *what) { ps(T_NOTREAD); ps(what); ps(" ("); ps(R_NOTRAP); ps(")"); nl(); nl(); }
 
 static void reason_slot(s32 e)
 {
@@ -163,28 +182,18 @@ static void reason_slot(s32 e)
 }
 
 /* ---- Gestalt ---- */
-static const char *mach_name(u32 m)
-{
-	/* GestaltEqu.a gestaltQuadra700 22 .. ; Guide to the Macintosh Family Hardware machine table */
-	switch (m) {
-	case 20: return "Quadra 900"; case 22: return "Quadra 700"; case 26: return "Quadra 950";
-	case 30: return "Centris 650"; case 35: return "Quadra 800"; case 36: return "Quadra 650";
-	case 52: return "Centris 610"; case 53: return "Quadra 610"; case 60: return "Centris 660AV";
-	case 78: return "Quadra 840AV"; case 89: return "Macintosh LC 475"; case 94: return "Quadra 605";
-	default: return T_UNKNOWN;
-	}
-}
 static const u32 gsel[] = { 0x6D616368, 0x726F6D76, 0x726F6D20, 0x70726F63, 0x63707574, 0x66707520, 0x6D6D7520,
 	0x72616D20, 0x6C72616D, 0x6C6D656D, 0x7067737A, 0x61646472, 0x68647772, 0x6B626420, 0x736E6420, 0x73637369,
 	0x73657220, 0x736C6F74, 0x736C7463, 0x736C7431, 0x69647370, 0x73797361, 0x76696131, 0x76696132, 0x73636372,
 	0x73636377, 0x71642020, 0x746D6772, 0x6D697363, 0x70727479, 0x706F7772, 0x6F732020, 0x66732020, 0x766D2020,
 	0x73797376, 0x76657273 };
-static u32 gval(u32 sel) { u32 r = 0; return mac_gestalt(sel, &r) ? 0 : r; }
+static u32 gval(u32 sel) { return gate_gestalt(sel); }
 
 static void gestalt(void)
 {
 	u32 i;
 	head(T_H_GEST);
+	if (!gate_trap(0xA1AD)) { notrap("Gestalt"); return; }
 	for (i = 0; i < sizeof gsel / sizeof gsel[0]; i++) {
 		u32 r = 0;
 		long e = mac_gestalt(gsel[i], &r);
@@ -208,7 +217,7 @@ static void gestalt(void)
 }
 
 /* ---- Slot Manager ---- */
-static u8 spb[64];
+static u8 spb[64] AL;
 #define SPL(o) (*(u32 *)(spb + (o)))
 #define SPW(o) (*(u16 *)(spb + (o)))
 static void spb_clear(void) { u32 i; for (i = 0; i < sizeof spb; i++) spb[i] = 0; }
@@ -226,8 +235,9 @@ static void slots(void)
 	static const u8 sl[] = { 0, 9, 10, 11, 12, 13, 14 };
 	u32 i;
 	head(T_H_SLOTS);
+	if (!gate_trap(0xA06E)) { notrap("Slot Manager"); return; }
 	for (i = 0; i < sizeof sl; i++) {
-		u8 info[32], fh[20];
+		u8 info[32] AL, fh[20] AL;
 		long e;
 		u32 k;
 		for (k = 0; k < sizeof info; k++) info[k] = 0;
@@ -237,7 +247,7 @@ static void slots(void)
 		if (e) { ps(": "); ps(T_NOTREAD); ps("sInfo ("); reason_slot((s32)e); ps(")"); nl(); continue; }
 		ps(T_SINFO); pd(info[8]); ps(T_INITST); psd(*(s16 *)(info + 4)); ps("/"); psd(*(s16 *)(info + 6));
 		ps(T_LANES); ph(info[9], 2); ps(T_ROMADDR); ph(*(u32 *)(info + 16), 8); nl();
-		{ u8 rec[28]; rec[0] = sl[i]; rec[1] = rec[2] = rec[3] = 0; for (k = 0; k < 24; k++) rec[4 + k] = info[k]; drec(0x53494E46, rec, 28); }   /* 'SINF' */
+		{ u8 rec[28] AL; rec[0] = sl[i]; rec[1] = rec[2] = rec[3] = 0; for (k = 0; k < 24; k++) rec[4 + k] = info[k]; drec(0x53494E46, rec, 28); }   /* 'SINF' */
 		if (*(s16 *)(info + 4)) { ps("  "); ps(T_NOTREAD); ps("format header ("); reason_slot(*(s16 *)(info + 4)); ps(")"); nl(); continue; }
 		for (k = 0; k < sizeof fh; k++) fh[k] = 0;
 		spb_clear(); spb[0x31] = sl[i]; SPL(0) = (u32)fh;
@@ -245,7 +255,7 @@ static void slots(void)
 		if (e) { ps("  "); ps(T_NOTREAD); ps("format header ("); reason_slot((s32)e); ps(")"); nl(); continue; }
 		ps(T_FHDR); ph(*(u32 *)fh, 8); ps(T_FHLEN); ph(*(u32 *)(fh + 4), 8); ps(T_FHCRC); ph(*(u32 *)(fh + 8), 8);
 		ps(T_FHREV); pd(fh[12]); ps(T_FHFMT); pd(fh[13]); ps(T_FHPAT); ph(*(u32 *)(fh + 14), 8); ps(T_LANES); ph(fh[19], 2); nl();
-		{ u8 rec[24]; rec[0] = sl[i]; rec[1] = rec[2] = rec[3] = 0; for (k = 0; k < 20; k++) rec[4 + k] = fh[k]; drec(0x46484452, rec, 24); }  /* 'FHDR' */
+		{ u8 rec[24] AL; rec[0] = sl[i]; rec[1] = rec[2] = rec[3] = 0; for (k = 0; k < 20; k++) rec[4 + k] = fh[k]; drec(0x46484452, rec, 24); }  /* 'FHDR' */
 	}
 	nl();
 }
@@ -254,7 +264,7 @@ static void video_modes(u8 s, u8 id, u32 rs, u32 vram)
 {
 	u32 m;
 	for (m = 0x80; m < 0x88; m++) {
-		u8 vpb[64], rec[52];
+		u8 vpb[64] AL, rec[52] AL;
 		u32 k, ml, w, h, d, row, off, dev = 0;
 		spb_clear(); spb[0x31] = s; SPL(4) = rs; spb[0x32] = (u8)m;
 		if (slot(0x06)) break;                             /* sFindStruct: the mode list */
@@ -288,6 +298,7 @@ static void srsrc(void)
 {
 	u32 i;
 	head(T_H_SRSRC);
+	if (!gate_trap(0xA06E)) { notrap("Slot Manager"); return; }
 	nsr = 0;
 	spb_clear();
 	while (nsr < MAXSR) {
@@ -300,7 +311,7 @@ static void srsrc(void)
 	}
 	for (i = 0; i < nsr; i++) {
 		u32 v, name = 0, k;
-		u8 rec[20];
+		u8 rec[20] AL;
 		ps(T_SLOT); pd(sr[i].slot); ps(T_SR); ph(sr[i].id, 2); ps(T_SRTYPE);
 		ph(sr[i].cat, 4); pc('/'); ph(sr[i].ct, 4); pc('/'); ph(sr[i].sw, 4); pc('/'); ph(sr[i].hw, 4);
 		spb_clear(); spb[0x31] = sr[i].slot;
@@ -352,15 +363,22 @@ static void date(u32 s)
 
 static void machine(int always, u32 scsi_id)
 {
-	u32 m = gval(0x6D616368), p = gval(0x70726F63), f = gval(0x66707520), mm = gval(0x6D6D7520);
+	u32 m = gval(0x6D616368), p = gval(0x70726F63), f = gval(0x66707520), mm = gval(0x6D6D7520), g = gate_trap(0xA1AD);
+	char model[64];
 	/* char arrays, not pointer tables: stage 2 is position independent (no absolute data) */
 	static const char pn[][8] = { "?", "68000", "68010", "68020", "68030", "68040" };
 	static const char fn[][16] = { "none", "68881", "68882", "68040 built-in" };
 	static const char mn[][16] = { "none", "Mac II AMU", "68851", "68030 built-in", "68040 built-in" };
 	head(T_H_MACH);
-	ps(T_MACHINE); ps(mach_name(m)); ps(" ("); ps(T_GESTALT); pd(m); ps(")"); nl();
-	ps(T_CPU); ps(p < 6 ? pn[p] : T_UNKNOWN); ps(T_FPU); ps(f < 4 ? fn[f] : T_UNKNOWN); ps(T_MMU); ps(mm < 5 ? mn[mm] : T_UNKNOWN); nl();
-	ps(T_RAM); pd(gval(0x72616D20) >> 10); ps(T_LRAM); pd(gval(0x6C72616D) >> 10); ps(T_KB); nl();
+	gate_model(model);
+	ps(T_MACHINE); ps(model);
+	if (g) { ps(" ("); ps(T_GESTALT); pd(m); ps(")"); }
+	nl();
+	if (g) { ps(T_CPU); ps(p < 6 ? pn[p] : T_UNKNOWN); ps(T_FPU); ps(f < 4 ? fn[f] : T_UNKNOWN); ps(T_MMU); ps(mm < 5 ? mn[mm] : T_UNKNOWN); nl(); }
+	else { u32 c = LM8(0x12F); ps(T_CPU); ps(c < 5 ? pn[c + 1] : T_UNKNOWN); ps(T_CPUFLAG); nl(); }
+	if (g) { ps(T_RAM); pd(gval(0x72616D20) >> 10); ps(T_LRAM); pd(gval(0x6C72616D) >> 10); ps(T_KB); nl(); }
+	else { ps(T_RAM); pd(LM32(0x108) >> 10); ps(T_KB); ps(" (MemTop)"); nl(); }
+	ps(T_LOADER); ps(gate_ok() ? T_SUPP : T_NOSUPP); nl();
 	ps(T_CLOCK); date(LM32(0x20C)); nl();
 	ps(T_BOOTID); pd(scsi_id); nl();
 	ps(T_STARTKEY); ps(always ? T_ALWAYS : T_KEYP); nl();
@@ -369,10 +387,10 @@ static void machine(int always, u32 scsi_id)
 
 static void rom(void)
 {
-	u32 base = LM32(0x2AE), size = gval(0x726F6D20), sum = 0, a;
+	u32 base = LM32(0x2AE), size = gate_romsize(), sum = 0, a;
 	head(T_H_ROM);
+	if (!size) size = 0x100000;
 	ps(T_ROMBASE); ph(base, 8); ps(T_ROMVER); ph(LM16(base + 8), 4); ps(T_ROMSIZE); pd(size >> 10); ps(T_KB); nl();
-	if (size < 0x10000 || size > 0x400000) size = 0x100000;
 	for (a = 4; a < size; a += 2) sum += LM16(base + a);
 	ps(T_CKSTORED); ph(LM32(base), 8); ps(T_CKCALC); ph(sum, 8); ps(sum == LM32(base) ? T_CKOK : T_CKBAD); nl();
 	drec(0x524F4D48, (const void *)base, 256);                 /* 'ROMH': the ROM header */
@@ -401,9 +419,10 @@ static void lowmem(void)
 
 static void pram(void)
 {
-	u8 b[256];
+	u8 b[256] AL;
 	u32 i;
 	head(T_H_PRAM);
+	if (!gate_trap(0xA051)) { notrap("PRAM"); return; }
 	for (i = 0; i < 256; i++) b[i] = 0;
 	if (mac_readxpram(256u << 16, b)) { ps(T_NOTREAD); line("PRAM"); nl(); return; }
 	ps(T_PRAMAT); ph(*(u32 *)(b + 0x78), 8); ps(T_PRAM8A); ph(b[0x8A], 2); nl();
@@ -414,11 +433,13 @@ static void pram(void)
 
 static void adb(void)
 {
-	long n = mac_countadbs(), i;
+	long n, i;
 	head(T_H_ADB);
+	if (!gate_trap(0xA077)) { notrap("ADB devices"); return; }
+	n = mac_countadbs();
 	ps(T_ADBN); psd((s32)n); nl();
 	for (i = 1; i <= n && i < 16; i++) {
-		u8 blk[12], rec[16];
+		u8 blk[12] AL, rec[16] AL;
 		long a;
 		u32 k;
 		for (k = 0; k < sizeof blk; k++) blk[k] = 0;
@@ -443,11 +464,14 @@ static void scsi(u32 self_id)
 	u32 id;
 	head(T_H_SCSI);
 	for (id = 0; id < 8; id++) {
-		u8 cdb[10], inq[36], cap[8], rec[48];
+		u8 cdb[10] AL, inq[36] AL, cap[8] AL, rec[48] AL;
 		long e;
 		u32 k;
 		ps(T_ID); pd(id);
 		if (id == 7) { line(T_SELF); continue; }
+		/* outside the supported family only the boot disk, which stage 1 has read through the same calls:
+		 * MAME's Quadra 900/950 stop with a bus error in the SCSI Manager on the other IDs in 24-bit mode */
+		if (!gate_ok() && id != self_id) { ps(": "); ps(T_NOTREAD); line(R_NOSCAN); continue; }
 		for (k = 0; k < 10; k++) cdb[k] = 0;
 		for (k = 0; k < 36; k++) inq[k] = 0;
 		cdb[0] = 0x12; cdb[4] = 36;                        /* INQUIRY */
@@ -478,7 +502,7 @@ static void scsi(u32 self_id)
 }
 
 /* ---- the files (ROM File Manager on the boot volume: ioVRefNum = BootDrive, a drive number) ---- */
-static u8 fpb[80];
+static u8 fpb[80] AL;
 static long fwrite_all(const char *pname, const void *buf, u32 n)
 {
 	long e;
@@ -525,7 +549,7 @@ int key_p(void) { return (LM8(0x174 + (0x23 >> 3)) >> (0x23 & 7)) & 1; }
 u32 rpt_flags(u32 scsi_id, u32 cfg_lba)
 {
 	static u32 b[128];
-	u8 cdb[10];
+	u8 cdb[10] AL;
 	u32 i, s = 0, lba = cfg_lba - 1;
 	if (!cfg_lba) return 0;
 	for (i = 0; i < 10; i++) cdb[i] = 0;
@@ -589,7 +613,7 @@ long mac_profile(int always, u32 scsi_id, u32 *bytes, u8 *buf, u32 room)
 	drec(0x454E4420, 0, 0);                                    /* 'END ' */
 	*(u32 *)(D + 8) = dn;
 	for (i = dn; i < dsz; i++) D[i] = 0;
-	s2_log(pn_txt + 1);
+	plog(pn_txt + 1);
 	e = fwrite_all(pn_txt, T, tsz);
 	if (!e) e = fwrite_all(pn_bin, D, dsz);
 	unmount(mounted);

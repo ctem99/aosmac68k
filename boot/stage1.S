@@ -12,9 +12,19 @@
  *  - Traps (Traps.a): _SetApplBase A057, _MaxApplZone A063, _NewPtr A11E, _SysError A9C9,
  *    _SCSIDispatch A815 (selectors: Get 1, Select 2, Cmd 3, Complete 4, Read 5), _StripAddress A055,
  *    _ReadXPRam A051, _WriteXPRam A052.
- *  - 32-bit mode switch: PRAM $8A |= 5, then ROMBase+$90 (EMILE first/32bitmode.i).
- * SysError IDs on failure: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSICmd/Read, 105 status,
- * 106 bad payload magic.
+ *  - Boot blocks that return (RTS) make the ROM give up this disk: ROMs $0075-$067C boot the volume on
+ *    with the header below (bbSysName, bbCntFCBs, bbCntEvts, heap sizes), find no System file, eject the
+ *    disk or clear its BootMask bit and search again; $077D ROMs go to ReBoot at once (StartBoot.a
+ *    362-399). The registers (A6, A5, D7 are read there) and the stack are kept for that return
+ *    (analysis/machines.md section 8).
+ *  - Fallback when the payload cannot be read with the SCSI Manager (an emulator without SCSI, a disk
+ *    on another bus, an error): a copy of stage 2 alone, an invisible file of the HFS volume, is read
+ *    through the boot drive's driver (_Read A002 on BtDskRfn $B34 / BootDrive, Private.a, FSEqu.a
+ *    IOParam), so stage 2 can still identify the machine and tell why it stops.
+ * Stage 2 is entered with JSR: a0 = base, d0 = SCSI ID, d1 = 0 (whole payload) or 1 (stage 2 only),
+ * d2 = the error that caused the fallback: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSICmd/Read,
+ * 105 status, 106 payload magic.
+ * Status for test beds: ApplScratch $A78 (ToolUtils.a) = 'S1', 0, error code (0 while loading).
  */
 	.equ	SysZone,  0x2A6
 	.equ	ApplZone, 0x2AA
@@ -23,6 +33,8 @@
 	.equ	CPUFlag,  0x12F
 	.equ	BootDrive,0x210
 	.equ	DrvQHdr,  0x308
+	.equ	BtDskRfn, 0xB34
+	.equ	ApplScratch, 0xA78
 	.equ	CHUNK,    64		/* blocks per READ(10) */
 
 	.macro	SCSIDISP sel
@@ -69,27 +81,11 @@ bbSysHeap:	.long	0x00020000
 
 	.align	2
 start:
-	/* 32-bit addressing is needed (EMILE first/32bitmode.i) */
-	move.l	ROMBase, %a0
-	move.w	8(%a0), %d1
-	cmp.w	#0x0178, %d1
-	bls.s	ok32
-	cmp.b	#1, CPUFlag
-	bls.s	ok32
-	moveq	#-1, %d0
-	.short	0xA055			/* _StripAddress */
-	cmp.l	#-1, %d0
-	beq.s	ok32
-	lea	pram(%pc), %a0
-	move.l	#0x0001008A, %d0
-	.short	0xA051			/* _ReadXPRam: 1 byte at $8A */
-	lea	pram(%pc), %a0
-	or.b	#5, (%a0)
-	move.l	#0x0001008A, %d0
-	.short	0xA052			/* _WriteXPRam */
-	move.l	ROMBase, %a0
-	jmp	0x90(%a0)		/* restart in 32-bit mode */
-ok32:
+	movem.l	%d1-%d7/%a0-%a6, -(%sp)	/* the ROM's registers, for the return to it */
+	move.l	#0x53310000, ApplScratch
+	moveq	#0, %d2
+	moveq	#0, %d6
+	move.w	p_unit(%pc), %d6
 	/* application zone above a 128K system heap, as EMILE; allocate there */
 	move.l	SysZone, %a0
 	add.l	bbSysHeap(%pc), %a0
@@ -99,15 +95,23 @@ ok32:
 	move.l	p_alloc(%pc), %d0
 	.short	0xA11E			/* _NewPtr */
 	tst.w	%d0
-	bne	e_newptr
+	bne.s	1f
 	move.l	%a0, %d0
-	beq	e_newptr
-	addq.l	#3, %d0
+	bne.s	2f
+1:	moveq	#101, %d2		/* no room for the payload: stage 2 alone */
+	move.l	p_alloc2(%pc), %d0
+	.short	0xA11E			/* _NewPtr */
+	tst.w	%d0
+	bne	done
+	move.l	%a0, %d0
+	beq	done
+2:	addq.l	#3, %d0
 	and.l	#0xFFFFFFFC, %d0
 	move.l	%d0, %a4		/* a4 = payload base */
+	tst.w	%d2
+	bne	fallback
 
 	/* SCSI ID of the boot drive: BootDrive -> drive queue -> refNum -> unit - 32 */
-	move.w	p_unit(%pc), %d6
 	move.w	BootDrive, %d1
 	move.l	DrvQHdr+2, %a1
 1:	move.l	%a1, %d0
@@ -185,25 +189,43 @@ rd_loop:
 	bra	rd_loop
 rd_done:
 	cmp.l	#0x414F5342, 4(%a4)	/* 'AOSB' */
-	bne	e_magic
-	move.l	%a4, %a0
+	bne.s	e_magic
+	moveq	#0, %d1
+	bra.s	go
+
+e_get:	moveq	#102, %d2
+	bra.s	fallback
+e_sel:	moveq	#103, %d2
+	bra.s	fallback
+e_rw:	moveq	#104, %d2
+	bra.s	fallback
+e_stat:	moveq	#105, %d2
+	bra.s	fallback
+e_magic: moveq	#106, %d2
+fallback:
+	/* stage 2 alone from the HFS volume through the boot drive's driver (IOParam: ioCompletion 12,
+	 * ioVRefNum 22, ioRefNum 24, ioBuffer 32, ioReqCount 36, ioPosMode 44, ioPosOffset 46) */
+	lea	iopb(%pc), %a0
+	move.w	BootDrive, 22(%a0)
+	move.w	BtDskRfn, 24(%a0)
+	move.l	%a4, 32(%a0)
+	move.l	p_s2len(%pc), 36(%a0)
+	move.w	#1, 44(%a0)		/* fsFromStart */
+	move.l	p_s2off(%pc), 46(%a0)
+	.short	0xA002			/* _Read */
+	tst.w	%d0
+	bne.s	done
+	cmp.l	#0x414F5342, 4(%a4)
+	bne.s	done
+	moveq	#1, %d1
+go:	move.l	%a4, %a0
 	moveq	#0, %d0
 	move.w	%d6, %d0
-	jmp	(%a4)			/* stage 2: a0 = base, d0 = SCSI ID; does not return */
-
-e_newptr: moveq	#101, %d0
-	bra.s	die
-e_get:	moveq	#102, %d0
-	bra.s	die
-e_sel:	moveq	#103, %d0
-	bra.s	die
-e_rw:	moveq	#104, %d0
-	bra.s	die
-e_stat:	moveq	#105, %d0
-	bra.s	die
-e_magic: moveq	#106, %d0
-die:	.short	0xA9C9			/* _SysError */
-	bra.s	die
+	jsr	(%a4)			/* stage 2: returns when the Mac is to start from another disk */
+	bra.s	back
+done:	move.b	%d2, ApplScratch+3
+back:	movem.l	(%sp)+, %d1-%d7/%a0-%a6
+	rts				/* back to the ROM: the next startup device (StartBoot.a ReBoot) */
 
 	.align	2
 cdb:	.byte	0x28, 0, 0, 0, 0, 0, 0, 0, 0, 0	/* READ(10) */
@@ -214,10 +236,14 @@ tib:	.short	1			/* scInc */
 	.long	0, 0
 stat:	.short	0
 msg:	.short	0
-pram:	.long	0
+	.align	2
+iopb:	.fill	50, 1, 0
 code_end:
 
-	.org	0x3F0
+	.org	0x3E4
+p_s2off:	.long	0		/* patched by mkimage.py: byte offset of the stage 2 copy in the HFS volume */
+p_s2len:	.long	0		/* its bytes (whole blocks) */
+p_alloc2:	.long	0		/* bytes to allocate when the payload does not fit */
 p_lba:		.long	0		/* patched by mkimage.py: absolute LBA of the payload */
 p_blocks:	.long	0		/* payload blocks */
 p_alloc:	.long	0		/* bytes to allocate (payload + bss + 16) */

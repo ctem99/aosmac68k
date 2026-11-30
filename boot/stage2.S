@@ -1,5 +1,9 @@
 /* aos31mac68k stage 2 entry + takeover (position independent; loaded anywhere by stage 1).
- * Header layout is read by stage1.S (magic at +4) and filled by mkimage.py. */
+ * Header layout is read by stage1.S (magic at +4) and filled by mkimage.py.
+ * Entered with JSR from the boot blocks: a0 = base, d0 = SCSI ID, d1 = 1 when only stage 2 was read,
+ * d2 = stage 1's error then. gate.c (68000 code) decides first; s2_exit returns to the boot blocks,
+ * which return to the ROM (the Mac then starts from its next startup device). Until gate() has
+ * found a 68040, only 68000 instructions run here. */
 	.section .text.entry, "ax"
 	.globl	_start
 _start:
@@ -12,11 +16,26 @@ hdr_ks_off:	.long	0		/* +20 offset of the 512K Kickstart */
 hdr_ks_len:	.long	0		/* +24 */
 hdr_file_len:	.long	0		/* +28 payload file bytes */
 hdr_cfg_lba:	.long	0		/* +32 absolute LBA of the boot settings block (bootcfg.h), 0 = none */
-1:	move.l	%d0, -(%sp)		/* SCSI ID */
+hdr_s2_len:	.long	0		/* +36 bytes of the stage 2 file part (the copy on the HFS volume) */
+hdr_alloc2:	.long	0		/* +40 bytes stage 1 allocates when only stage 2 is read */
+1:	lea	s2_sp(%pc), %a1
+	move.l	%sp, (%a1)		/* the return address into the boot blocks is at (sp) */
+	move.l	%d2, -(%sp)		/* stage 1's error when only stage 2 was read */
+	move.l	%d1, -(%sp)		/* 1: only stage 2 was read */
+	move.l	%d0, -(%sp)		/* SCSI ID */
 	pea	_start(%pc)		/* base */
-	bsr.l	stage2_main
-	addq.l	#8, %sp
-2:	bra.s	2b
+	bsr.w	gate
+	tst.l	%d0
+	bne.s	s2_exit
+	bsr.l	stage2_main		/* (base, SCSI ID): returns only through s2_exit or the takeover */
+
+/* void s2_exit(void): back to the boot blocks, with the stack they called stage 2 with */
+	.globl	s2_exit
+s2_exit:
+	move.l	s2_sp(%pc), %sp
+	rts
+	.align	2
+s2_sp:	.long	0
 
 	.text
 /* u32 ptest_r(u32 addr): 68040 PTESTR with DFC = 5 (supervisor data); returns MMUSR */
@@ -155,6 +174,56 @@ mac_getindadb:		/* long mac_getindadb(u32 index, void *ADBDataBlock): _GetIndADB
 	ext.l	%d0
 	movem.l	(%sp)+, %d2/%a2
 	rts
+/* long trap_impl(u32 trap): 1 when the trap's address differs from _Unimplemented's ($A89F).
+ * _GetOSTrapAddress A346 / _GetToolTrapAddress A746 (Traps.a; bit 11 of the trap word: Toolbox trap) */
+	.globl	trap_impl
+trap_impl:
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	btst	#11, %d0
+	bne.s	1f
+	and.w	#0x00FF, %d0
+	.short	0xA346
+	bra.s	2f
+1:	and.w	#0x03FF, %d0
+	.short	0xA746
+2:	move.l	%a0, %a2
+	move.w	#0x009F, %d0
+	.short	0xA746
+	moveq	#0, %d0
+	cmp.l	%a0, %a2
+	beq.s	3f
+	moveq	#1, %d0
+3:	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_stripaddr
+mac_stripaddr:		/* u32 mac_stripaddr(u32 a): _StripAddress A055 */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	.short	0xA055
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_writexpram
+mac_writexpram:		/* long mac_writexpram(u32 count << 16 | start, void *buf): _WriteXPRam A052 */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	move.l	16(%sp), %a0
+	.short	0xA052
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_swapmmu
+mac_swapmmu:		/* u32 mac_swapmmu(u32 mode): _SwapMMUMode A05D, d0.b 0 = 24-bit, 1 = 32-bit; the previous mode */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	.short	0xA05D
+	and.l	#0xFF, %d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_restart32
+mac_restart32:		/* restart after the PRAM switch to 32-bit addressing: ROMBase+$90 (EMILE first/32bitmode.i) */
+	move.l	0x2AE, %a0
+	jmp	0x90(%a0)
 	.globl	mac_hidecursor
 mac_hidecursor:
 	movem.l	%d2/%a2, -(%sp)

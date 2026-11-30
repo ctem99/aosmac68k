@@ -418,7 +418,7 @@ def t_profile(args, d):
         check(q.wait_log(r'cartridge early hook', 60), 'Not taken over after the Mac profile')
     text = reports(img, '--show', 'Mac profile.txt')
     with open(os.path.join(d, 'Mac profile.txt'), 'w') as f: f.write(text)
-    want = ['== Machine ==', 'Machine: Quadra 800', 'Started by: P held', '== Gestalt ==', "'mach': $00000023",
+    want = ['== Machine ==', 'Machine: Macintosh Quadra 800', 'Started by: P held', '== Gestalt ==', "'mach': $00000023",
             'calculated: $F1ACAD13 (matches)', '== Slots ==', 'Slot 0: state', '== sResources ==', '== Video modes ==',
             'mode $83: 640x480x8', '== PRAM ==', '== ADB devices ==', 'Devices: 2', '== SCSI bus ==', 'ID 0: type 0',
             '(boot disk)', 'ID 7: host adapter', '== End ==']
@@ -526,7 +526,7 @@ def t_snapshot(args, d):
           'Level 2: Crash report.txt', 'Level 3: probe sets', 'Tasks (', 'Resident modules', 'MMU translation', 'SCSI ID 0']
     miss = [w for w in sn if w not in reps['Snapshot.txt']]
     check(not miss, 'Not in S:Probe/Snapshot.txt: %s' % miss)
-    check('Machine: Quadra 800' in reps['Mac profile.txt'], 'Not copied: Mac profile.txt by REPORTS')
+    check('Machine: Macintosh Quadra 800' in reps['Mac profile.txt'], 'Not copied: Mac profile.txt by REPORTS')
     hfs = reports(img, '--show', 'Snapshot.txt')
     check('Snapshot (level 3' in hfs and 'Level 3: probe sets' in hfs, 'Not written: Snapshot.txt on the HFS partition')
     return 'Software.txt, Snapshot.txt (%d KB, also on the HFS partition), level 1 copied' % (len(reps['Snapshot.txt']) >> 10)
