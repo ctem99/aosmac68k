@@ -174,7 +174,10 @@ ht_try_out:
 	movem.l	(%sp)+, %d2-%d7/%a2-%a6
 	rts
 
-/* every slot of ht_vectors: the frame is recorded, then back to ht_try (when it is active) */
+/* every slot of ht_vectors: the frame is recorded, then back to ht_try (when it is active) through an
+ * RTE to ht_recover, so the CPU ends its exception as usual: the stacked PC is replaced, and in an
+ * access fault frame the write-back valid bits (WB3S +14, WB2S +16, WB1S +18: bit 7, in the low byte) are cleared, so
+ * nothing is written on the way out (MC68040 User's Manual 8.4.6) */
 	.globl	ht_exc
 ht_exc:	ori.w	#0x0700, %sr
 	moveq	#0, %d0
@@ -194,19 +197,31 @@ ht_exc:	ori.w	#0x0700, %sr
 	moveq	#0, %d1
 	move.w	12(%sp), %d1
 	move.l	%d1, ht_exc_ssw
+	andi.b	#0x7F, 15(%sp)
+	andi.b	#0x7F, 17(%sp)
+	andi.b	#0x7F, 19(%sp)
 1:	addq.l	#1, ht_exc_count
-	move.l	ht_try_sp, %d1
+	tst.l	ht_try_sp
 	beq.s	2f
-	move.l	%d1, %sp
+	move.l	#ht_recover, 2(%sp)
+	rte
+2:	bra.s	2b			/* exception outside ht_try: stop here (the screen shows the last test) */
+ht_recover:
+	move.l	ht_try_sp, %sp
 	move.l	ht_exc_vec, %d0
 	bra	ht_try_out
-2:	bra.s	2b			/* exception outside ht_try: stop here (the screen shows the last test) */
 
-/* void ht_restart(u32 rombase): the Mac restarts through its ROM (ShutDownMgr.a ShutRestart ends in
- * JMP ROMHeader.ReStart, offset $0A); caches and MMU off first, VBR 0 */
+/* void ht_restart(u32 rombase, u32 urp, u32 srp): the Mac restarts through its ROM (ShutDownMgr.a
+ * ShutRestart ends in JMP ROMHeader.ReStart, offset $0A); caches and MMU off first, transparent
+ * translation off, VBR 0, URP and SRP as the ROM had them (the caller has put the ROM's vectors back
+ * at $0) */
 	.globl	ht_restart
 ht_restart:
 	ori.w	#0x0700, %sr
+	moveq	#5, %d1			/* a PTEST: qemu (target/m68k helper.c HELPER(ptest)) clears its */
+	movec	%d1, %dfc		/* fault status there; after an MMU fault it keeps the ATC bit for */
+	suba.l	%a0, %a0		/* later bus errors, which the ROM's slot probing then misreads */
+	ptestr	(%a0)
 	move.l	4(%sp), %a0
 	cpusha	%bc
 	moveq	#0, %d0
@@ -219,6 +234,10 @@ ht_restart:
 	movec	%d0, %dtt0
 	movec	%d0, %dtt1
 	movec	%d0, %vbr
+	move.l	8(%sp), %d0		/* the ROM's own table pointers at entry */
+	movec	%d0, %urp
+	move.l	12(%sp), %d0
+	movec	%d0, %srp
 	pflusha
 	jmp	0x0A(%a0)
 

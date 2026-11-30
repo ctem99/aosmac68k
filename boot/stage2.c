@@ -671,6 +671,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	handoff[4] = (u32)hwinfo;
 	handoff[5] = ((u32)stack_area + sizeof stack_area) & ~15u;
 	handoff[6] = (u32)caps;
+	handoff[7] = 0;                          /* the ROM's vectors in low memory (identity mapped) -> ROMVEC_ADDR */
 
 	puts_("[s2] takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches+MMU off,\n");
 	puts_("[s2]   cart -> $F00000, Kickstart 40.063 -> $F80000, jump $F800D2. Next lines come from the cartridge.\n");

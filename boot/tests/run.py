@@ -44,6 +44,12 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
   ghost      rom: faked capabilities (no serial port, no video chip; make S2FLAGS=-DCAPS_FAKE=...):
              Serial Options... ghosted, Picasso96 Enabled ghosted and its click refused, Disabled applied
+  fullcheck  rom: Early Startup Control, Full Check..., Restart: the Mac restarts, the Mac part runs before
+             AmigaOS, HWProbe VALIDATE PENDING the AmigaOS part; both in Full check.txt (reports.py --summary)
+  validate   rom: F held: Mac part; VALIDATE PENDING WRITE POWEROFF with F11 and Shift sent: key items pass,
+             tones left 440 Hz and right 880 Hz on qemu's WAV output, qemu ends (soft power off)
+  hwtest     rom: D held: the hardware test without AmigaOS (hwtest/), Hardware test.txt, tones per channel,
+             a key restarts the Mac
   auto       rom: a settings block from another machine (memory and display mode do not fit: Automatic),
              the resolved Automatic entries, a manual choice undone by Optimal Settings
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
@@ -863,12 +869,191 @@ def t_fdmenu(args, d):
     return '4 Drives; picker: Folder 2, Subdirectories 3, Whole Disk 4 files, saved; DF0: DH0:Floppies/hw.adf booted, written back in place; DF1: HFS'
 
 
+import re
+
+
+def items(text):
+    """item lines of reports.py --summary: {(part title, item): (status, measured)}"""
+    out, part = {}, ''
+    for l in text.split('\n'):
+        if l.startswith('== ') and l.endswith(' =='): part = l[3:-3]; continue
+        if l[:6].strip() in ('PASS', 'FAIL', 'CHECK') and not l.startswith('Status'):
+            f = re.split(r' {2,}', l[7:].strip()) + ['']
+            out[(part, f[0])] = (l[:6].strip(), f[1])
+    return out
+
+
+def need(found, part, want):
+    """every (item, status) of want in the part of found"""
+    miss = []
+    for name, st in want:
+        got = next((v for (p, n), v in found.items() if p.startswith(part) and n == name), None)
+        if not got or (st and got[0] != st): miss.append('%s %s (%s)' % (name, st, got[0] if got else 'absent'))
+    check(not miss, 'Not as expected in %s: %s' % (part, '; '.join(miss)))
+
+
+MAC_PART = [('Machine (Gestalt)', 'PASS'), ('ROM checksum', 'PASS'), ('RAM layout against the Mac ROM', 'PASS'),
+            ('VIA1 clock against the clock chip', 'PASS'), ('Parameter RAM validity', 'PASS'), ('Sound chip version', 'PASS'),
+            ('Monitor sense lines', 'PASS'), ('ADB keyboard', 'PASS'), ('ADB mouse', 'PASS'),
+            ('SCSI bus (boot disk answers)', 'PASS'), ('Floppy controller', 'PASS'), ('Ethernet address PROM', 'PASS'),
+            ('Soft power off', ''), ('Slot 0 declaration ROM CRC', '')]
+AMIGA_PART = [('RAM layout against the Mac ROM', 'PASS'), ('Memory lists of exec', 'PASS'), ('Clock chip (battery)', 'PASS'),
+              ('VIA1 clock against the clock chip', 'PASS'), ('VIA1 tick rate', ''), ('E-clock rate', ''), ('CIA-A TOD rate', ''),
+              ('CIA-B TOD rate', ''), ('System time against the clock chip', ''), ('Trapped custom-chip write', ''),
+              ('Frame rate', ''), ('Renderer frame time', ''), ('Cache speed (copyback, write-through, off)', ''),
+              ('Sound chip version', 'PASS'), ('Sound chip status bits', 'PASS'), ('Sound chip FIFO rate', ''),
+              ('Tone 440 Hz (set-up 1)', 'CHECK'), ('Tone 880 Hz (set-up 4)', 'CHECK'), ('Left channel only', 'CHECK'),
+              ('Right channel only', 'CHECK'), ('audio.device output', 'PASS'), ('Paula DMA interrupt rate', ''),
+              ('SCC modem port baud timing', ''), ('SCC printer port baud timing', ''), ('ADB keyboard (Talk R3)', 'PASS'),
+              ('ADB mouse (Talk R3)', 'PASS'), ('Key-up loss', ''), ('F11 (Left Amiga)', ''), ('Display mode in use', 'PASS'),
+              ('Monitor sense lines', 'PASS'), ('Picasso96 depths offered', 'PASS'), ('SCSI read rate', ''),
+              ('DaynaPORT Wi-Fi link', 'CHECK'), ('Floppy controller', 'PASS'), ('Internal floppy drive', 'PASS'),
+              ('Trackloader timing (DF0: index)', ''), ('Ethernet address PROM', 'PASS'), ('Soft power off', 'CHECK')]
+
+
+def t_fullcheck(args, d):
+    """Early Startup Control, Full Check...: Restart sets the report table's one-shot flag and restarts the
+    Mac through its ROM; stage 2 runs the Mac part (hwtest/check.c) into Full check.txt and clears the flag;
+    AmigaOS starts and S:User-Startup runs HWProbe VALIDATE PENDING (the AmigaOS part); both parts in
+    Full check.txt, read with reports.py --summary"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
+                   ['C:HWProbe VALIDATE PENDING KEYS=2 QUIET', 'Echo >SER: done'])
+    img = boot_copy(d)
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('fullcheck', d, scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
+        check(q.wait_log(r'taking over', 90), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        check(q.click(175, 248, shot), 'Not clicked: Full Check...')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'fullcheck_page.ppm'))
+        start = len(q.log())
+        check(q.click(111, 355, shot), 'Not clicked: Restart')
+        m = q.wait_log(r'stage 2 loader', 120, start=start)
+        check(m, 'Not restarted: the Mac (no second stage 2)')
+        m = q.wait_log(r'Full Check, Mac part: (written|not written)', 120, start=m.start())
+        check(m and m.group(1) == 'written', 'Not written: Mac part (%s)' % (m.group(0) if m else 'no line'))
+        check(q.wait_log(r'done', 600, ch='A'), 'Not finished: HWProbe VALIDATE PENDING (no "done" on serial.device unit 0)')
+        no_bad(q)
+    text = reports(img, '--summary')
+    with open(os.path.join(d, 'summary.txt'), 'w') as f: f.write(text)
+    check('Early Startup Control' in reports(img, '--show', 'Full check.txt'), 'Not recorded: started by the Early Startup Control')
+    found = items(text)
+    need(found, 'Full check, Mac part', MAC_PART)
+    need(found, 'Full check, AmigaOS part', AMIGA_PART)
+    flags = reports(img)
+    check('flags 00000000' in flags, 'Not cleared: the one-shot flag of the report table (%s)' % flags.split('\n')[0])
+    return '%d items (Mac part %d, AmigaOS part %d)' % (len(found), sum(1 for p, _ in found if 'Mac part' in p), sum(1 for p, _ in found if 'AmigaOS part' in p))
+
+
+def channel_tones(path):
+    """(left-only Hz, right-only Hz) of a stereo WAV: the first stretch with one channel loud and the
+    other silent, per side (0 when none)"""
+    dat = open(path, 'rb').read()
+    _, ch, rate, _, _, bits = struct.unpack('<HHIIHH', dat[20:36])
+    p = 12
+    while p + 8 <= len(dat) and dat[p:p + 4] != b'data': p += 8 + struct.unpack('<I', dat[p + 4:p + 8])[0]
+    raw = dat[p + 8:]
+    raw = raw[:len(raw) // (2 * ch) * 2 * ch]
+    s = struct.unpack('<%dh' % (len(raw) // 2), raw)
+    L, R = s[0::ch], s[1::ch]
+    def side(x, y):
+        w = rate // 20
+        wins = [i for i in range(0, len(x) - w, w) if max(abs(v) for v in x[i:i + w]) > 2000 and max(abs(v) for v in y[i:i + w]) < 300]
+        if not wins: return 0
+        a = wins[0]; b = a
+        while b + w in wins: b += w
+        z = x[a:b + w]
+        c = sum(1 for i in range(1, len(z)) if z[i - 1] < 0 <= z[i])
+        return c / (len(z) / rate)
+    return side(L, R), side(R, L)
+
+
+def t_validate(args, d):
+    """F held at the Mac startup: the Full Check's Mac part; S:User-Startup: HWProbe VALIDATE PENDING with
+    WRITE (scratch area write test) and POWEROFF; F11 and Shift sent during its key window; the tones on
+    qemu's WAV output (left only 440 Hz, right only 880 Hz); the Mac switched off by soft power (qemu ends)"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
+                   ['C:HWProbe VALIDATE PENDING KEYS=20 WRITE POWEROFF'])
+    img = boot_copy(d)
+    wav = os.path.join(d, 'sound.wav')
+    if os.path.exists(wav): os.remove(wav)
+    with Q.Qemu('validate', d, scsi(0, img, snapshot=False) + scsi(1, hdf), audio_wav=wav) as q:
+        check(q.wait_log(r'taking over', 90), 'Not reached: stage 2 countdown')
+        for _ in range(5):
+            q.sendkey('f', 600); time.sleep(0.4)
+        m = q.wait_log(r'Full Check, Mac part: (written|not written)', 120)
+        check(m and m.group(1) == 'written', 'Not written: Mac part (%s)' % (m.group(0) if m else 'no line'))
+        check(q.wait_log(r'SetSwitch on', 180), 'Not reached: Workbench')
+        end = time.time() + 600
+        try:
+            while q.alive() and time.time() < end:
+                q.sendkey('f11', 200); time.sleep(0.6)
+                q.sendkey('shift', 200); time.sleep(0.6)
+        except (OSError, EOFError):
+            pass                               # the monitor closed: qemu ended
+        time.sleep(2)
+        check(not q.alive(), 'Not switched off: the Mac (qemu still running after 600 s)')
+    text = reports(img, '--summary')
+    with open(os.path.join(d, 'summary.txt'), 'w') as f: f.write(text)
+    found = items(text)
+    need(found, 'Full check, Mac part', MAC_PART)
+    need(found, 'Full check, AmigaOS part', AMIGA_PART + [('F11 (Left Amiga)', 'PASS'), ('Key-up loss', 'PASS'),
+                                                          ('SCSI write rate, scratch area', 'PASS')])
+    left, right = channel_tones(wav)
+    check(abs(left - 440) <= 44 and abs(right - 880) <= 88, 'Not matched: tones left %.0f Hz, right %.0f Hz (440, 880 expected)' % (left, right))
+    return '%d items, F11 and key-up passed, left %.0f Hz, right %.0f Hz, switched off' % (len(found), left, right)
+
+
+HWTEST_PASS = [('Video mode in use', 'PASS'), ('Video RAM March C-', 'PASS'), ('Video test patterns, 8 bits', 'PASS'),
+               ('FPU results', 'PASS'), ('Integer instructions', 'PASS'), ('MMU table walk', 'PASS'),
+               ('Instruction cache coherency', 'PASS'), ('Data cache coherency', 'PASS'), ('VIA1 registers', 'PASS'),
+               ('VIA2 registers', 'PASS'), ('VIA2 timer 1 one-shot', 'PASS'), ('VIA1 timer 2', 'PASS'),
+               ('Sound chip version', 'PASS'), ('Sound chip registers', 'PASS'), ('Sound output, left channel', 'CHECK'),
+               ('Clock chip read directly', 'PASS'), ('Parameter RAM read directly', 'PASS'), ('ADB Talk R3, addresses 1-15', 'PASS'),
+               ('ADB keyboard', 'PASS'), ('ADB mouse', 'PASS'), ('53C96 registers', 'PASS'), ('SCSI bus scan', 'PASS'),
+               ('SCSI parity checking', 'PASS'), ('SCSI read rate, boot disk', 'PASS'), ('SCSI write test, scratch area', 'PASS'),
+               ('Floppy controller', 'PASS'), ('Floppy controller parameter RAM', 'PASS'), ('Ethernet address PROM', 'PASS'),
+               ('SONIC MAC loopback', 'PASS'), ('RAM bank 0 data lines', 'PASS'), ('RAM bank 0 address lines', 'PASS'),
+               ('RAM bank 0 March C-', 'PASS')]
+
+
+def t_hwtest(args, d):
+    """D held at the Mac startup: the hardware test (hwtest/) without AmigaOS: video patterns per depth,
+    then with the Mac ROM left every chip, RAM and video RAM; Hardware test.txt with every item, the tones
+    on qemu's WAV output (left only, right only); a key restarts the Mac (a second stage 2 start)"""
+    img = boot_copy(d)
+    wav = os.path.join(d, 'sound.wav')
+    if os.path.exists(wav): os.remove(wav)
+    with Q.Qemu('hwtest', d, scsi(0, img, snapshot=False), audio_wav=wav) as q:
+        check(q.wait_log(r'taking over', 90), 'Not reached: stage 2 countdown')
+        for _ in range(5):
+            q.sendkey('d', 600); time.sleep(0.4)
+        check(q.wait_log(r'Video test patterns, 8 bits', 120), 'Not shown: video test patterns')
+        m = q.wait_log(r'A key or the mouse button restarts the Mac', 600)
+        check(m, 'Not finished: hardware test')
+        q.screendump(os.path.join(d, 'hwtest.ppm'))
+        start = len(q.log())
+        time.sleep(3)
+        q.sendkey('spc', 300)
+        check(q.wait_log(r'stage 2 loader', 120, start=start), 'Not restarted: the Mac after a key')
+    text = reports(img, '--summary')
+    with open(os.path.join(d, 'summary.txt'), 'w') as f: f.write(text)
+    found = items(text)
+    need(found, 'Hardware test', HWTEST_PASS)
+    left, right = channel_tones(wav)
+    check(abs(left - 440) <= 44 and abs(right - 880) <= 88, 'Not matched: tones left %.0f Hz, right %.0f Hz (440, 880 expected)' % (left, right))
+    return '%d items, left %.0f Hz, right %.0f Hz, restarted' % (len(found), left, right)
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
-         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto)]
+         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
+         ('fullcheck', 'rom', t_fullcheck), ('validate', 'rom', t_validate), ('hwtest', 'rom', t_hwtest)]
 
 
 def main():

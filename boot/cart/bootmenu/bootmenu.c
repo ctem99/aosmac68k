@@ -307,6 +307,14 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_JOY                "Joystick Options..."
 #define MSG_SER                "Serial Options..."
 #define MSG_HWD                "Hardware Diagnostic..."      /* machine reports, level 2 (cart/diagrun.c) */
+#define MSG_CHK                "Full Check..."               /* Full Check, Mac part at the next Mac startup (README.md) */
+#define MSG_CHK_TITLE          "Full Check"
+#define MSG_CHK_TEXT1          "The Mac restarts and runs the Mac part of the Full Check"
+#define MSG_CHK_TEXT2          "before AmigaOS starts; HWProbe VALIDATE PENDING in"
+#define MSG_CHK_TEXT3          "S:User-Startup then runs the AmigaOS part."
+#define MSG_CHK_TEXT4          "Both parts go to Full check.txt on the boot disk."
+#define MSG_CHK_RESTART        "Restart"
+#define MSG_CHK_NOTAB          "Not written: report table (not on the boot disk)"
 #define MSG_HWD_TITLE          "Hardware Diagnostic"
 #define MSG_HWD_HDR            "Part                    Status"
 #define MSG_HWD_ABSENT         "Not Present"
@@ -457,6 +465,9 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define PICK_FOLDER_ID        84
 #define PICK_SUBDIRS_ID       85
 #define MAIN_HWDIAG_ID        90      /* Hardware Diagnostic... (machine reports) */
+#define MAIN_CHECK_ID         91      /* Full Check... */
+#define CHECK_RESTART_ID      92
+#define CHECK_CANCEL_ID       93
 #define MAIN_OPTIMAL_ID       100     /* Optimal Settings (Automatic) */
 
 
@@ -967,6 +978,11 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_HWDIAG_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
+    ng.ng_TopEdge    = 124;
+    ng.ng_GadgetText = MSG_CHK;
+    ng.ng_GadgetID   = MAIN_CHECK_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
     ng.ng_LeftEdge   = 330;
     ng.ng_TopEdge    = 56;
     ng.ng_GadgetText = MSG_HW;
@@ -1230,6 +1246,104 @@ ULONG            i;
                                     GTBB_Recessed,  TRUE,
                                     TAG_DONE);
     CompletePage(gd);
+}
+
+/*****************************************************************************/
+
+/* Full Check (README.md "Full check"): Restart sets the report table's one-shot flag (report.h
+ * RPT_F_CHECK_ONCE, the table in the block before the settings block, its checksum long [127] =
+ * ~sum of [0..126]) and restarts the Mac through its ROM (ShutDownMgr.a ShutRestart: JMP to ROMBase
+ * $40800000 + $0A, with caches, MMU and VBR as at a reset, low memory $0-$FFFF cleared so that the ROM
+ * starts cold); stage 2 then runs the Mac part of the check before AmigaOS starts. The extension's MMU
+ * tables map RAM one to one, so this code (loaded into fast RAM, above $10000) runs on with the MMU
+ * off. */
+extern VOID bm_restart(VOID);
+__asm__(
+"	.globl	bm_restart\n"
+"bm_restart:\n"                                /* exec Supervisor (LVO -30): a5 = the code */
+"	move.l	4.w,%a6\n"
+"	lea	bm_macrestart(%pc),%a5\n"
+"	jsr	-30(%a6)\n"
+"	rts\n"
+"	.globl	bm_macrestart\n"
+"bm_macrestart:\n"
+"	ori.w	#0x0700,%sr\n"
+"	moveq	#5,%d1\n"                       /* a PTEST: qemu (target/m68k helper.c HELPER(ptest)) */
+"	movec	%d1,%dfc\n"                     /* clears its fault status there; after an MMU fault */
+"	suba.l	%a0,%a0\n"                      /* (the write trap) it keeps the ATC bit for later bus */
+"	ptestr	(%a0)\n"                        /* errors, which the ROM's slot probing then misreads */
+"	move.b	#0x7F,0x50F01C00\n"            /* VIA1 IER: all off */
+"	move.b	#0x7F,0x50F03C00\n"            /* VIA2 IER */
+"	bclr	#6,0x50F00400\n"                /* VIA1 PB6 an input again, as after a reset: the GLUE's */
+"	bset	#6,0x50F00000\n"                /* Mac interrupt mapping, not stage 2's A/UX one */
+"	cpusha	%bc\n"
+"	moveq	#0,%d0\n"
+"	movec	%d0,%cacr\n"
+"	cinva	%bc\n"
+"	pflusha\n"
+"	movec	%d0,%tc\n"
+"	movec	%d0,%itt0\n"
+"	movec	%d0,%itt1\n"
+"	movec	%d0,%dtt0\n"
+"	movec	%d0,%dtt1\n"
+"	movec	%d0,%vbr\n"
+"	pflusha\n"
+"	move.l	#0x10000,%a0\n"                /* low memory cleared: the ROM starts cold (SysEqu.a */
+"1:	clr.l	-(%a0)\n"                       /* WarmStart $CFC is AmigaOS data now) */
+"	cmp.l	#0,%a0\n"
+"	bne.s	1b\n"
+"	move.l	#0x00F7FC00,%a1\n"             /* the ROM's vectors as stage 2 found them (hwctx.h */
+"	move.w	#255,%d1\n"                     /* ROMVEC_ADDR) back to $0: its restart code */
+"2:	move.l	(%a1)+,(%a0)+\n"                /* takes exceptions through them */
+"	dbra	%d1,2b\n"
+"	move.l	#0x40800000,%a0\n"
+"	jmp	0x0A(%a0)\n");
+
+static VOID FullCheckPage(struct GlobalData *gd, STRPTR note)
+{
+struct NewGadget ng;
+
+    PreparePage(gd,&ng,MSG_CHK_TITLE);
+    PutText(gd,MSG_CHK_TEXT1,0,50,WIDTH,1);
+    PutText(gd,MSG_CHK_TEXT2,0,61,WIDTH,1);
+    PutText(gd,MSG_CHK_TEXT3,0,72,WIDTH,1);
+    PutText(gd,MSG_CHK_TEXT4,0,94,WIDTH,1);
+    if (note)
+        PutText(gd,note,0,116,WIDTH,2);
+
+    ng.ng_LeftEdge   = 68;
+    ng.ng_GadgetText = MSG_CHK_RESTART;
+    ng.ng_GadgetID   = CHECK_RESTART_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    ng.ng_LeftEdge   = 471;
+    ng.ng_GadgetText = MSG_GFX_CANCEL;
+    ng.ng_GadgetID   = CHECK_CANCEL_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    CompletePage(gd);
+}
+
+static VOID FullCheckRestart(struct GlobalData *gd)
+{
+ULONG tab[128], s = 0, i;
+
+    if (!HWINFO[23] || bmc->disk_io(0,HWINFO[23] - 1,1,tab) || tab[0] != 0x52505454)   /* 'RPTT' */
+    {
+        FullCheckPage(gd,MSG_CHK_NOTAB);
+        return;
+    }
+    tab[3] |= 2;                                /* RPT_F_CHECK_ONCE */
+    for (i = 0; i < 127; i++)
+        s += tab[i];
+    tab[127] = ~s;
+    if (bmc->disk_io(1,HWINFO[23] - 1,1,tab))
+    {
+        FullCheckPage(gd,MSG_CHK_NOTAB);
+        return;
+    }
+    puts_("[bootmenu] Full Check: Mac restart\n");
+    bm_restart();
 }
 
 /*****************************************************************************/
@@ -2657,6 +2771,15 @@ STRPTR               state;
                                            break;
 
                     case MAIN_SER_ID     : SerPage(gd);
+                                           break;
+
+                    case MAIN_CHECK_ID   : FullCheckPage(gd,NULL);
+                                           break;
+
+                    case CHECK_RESTART_ID: FullCheckRestart(gd);
+                                           break;
+
+                    case CHECK_CANCEL_ID : MainPage(gd);
                                            break;
 
                     case MAIN_HWDIAG_ID  : HwDiagPage(gd);

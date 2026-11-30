@@ -15,6 +15,8 @@ struct hwctx *C;
 int rom_gone;
 static char text[65536];
 static int write_floppy;
+static u32 rom_vectors[256];                     /* the Mac ROM's exception vectors ($0-$3FF) at entry */
+static u32 rom_urp, rom_srp;                     /* and its MMU table pointers */
 
 static void pad_write(struct rpt_ent *e, u32 slot, u32 room, char *buf, int *saved)
 {
@@ -95,7 +97,8 @@ static void restart(void)
 	}
 	while (!adb_activity()) spin_us(10000);
 	adb_quiet();
-	ht_restart(C->rombase);
+	mcpy((void *)0, rom_vectors, sizeof rom_vectors);   /* the ROM's restart code takes exceptions through them */
+	ht_restart(C->rombase, rom_urp, rom_srp);
 }
 
 static void run_test(void)
@@ -123,6 +126,8 @@ static void run_test(void)
 	t_rtc_rom();
 	nubus_scan(0);
 	o_head(T_H_LEAVE);
+	mcpy(rom_vectors, (void *)0, sizeof rom_vectors);
+	rom_urp = cr_get(CR_URP); rom_srp = cr_get(CR_SRP);
 	leave_rom();
 	o_screen(C->fb_phys, C->fbrow, C->fbw, C->fbh, C->fbdepth, own_clut);
 	o_line(T_LEFT_ROM);

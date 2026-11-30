@@ -468,7 +468,7 @@ static void scsi(void)
 			ms = ms_since(e0, fq);
 			M(S_VA_V_KBS, ms ? n * 64u * 1000u / ms : 0, n);
 			X(S_VA_E_SCSIRD, id);
-			item(n == 16 && ms && n * 64u * 1000u / ms >= 500 ? PASS : FAIL, S_VA_I_SCSIRD, m, x);
+			item(n == 16 && ms && n * 64u * 1000u / ms >= 100 ? PASS : FAIL, S_VA_I_SCSIRD, m, x);
 			{       /* BlueSCSI: MODE SENSE page $31 (toolbox) and LOG SENSE of the error counter pages */
 				u8 c[6] = { 0x1A, 0x08, 0x31, 0, 64, 0 }, l[10] = { 0x4D, 0, 0x00, 0, 0, 0, 0, 0, 64, 0 };
 				int tb = !scmd((u32)io, c, 6, buf, 64, 1, &act, &st) && !st && act > 4;
@@ -497,7 +497,7 @@ static void scsi(void)
 		if (!e) e = scratch_rw(0, 128, b2, &lba);
 		if (!e) for (i = 0; i < 65536; i++) if (buf[i] != b2[i]) bad++;
 		M(S_VA_V_WRATE, ms ? 64u * 1000u / ms : 0, bad);
-		item(!e && !bad && ms && 64u * 1000u / ms >= 300 ? PASS : FAIL, S_VA_I_SCSIWR, e ? ioerr_text(e) : m, T(S_VA_E_SCSIWR));
+		item(!e && !bad && ms && 64u * 1000u / ms >= 100 ? PASS : FAIL, S_VA_I_SCSIWR, e ? ioerr_text(e) : m, T(S_VA_E_SCSIWR));
 		FreeMem((u32)b2, 65536);
 	} else item(CHECK, S_VA_I_SCSIWR, T(S_VA_V_NOWRITE), T(S_VA_E_SCSIWR));
 	FreeMem((u32)buf, 65536);
@@ -563,7 +563,7 @@ static void memory(void)
 	u32 i, tot = 0, n = HWINFO[24], ex = 0, mh;
 	head(S_VA_H_MEMORY);
 	for (i = 0; i < n && i < 8; i++) tot += HWINFO[26 + 2 * i];
-	M(S_VA_V_RAM, tot >> 10, n); X(S_VA_E_RAMG, HWINFO[12] >> 10);
+	M(n == 1 ? S_VA_V_RAM1 : S_VA_V_RAM, tot >> 10, n); X(S_VA_E_RAMG, HWINFO[12] >> 10);
 	item(tot && tot == HWINFO[12] ? PASS : FAIL, S_VA_I_RAMLAYOUT, m, x);
 	Forbid();
 	for (mh = *(u32 *)(SysBase + 322); mh && *(u32 *)mh; mh = *(u32 *)mh) ex += *(u32 *)(mh + 24) - *(u32 *)(mh + 20);

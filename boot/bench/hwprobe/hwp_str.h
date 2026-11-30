@@ -1485,6 +1485,7 @@ enum {
 	S_VA_V_NODF0,
 	S_VA_V_INDEX,
 	S_VA_V_RAM,
+	S_VA_V_RAM1,
 	S_VA_V_KB,
 	S_VA_V_MAC,
 	S_VA_V_POWEROFF,

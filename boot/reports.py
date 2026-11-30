@@ -112,10 +112,10 @@ def summary(img, ents):
             print('== %s ==' % title)
             if not items:
                 print('\n'.join(l for l in lines[1:4] if l.strip()) or 'Not run'); print(); continue
-            print('%-6s %-38s %-24s %s' % ('Status', 'Item', 'Measured', 'Expected'))
+            print('%-6s %-38s  %-24s  %s' % ('Status', 'Item', 'Measured', 'Expected'))
             for l in items:
                 f = re.split(r' {2,}', l[6:].strip(), maxsplit=2) + ['', '']
-                print('%-6s %-38s %-24s %s' % (l[:6].strip(), f[0], f[1], f[2]))
+                print('%-6s %-38s  %-24s  %s' % (l[:6].strip(), f[0], f[1], f[2]))
             n = {k: sum(1 for l in items if l.startswith(k)) for k in STATUS}
             fails += n['FAIL  ']
             print('%d passed, %d failed, %d to check\n' % (n['PASS  '], n['FAIL  '], n['CHECK ']))

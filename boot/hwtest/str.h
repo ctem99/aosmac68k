@@ -264,7 +264,7 @@
 #define T_E_ASWRITTEN "as written"
 #define T_E_VIA2T1   "7834 clocks +-2 %"
 #define T_E_COUNTING "counting"
-#define T_E_LOOP     "24 of 24, %u bit/s +-3 %"
+#define T_E_LOOP     "24 of 24, %u bit/s +-3 %%"
 #define T_E_PLUG     "8 of 8 with a plug"
 #define T_E_EXTCLK   "clock with a MIDI interface"
 #define T_E_ASCRATE  "22254 bytes/s +-3 %"

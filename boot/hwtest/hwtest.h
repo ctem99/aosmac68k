@@ -34,7 +34,7 @@ void ht_cpusha(void); void ht_cinva(void); void ht_pflusha(void); void ht_cpushl
 void ht_move16(void *d, const void *s);
 int ht_try(void (*fn)(void *), void *arg);
 void ht_exc(void);
-void ht_restart(u32 rombase) __attribute__((noreturn));
+void ht_restart(u32 rombase, u32 urp, u32 srp) __attribute__((noreturn));
 extern u32 ht_vectors[256];
 extern volatile u32 ht_exc_vec, ht_exc_pc, ht_exc_addr, ht_exc_ssw, ht_exc_fmt, ht_exc_count;
 /* Mac traps (../mactrap.inc); only while the Mac ROM runs */

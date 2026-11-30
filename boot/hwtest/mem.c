@@ -79,6 +79,12 @@ void t_ram(void)
 		sfmt(nm, sizeof nm, T_I_RAMMARCH, i); item(nm, lo, hi, &mc, kb);
 	}
 	o_line(T_L_RAMTOT, tot);
+	/* the tested RAM is left zero, as the Mac finds it at power-on: its ROM restart (ht_restart) reads
+	 * low memory (SysEqu.a WarmStart $CFC) to tell a warm start from a cold one */
+	for (i = 0; i < C->ck_n && i < 8; i++) {
+		u32 lo = C->ck[2 * i], hi = lo + C->ck[2 * i + 1], a;
+		for (a = lo; a < hi; a += 4) if (!excluded(a)) R32(a) = 0;
+	}
 }
 
 void t_vram(void)
