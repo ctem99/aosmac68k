@@ -19,12 +19,16 @@
 #define AUTO_CONSOLE   0x0080        /* Enabled */
 #define AUTO_BAUD      0x0100        /* 9600 */
 #define AUTO_PAULA     0x0200        /* the highest level within the CPU budget (auto_paula) */
-#define AUTO_CPU       0x00FF0000    /* CPU Options */
+#define AUTO_CPU       0x00FF0000    /* CPU Options: */
+#define AUTO_CPUSEL    0x00010000    /*   CPU: the CPU equipped (HWINFO[17] bits 24-26 = 0) */
+#define AUTO_CACHES    0x00020000    /*   CPU Caches: the CPU's default (auto_cpu_caches) */
+#define AUTO_COMPAT    0x00040000    /*   68000 Compatibility: Enabled */
 #define AUTO_ALL       (0x03FF | AUTO_CPU)
 
 /* HWX: handoff page $F7F900, 64 longs, handed over by stage 2 with the capability table:
  * [0] 'AOSX', [1] version 1, [2] automatic mask, [3] Paula level (PAULA_*), [4] profile in use
- * (0 none, 1-8), [5] number key 1-8 held at the takeover (0 none); others 0 */
+ * (0 none, 1-8), [5] number key 1-8 held at the takeover (0 none), [6] CPU Caches (CPU Options);
+ * others 0 */
 #define HWX_OFF      0x900           /* from HWINFO ($F7F000) */
 #define HWX_MAGIC    0x414F5358      /* 'AOSX' */
 enum { PAULA_DISABLED, PAULA_MINIMUM, PAULA_STANDARD, PAULA_MAXIMUM, PAULA_LEVELS };
@@ -35,6 +39,17 @@ enum { PAULA_DISABLED, PAULA_MINIMUM, PAULA_STANDARD, PAULA_MAXIMUM, PAULA_LEVEL
  * cost counter measured on qemu (README.md "Paula levels": Standard about the same, Maximum 1.6 times).
  * A level is ghosted above 500 (half the CPU) and Automatic takes the highest level up to 200. */
 static __attribute__((unused)) const unsigned short paula_cost[PAULA_LEVELS] = { 0, 50, 60, 85 };
+
+/* CPU Options (cart/m68k.c): HWINFO[17] bits 24-26 CPU (0 the CPU equipped, 1-6 68000 .. 68040),
+ * bit 27 68000 Compatibility off; HWX[6] bits 0-2 CPU Caches (0 Copyback, 1 Write-Through, 2 Data
+ * Only, 3 Instruction Only, 4 Disabled). The caches by CPU: */
+static __attribute__((unused)) const unsigned char auto_cpu_caches[7] = { 0, 4, 4, 3, 3, 1, 0 };
+/* the CPU equipped, 1-6 as above, from the capability table (Gestalt 'proc': 1 68000 .. 5 68040); 0 unknown */
+static __attribute__((unused)) unsigned int caps_cpu(const volatile unsigned int *c)
+{
+	static const unsigned char m[6] = { 0, 1, 2, 4, 5, 6 };
+	return c && c[0] == 0x43415053 && c[3] >= 1 && c[3] <= 5 ? m[c[3]] : 0;
+}
 
 static __attribute__((unused)) int caps_ok(const volatile unsigned int *c) { return c && c[0] == 0x43415053; }
 
@@ -75,6 +90,9 @@ static __attribute__((unused)) void auto_apply(const volatile unsigned int *c, u
 	if (mask & AUTO_CONSOLE)   hw[48] &= ~3u;
 	if (mask & AUTO_BAUD)      hw[48] &= ~0xFF00u;
 	if (mask & AUTO_PAULA)     x[3] = auto_paula(c);
+	if (mask & AUTO_CPUSEL)    hw[17] &= ~0x07000000u;
+	if (mask & AUTO_CACHES)    x[6] = auto_cpu_caches[((hw[17] >> 24) & 7) % 7];
+	if (mask & AUTO_COMPAT)    hw[17] &= ~0x08000000u;
 	x[2] = mask;
 }
 
@@ -85,6 +103,7 @@ static __attribute__((unused)) unsigned int auto_fit(const volatile unsigned int
 	if (!(hw[17] & 0x100u) && auto_p96_off(c)) mask |= AUTO_P96;
 	if (x[3] >= PAULA_LEVELS || ((paula_ghost(c) >> x[3]) & 1)) mask |= AUTO_PAULA;
 	if (caps_ok(c) && hw[18] != 0xFFFFFFFFu && c[6] && hw[18] > c[6]) mask |= AUTO_MEMORY;
+	if (caps_cpu(c) && ((hw[17] >> 24) & 7) > caps_cpu(c)) mask |= AUTO_CPUSEL;     /* a CPU above the one equipped */
 	return mask;
 }
 #endif

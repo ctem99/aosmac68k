@@ -30,6 +30,7 @@ extern void puts_(const char *s);
 extern void dec_(ULONG v);
 #endif
 extern int chip_set;
+extern unsigned int cpu_attn_real;           /* m68k.c */
 extern volatile UBYTE joy_on;
 extern int adb_from_amiga(UBYTE raw);
 extern struct mem_info mem_info;
@@ -84,6 +85,7 @@ static const struct bm_calls calls = {
 #else
 	0,
 #endif
+	&cpu_attn_real,
 };
 
 static ULONG sum(const ULONG *l, ULONG n)

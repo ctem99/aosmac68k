@@ -57,6 +57,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              68040 (qemu with tests/qemu-m68k-fsave.patch)
   traps      bench: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
              the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates
+  cpumenu    rom: Early Startup Control, CPU Options: 68000 (AttnFlags 0, caches off, after the reboot;
+             cputest INFO), then 68040 (Equipped) again (68040 AttnFlags, both caches on)
+  cpu        bench: bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a
+             format error, vectors written at VBR, a program's own level-4 autovector
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -1058,6 +1062,72 @@ def t_fdmenu(args, d):
     return '4 Drives; picker: Folder 2, Subdirectories 3, Whole Disk 4 files, saved; DF0: DH0:Floppies/hw.adf booted, written back in place; DF1: HFS'
 
 
+def t_cpu(args, d):
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'cputest'), 'c/cputest')], ['cputest'])
+    with Q.Qemu('cpu', d, bench_args(hdf), bios=False, console='A') as q:
+        m = q.wait_log(r'\[cputest\] done, errors ([0-9a-f]+)', 120)
+        check(m, 'Not finished: cputest (no "done")')
+        fails = [l for l in q.log().split('\n') if l.startswith('[cputest] FAIL')]
+        check(m.group(1) == '0000', 'Not passed: %s' % (fails[:1] or m.group(0)))
+        no_bad(q)
+    return 'MOVE from SR, 68000 RTE, writes at VBR, program autovector'
+
+
+def t_cpumenu(args, d):
+    """Early Startup Control, CPU Options...: 68000 (caches Disabled and 68000 Compatibility Enabled
+    by its defaults), Use, Boot. After the ColdReboot the cartridge reports the settings and
+    AttnFlags 0 (bit 15, exec's private FPU flag, as it was); Workbench runs "cputest INFO REBOOT": AttnFlags 0, CacheControl with no cache on,
+    then ColdReboot. With the mouse button held the menu opens again: CPU Options shows 68000;
+    68040 (Equipped), Use, Boot; the next start reports the CPU equipped with Copyback, cputest the
+    68040's AttnFlags and both caches on."""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'cputest'), 'c/cputest')], ['cputest INFO REBOOT'])
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('cpumenu', d, rom_args(hdf)) as q:
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        check(q.click(465, 254, shot), 'Not clicked: CPU Options...')
+        time.sleep(1)
+        check(q.click(118, 146, shot), 'Not clicked: CPU 68000')
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'cpu_options.ppm'))
+        check(q.click(111, 355, shot), 'Not clicked: Use (CPU Options)')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        check(q.wait_log(r'CPU Options: CPU 68000, caches Disabled, 68000 compatibility on', 30, start=m.start()), 'Not applied: CPU 68000 (settings line)')
+        check(q.wait_log(r'\[vecs\] AttnFlags \$[08]000 ', 30, start=m.start()), 'Not set: AttnFlags 0 for the 68000')
+        m2 = q.wait_log(r'\[cputest\] AttnFlags \$([0-9a-f]+) CacheControl \$([0-9a-f]+)', 120, start=m.start())
+        check(m2, 'Not run: cputest INFO on the 68000 start')
+        check(int(m2.group(1), 16) & 0xFF == 0 and int(m2.group(2), 16) & 0x101 == 0,
+              'Not as a 68000: AttnFlags $%s, CacheControl $%s' % (m2.group(1), m2.group(2)))
+        q.mouse_button(1)                     # held through cputest's ColdReboot: the menu opens
+        m3 = q.wait_log(r'boot #03', 60, start=m2.end())
+        check(m3, 'Not rebooted: cputest REBOOT')
+        check(q.wait_log(r'Early Startup Control', 60, start=m3.start()), 'Not opened: Early Startup Control (third start)')
+        q.mouse_button(0); time.sleep(2)
+        check(q.click(465, 254, shot), 'Not clicked: CPU Options... (third start)')
+        time.sleep(1)
+        check(q.click(118, 120, shot), 'Not clicked: CPU Automatic (68040)')
+        time.sleep(1)
+        check(q.click(111, 355, shot), 'Not clicked: Use (CPU Options, third start)')
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot (third start)')
+        m = q.wait_log(r'boot #04', 60, start=start)
+        check(m, 'Not rebooted: no fourth boot')
+        check(q.wait_log(r'CPU Options: CPU equipped, caches Copyback, 68000 compatibility on', 30, start=m.start()), 'Not applied: Automatic (the CPU equipped)')
+        m2 = q.wait_log(r'\[cputest\] AttnFlags \$([0-9a-f]+) CacheControl \$([0-9a-f]+)', 120, start=m.start())
+        check(m2, 'Not run: cputest INFO on the 68040 start')
+        check(int(m2.group(1), 16) & 0x0F == 0x0F and int(m2.group(2), 16) & 0x101 == 0x101,
+              'Not as the 68040: AttnFlags $%s, CacheControl $%s' % (m2.group(1), m2.group(2)))
+        no_bad(q)
+    return 'CPU 68000: AttnFlags 0, caches off; 68040 (Equipped): AttnFlags $%s, caches on' % m2.group(1)
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
@@ -1065,7 +1135,8 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
          ('profiles', 'rom', t_profiles), ('paula', 'rom', t_paula),
-         ('fpu', 'rom', t_fpu), ('traps', 'bench', t_traps)]
+         ('fpu', 'rom', t_fpu), ('traps', 'bench', t_traps),
+         ('cpu', 'bench', t_cpu), ('cpumenu', 'rom', t_cpumenu)]
 
 
 def main():
@@ -1086,8 +1157,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'cputest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

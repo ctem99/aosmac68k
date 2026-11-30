@@ -518,6 +518,54 @@ handlers whatever the program wrote there (Shadow of the Beast keeps code at $18
 those values), and an exception frame stacked into the write-protected page is a double fault (Shadow of
 the Beast III, supervisor stack at $256).
 
+## 68000 compatibility
+
+Programs written for a 68000 (games from floppies) meet a 68040 here. Each rule below applies only
+while the Amiga vector table holds exec's handler for that exception; a program's own handler gets
+its exceptions as on any 68040 (cart/m68k.c).
+
+- MOVE from SR in user mode (allowed on a 68000, a privilege violation from the 68010 on): carried out,
+  the program goes on after the instruction.
+- RTE of a frame a program built for a 68000 (SR and PC, 6 bytes): when the word a 68040 reads as the
+  format is invalid (format error, vector 14), the RTE is finished as a 68000 does it.
+- The same frame with a word that reads as format 0 is taken without an exception and leaves the stack
+  2 bytes off. The usual way to build it in an interrupt handler (pea d16(pc) / move.w sr,-(sp) and a
+  jump: Laser Squad's keyboard interrupt calls its music routine so) is rewritten when the cartridge
+  first enters a program's interrupt handler: a JSR to a stub that pushes a format 0 word first. The
+  console says "68000 interrupt frame built by hand at $...".
+- Vectors at address 0: a 68000 program writes its handlers there. When a program has moved VBR
+  (SetPatch or 68040.library on Workbench 3.1: the cartridge then uses that table as the Amiga
+  table), an exception whose slot at address 0 a program wrote since goes to that handler. Last
+  Ninja 3 (CD32) sets $20 and enters supervisor mode with MOVE #$2700,SR in user mode; it then
+  drives the CD32's Akiko NVRAM (I2C at $B80030), which the Mac does not have: that belongs to the
+  CD32 profile work.
+
+### CPU Options
+
+Early Startup Control ▸ CPU Options... (cart/m68k.c, chip.c; HWINFO[17] bits 24-27 and HWX[6],
+settings block [14] bits 0-3 and 8-10, Automatic bits AUTO_CPUSEL, AUTO_CACHES, AUTO_COMPAT in
+autocfg.h):
+
+- CPU: Automatic (the CPU equipped), 68000, 68010, 68EC020, 68020, 68030, 68040; the CPUs above the
+  one equipped are ghosted. A CPU below the 68040 changes exec's AttnFlags to that CPU's flags (no FPU
+  flags below the 68030; bit 15, exec's private FPU flag, stays). Exec itself still needs the real
+  flags (exception frames, CacheControl, FPU context switch): its reads of AttnFlags in its own code
+  (10 places in Kickstart 40.068) are pointed at a copy of the real flags in ExecBase->ex_Reserved2
+  at resident init, and set back before every reset (cart.S goaway; exec's ColdStart calls
+  CacheControl before the cartridge's early hook) and at the early hook. Other modules
+  (utility.library, mathieeesingbas.library) and programs see the chosen CPU. Not emulated: the
+  instructions a 68000 lacks still run, and the timing stays the 68040's.
+- CPU Caches: Automatic (by CPU: 68000/68010 Disabled, 68EC020/68020 Instruction Only, 68030
+  Write-Through, 68040 Copyback), Copyback, Write-Through (RAM pages write-through: code a program
+  writes is fetched as written once the instruction cache misses), Data Only (write-through, the
+  instruction cache off: self-modifying code as on a 68000), Instruction Only, Disabled. The caches are
+  pushed at the end of every disk DMA, where a loader brings in code; exec's CacheControl cannot switch
+  on what the setting leaves off. Kickstart's own Boot Options ▸ Disable CPU Caches still switches
+  both caches off.
+- 68000 Compatibility: Automatic (Enabled), Disabled, Enabled: the rules above.
+- Choosing a CPU puts CPU Caches and 68000 Compatibility back on Automatic, which then shows that
+  CPU's values. The settings take effect at the next start.
+
 ## Shut Down
 
 `make shutdown` builds out/ShutDown; `python3 -I amiga/install.py <hdf>` puts it on a Workbench
@@ -580,7 +628,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest traptest; the release test also
+tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -610,6 +658,8 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | paula | Mac ROM | one boot per Paula level (settings block written by the test): bench/paulatest with the WAV capture; Disabled silent on the left, Minimum/Standard/Maximum at 554.2 Hz (2 %) with the high-frequency ratio falling from level to level; each level's CPU cost from the cartridge log |
 | fpu | Mac ROM | stage 2: FRESTORE of a null frame, then FSAVE: a null frame ("[s2] FPU reset state: FSAVE frame 00000000"), as on a 68040 |
 | traps | -kernel | bench/traptest: VBR 0, then "move.w $DFF006,$3FC.w" (a custom-page read, trapped on VBR 0, and a write into page 0, trapped again): the IPL after it is the one before it (0); then BPLCON0 with LACE: VPOSR LOF takes both values; Workbench, no [alert]/[exc] |
+| cpu | -kernel | bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a format error (entered through vector 14: qemu's RTE takes any format), vectors written at VBR (TRAP #15, level 4), every check ok, no [alert]/[exc] |
+| cpumenu | Mac ROM | Early Startup Control, CPU Options...: 68000 (CPU Caches and 68000 Compatibility follow on Automatic), Use, Boot: the settings line, AttnFlags $8000 set by the cartridge, and "cputest INFO REBOOT" on Workbench reports AttnFlags with no CPU or FPU bit and CacheControl with no cache on, then ColdReboot; with the mouse button held the menu opens again: CPU Automatic (68040), Use, Boot: the CPU equipped with Copyback, AttnFlags of a 68040 and both caches on |
 
 qemu: 11.1.2 with tests/qemu-m68k-fsave.patch (test fpu). Stock qemu writes an idle FSAVE frame in the
 FPU reset state; exec then stores the FPU registers at every task switch of every task, and the ROM

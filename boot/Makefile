@@ -103,11 +103,11 @@ DEVOBJ += $(FDOBJ)
 DEVSRC += $(FDSRC)
 # Early Startup Control fork (cart/bootmenu/): the 3.1 source's headers (NDK v40 include, internal/)
 OS31SRC ?= /Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1
-BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-pointer -Wno-int-conversion \
+BMFLAGS = -fno-jump-tables -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-pointer -Wno-int-conversion \
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/m68k.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
@@ -116,6 +116,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) -c cart/scsi.c -o $(O)/scsi.o
 	$(CC) $(CFLAGS) -c cart/adb.c -o $(O)/adb.o
 	$(CC) $(CFLAGS) -c cart/vbr.c -o $(O)/vbr.o
+	$(CC) $(CFLAGS) -c cart/m68k.c -o $(O)/m68k.o
 	$(CC) $(CFLAGS) -c cart/akiko.c -o $(O)/akiko.o
 	$(CC) $(CFLAGS) -Os -c cart/crash.c -o $(O)/crash.o
 	$(CC) $(CFLAGS) -Os -c cart/diagrun.c -o $(O)/diagrun.o
@@ -134,7 +135,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/trackdisk.c -o $(O)/fd_td.o
 	$(CC) $(CFLAGS) -c cart/floppy/adffile.c -o $(O)/fd_adf.o
 	$(CC) $(CFLAGS) -c cart/floppy/fd_tag.S -o $(O)/fd_tag.o
-	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o akiko.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) $(O)/cart.elf
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 
@@ -153,7 +154,7 @@ $(O)/bootmenu.mod: $(BMSRC) | $(O)
 $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cp cart/ks.rom $(O)/ks.rom
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
-	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o akiko.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
 $(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py
 	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod
@@ -335,6 +336,16 @@ out/fdtest: bench/fdtest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/fdtest.elf out/fdtest.bin
 	$(PY) bench/mkhunk.py out/fdtest.bin $@
 .PHONY: fdtest
+
+# bench/cputest: private vector table and 68000 compatibility test (cart/vbr.c, cart/m68k.c); run it
+# from S:User-Startup, it reports on the serial console
+cputest: out/cputest
+out/cputest: bench/cputest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/cputest.c -o out/cputest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/cputest.elf out/cputest.o
+	$(OBJCOPY) -O binary out/cputest.elf out/cputest.bin
+	$(PY) bench/mkhunk.py out/cputest.bin $@
+.PHONY: cputest
 
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot

@@ -622,6 +622,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	{
 		u32 *x = caps + CAPS_LONGS, m;
 		x[0] = HWX_MAGIC; x[1] = 1; x[3] = cfg.paula;
+		x[6] = ((cfg.mach >> 8) & 7) <= 4 ? (cfg.mach >> 8) & 7 : 0;   /* CPU Caches (CPU Options) */
 		m = auto_fit(caps, cfg.autom | auto_disp, hwinfo, x);
 		auto_apply(caps, m, hwinfo, x);
 		kv("[s2] automatic settings ", m); puts_(", Paula level "); dec(x[3]); puts_("\n");

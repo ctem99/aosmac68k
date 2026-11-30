@@ -335,7 +335,12 @@ static void cia_wrote(int b, u32 a, u32 n)
 }
 static int cia_page(u32 a) { a &= 0xFFFFF000; return a == 0x00BFE000 ? 1 : a == 0x00BFD000 ? 2 : 0; }
 static int vbr_page(u32 a) { return pte_vbr && (a & 0xFFFFF000) == (u32)vbr_tab; }
-/* page 0 (vector table at address 0): write protected, guarded slots kept (vbr.c vbr_guard_low) */
+/* page 0 (vector table at address 0): write protected, guarded slots kept (vbr.c vbr_guard_low).
+ * A program that writes page 0 above the vector table ($400-$FFF) while VBR is not 0 uses it as
+ * its own memory, often its supervisor stack (Laser Squad: SP $690), where an exception frame that
+ * faults while it is stacked halts the CPU: the page is then left writable (low_free) until a
+ * program runs on VBR 0 (custom_rmode). WHDLoad swaps the vectors after it has set VBR 0. */
+static int low_free;
 static volatile u32 *pte_low;
 static int low_page(u32 a) { return pte_low && a < 0x1000; }
 
@@ -349,6 +354,7 @@ static int low_page(u32 a) { return pte_low && a < 0x1000; }
 #define PTE_CUS_RW  (0x00DFF000u | 1)
 #define PTE_CUS_INV (0x00DFF000u | 4)
 static int rmode, rd_tr, cus_tr;
+static int low_tr;                  /* tracing a write to page 0 */
 static u16 trace_ipl;
 static int tracing;
 static void cus_restore(void)
@@ -361,6 +367,12 @@ void custom_rmode(int on)
 {
 	if (on == rmode || !pte_custom) return;
 	rmode = on;
+	if (on && low_free && pte_low && !low_tr) {
+		vbr_low_enter();                              /* the cartridge's handlers into the guarded cells */
+		*pte_low |= 4u;
+		low_free = 0;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+	}
 	if (!tracing) cus_restore();
 }
 /* bytes [a, a + n) of vbr_tab written (in the cells now, through the alias): each long touched goes
@@ -464,7 +476,6 @@ static int strobe(u32 off, u16 *sent)
 
 static int cia_tr;                  /* tracing a write to a CIA page: 1 CIA-A, 2 CIA-B */
 static int vbr_tr;                  /* tracing a write to the private vector table */
-static int low_tr;                  /* tracing a write to page 0 */
 static u32 cia_tr_a, cia_tr_n;
 /* T1 and IPL 7 for the restarted instruction, once per instruction: a second trapped access of the
  * same instruction (a custom-page read on VBR 0, then its write into page 0, a CIA page or the
@@ -507,6 +518,18 @@ int acc_fault_c(u32 frame)
 		/* a write into page 0: completed write-backs (real 68040, do_wb), or the instruction let
 		 * through once, traced (qemu, MOVEM); vbr_low_fix keeps the guarded slots */
 		lowfaults_c++;
+		if (!rmode && (fa & 0xFFF) >= 0x400) {
+			/* page 0 as a program's own memory (low_free): writable from here on, the write done */
+			__asm__ volatile("movec %%vbr, %0" : "=d"(i));
+			if (i != 0) {
+				low_free = 1;
+				*pte_low &= ~4u;
+				__asm__ volatile("nop\n\tpflusha" ::: "memory");
+				puts_("[vecs] page 0 written above the vectors: writable until VBR 0\n");
+				if (!(ssw & 0x1000)) complete_wbs(frame, 0);
+				return 1;
+			}
+		}
 		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
 		if (ssw & 0x1000) complete_wbs(frame, 1);
 		/* the instruction writes page 0 itself: on VBR 0 a guarded cell (the trace vector among
@@ -660,6 +683,16 @@ static volatile u32 *mmu_pte(u32 a)
 #define PG_WT  0x01u
 #define PG_NCS 0x41u
 
+/* CPU Caches (CPU Options, m68k.c cpu_settings): 0 Copyback (RAM pages copyback, both caches on),
+ * 1 Write-Through (RAM pages write-through: memory holds every write at once, so code a program
+ * writes and then runs is fetched as written once the instruction cache misses), 2 Data Only
+ * (write-through, instruction cache off: self-modifying code runs as on a 68000), 3 Instruction
+ * Only (data cache off, as on a 68020), 4 Disabled (both off, as on a 68000). cart.S mmu_on sets
+ * CACR from mmu_cacr_and/or; exec's CacheControl cannot switch on what the setting leaves off
+ * (m68k.c cc_allow). The caches are also pushed at the end of every disk DMA (floppy/drive.c). */
+int cache_mode;
+u32 mmu_cacr_and = 0xFFFFFFFF, mmu_cacr_or = 0x80008000;
+
 /* identity-map [lo, hi) (page aligned) with attributes pg; returns the end reached */
 static u32 mmu_map(u32 lo, u32 hi, u32 pg)
 {
@@ -699,6 +732,10 @@ int mmu_enable(u32 *ck, int n)
 	volatile u32 *root = (volatile u32 *)MMU_ROOT;
 	u32 i, np, nt, room, top;
 	int k, m = n;
+	u32 pg_ram = cache_mode == 0 || cache_mode == 3 ? PG_CB : PG_WT;
+	static const u32 cand[5] = { 0xFFFFFFFF, 0xFFFFFFFF, ~0x00008000u, ~0x80000000u, ~0x80008000u };
+	static const u32 cor[5] = { 0x80008000, 0x80008000, 0x80000000, 0x00008000, 0 };
+	if (cache_mode >= 0 && cache_mode <= 4) { mmu_cacr_and = cand[cache_mode]; mmu_cacr_or = cor[cache_mode]; }
 	intena = 0x4004; intreq = 0; dmacon = 0x0200; adkcon = 0;
 	for (i = 0; i < 32; i++) aga_setcol(aga_pal, i, CR(0x180 + i * 2), 0, 0);    /* colours written before the trap */
 	CW(0x01C) = intena; CW(0x01E) = 0; CW(0x002) = dmacon; CW(0x010) = 0;
@@ -721,7 +758,7 @@ int mmu_enable(u32 *ck, int n)
 	 * - the handoff page $F7F000 (HWINFO, RTGINFO): state kept across ColdReboot and read by the next
 	 *   exec cold start with the data cache off (exceptions.asm 507-536: TypeOfCPU clears CACR and
 	 *   runs CINVA, no push), so it must be in RAM whatever reset path is taken. */
-	mmu_map(0, 0x01000000, PG_CB);                   /* 1 pointer + 64 page tables: always fits */
+	mmu_map(0, 0x01000000, pg_ram);                  /* 1 pointer + 64 page tables: always fits */
 	mmu_map(MMU_ROOT, MMU_AREA_END, PG_NCS);
 	mmu_map(0x00F7F000, 0x00F80000, PG_WT);
 	mmu_map(0x00BFD000, 0x00BFF000, PG_WT);
@@ -730,7 +767,7 @@ int mmu_enable(u32 *ck, int n)
 	*mmu_pte(0x00DFE000) = 0x00DFF000 | PG_WT;       /* writable alias of the custom page */
 	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= 4;  /* CIA pages (PG_WT above): write protected (cia_write) */
 	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= 4;
-	pte_low = mmu_pte(0); *pte_low |= 4;             /* page 0: write protected (vbr.c vbr_guard_low) */
+	pte_low = mmu_pte(0); *pte_low |= 4;             /* page 0: write protected (vbr.c vbr_guard_low; low_free) */
 #ifdef AKIKO
 	akiko_init(mmu_pte(0x00B80000));                 /* akiko.c, test builds */
 #endif
@@ -742,7 +779,7 @@ int mmu_enable(u32 *ck, int n)
 		if (lo >= MMU_RAM_LIM) { m = k; break; }
 		if (hi > MMU_RAM_LIM) { hi = MMU_RAM_LIM; ck[2 * k + 1] = hi - lo; }
 		if (hi <= 0x01000000) continue;
-		top = mmu_map(lo < 0x01000000 ? 0x01000000 : lo, hi, PG_CB);
+		top = mmu_map(lo < 0x01000000 ? 0x01000000 : lo, hi, pg_ram);
 		if (top < hi) {
 			ck[2 * k + 1] = top - lo;
 			m = top > lo ? k + 1 : k;

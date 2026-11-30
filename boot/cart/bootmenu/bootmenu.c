@@ -328,6 +328,17 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_HW_CHIPONLY        "Chip Only"
 #define MSG_HW_MEMOPT          "Memory Options..."
 #define MSG_HW_FLOPPY          "Floppy Options..."
+#define MSG_CPU                "CPU Options..."
+#define MSG_CPU_TITLE          "CPU Options"
+#define MSG_CPU_CPU            "CPU"
+#define MSG_CPU_EQUIPPED       " (Equipped)"
+#define MSG_CPU_CACHES         "CPU Caches"
+#define MSG_CPU_COPYBACK       "Copyback"
+#define MSG_CPU_WRITETHROUGH   "Write-Through"
+#define MSG_CPU_DATAONLY       "Data Only"
+#define MSG_CPU_INSTONLY       "Instruction Only"
+#define MSG_CPU_COMPAT         "68000 Compatibility"
+#define MSG_CPU_INFO           "(used at the next start)"
 #define MSG_FD_TITLE           "Floppy Options"
 #define MSG_FD_DRIVES          "Drives"
 #define MSG_FD_NODISK          "No Disk"
@@ -470,6 +481,13 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define FD_DISK_ID            64      /* 64-67: DF0:-DF3: */
 #define FD_HW_ID              68      /* Hardware Options: Floppy Options... */
 #define FD_WPROT_ID           69
+#define CPU_USE_ID            70      /* Use, Save, Cancel: consecutive (OurButtons) */
+#define CPU_SAVE_ID           71
+#define CPU_CANCEL_ID         72
+#define CPU_CPU_ID            73
+#define CPU_CACHES_ID         74
+#define CPU_COMPAT_ID         75
+#define MAIN_CPU_ID           76
 #define PICK_USE_ID           80      /* file picker (FilePick) */
 #define PICK_CANCEL_ID        81
 #define PICK_LIST_ID          82
@@ -978,7 +996,7 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_BOOT_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
-    ng.ng_TopEdge    = 73;
+    ng.ng_TopEdge    = 68;
     ng.ng_GadgetText = MSG_GFX;
     ng.ng_GadgetID   = MAIN_GFX_ID;
     gd->gd_LastAdded = BMCreateGadget(gd,BUTTON_KIND,
@@ -1017,6 +1035,11 @@ struct NewGadget ng;
     ng.ng_TopEdge    = 107;
     ng.ng_GadgetText = MSG_PROF;
     ng.ng_GadgetID   = MAIN_PROF_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    ng.ng_TopEdge    = 124;
+    ng.ng_GadgetText = MSG_CPU;
+    ng.ng_GadgetID   = MAIN_CPU_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
     ng.ng_LeftEdge   = 185;
@@ -2318,6 +2341,123 @@ ULONG u;
         fdHasPick[u] = FALSE;
 }
 
+/* CPU Options (cart/m68k.c, HWINFO[17] bits 24-27 and HWX[6], autocfg.h AUTO_CPUSEL/CACHES/COMPAT):
+ * the CPU programs are told of (exec AttnFlags; the CPUs above the one equipped ghosted), CPU Caches
+ * and 68000 Compatibility, each with Automatic (the CPU equipped; the chosen CPU's caches: 68000/
+ * 68010 Disabled, 68EC020/68020 Instruction Only, 68030 Write-Through, 68040 Copyback; Enabled).
+ * Choosing a CPU puts the other two back on Automatic, which then follows that CPU. Used at the next
+ * start. */
+static STRPTR         cpuNames[7] = { "68000", "68010", "68EC020", "68020", "68030", "68040", NULL };
+static STRPTR         cpuLabels[7], cpuAuto[8], cacheAuto[7], compatAuto[4];
+static char           cpuEqText[24], cpuAutoText[3][AUTO_TEXT];
+static STRPTR         cpuCacheLabels[] = { MSG_CPU_COPYBACK, MSG_CPU_WRITETHROUGH, MSG_CPU_DATAONLY, MSG_CPU_INSTONLY, MSG_DISABLED, NULL };
+static STRPTR         cpuCompatLabels[] = { MSG_DISABLED, MSG_ENABLED, NULL };
+static struct Gadget *cpuGad[3];
+
+static ULONG CpuEquipped(struct GlobalData *gd)          /* 1-6 */
+{
+ULONG a = BMC_HAS(cpu_attn) ? *bmc->cpu_attn : ((struct ExecBase *)SysBase)->AttnFlags, c = caps_cpu((const volatile unsigned int *)Caps());
+
+    if (c)
+        return c;
+    return (a & 8) ? 6 : (a & 4) ? 5 : (a & 2) ? 4 : (a & 1) ? 2 : 1;
+}
+
+/* the caches' and the compatibility's label lists, Automatic following CPU c (0: the one equipped) */
+static VOID CpuAutoLabels(struct GlobalData *gd, ULONG c)
+{
+    AutoLabels(cacheAuto,cpuCacheLabels,cpuCacheLabels[auto_cpu_caches[c ? c : CpuEquipped(gd)]],cpuAutoText[1]);
+    AutoLabels(compatAuto,cpuCompatLabels,MSG_ENABLED,cpuAutoText[2]);
+}
+
+static VOID CpuPage(struct GlobalData *gd)
+{
+struct NewGadget ng;
+ULONG eq = CpuEquipped(gd), f = hwValid() ? HWINFO[17] : 0, c = (f >> 24) & 7, act, i;
+
+    if (c > 6)
+        c = 0;
+    for (i = 0; i < 6; i++)
+        cpuLabels[i] = cpuNames[i];
+    strcpy(cpuEqText,cpuNames[eq - 1]);
+    strcpy(cpuEqText + strlen(cpuEqText),MSG_CPU_EQUIPPED);
+    cpuLabels[eq - 1] = cpuEqText;
+    cpuLabels[6] = NULL;
+    AutoLabels(cpuAuto,cpuLabels,cpuNames[eq - 1],cpuAutoText[0]);
+    CpuAutoLabels(gd,(AutoMask() & AUTO_CPUSEL) ? 0 : c);
+
+    PreparePage(gd,&ng,MSG_CPU_TITLE);
+    OurButtons(gd,&ng,CPU_USE_ID);
+
+    act = AutoActive(AUTO_CPUSEL,(c ? c : eq) - 1);
+    if (act > eq)
+        act = 0;
+    ng.ng_TopEdge    = 60;
+    ng.ng_LeftEdge   = 110;
+    ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_CPU_CPU;
+    ng.ng_GadgetID   = CPU_CPU_ID;
+    cpuGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
+                                      GTMX_Labels,     cpuAuto,
+                                      GTMX_TitlePlace, PLACETEXT_ABOVE,
+                                      GTMX_Spacing,    4,
+                                      GTMX_Active,     act,
+                                      TAG_DONE);
+    GhostEntries(gd,cpuGad[0],MX_KIND,&ng,cpuAuto,4,0x7E & ~((2u << eq) - 1),act);   /* the CPUs above the one equipped */
+
+    ng.ng_LeftEdge   = 380;
+    ng.ng_TopEdge    = 80;
+    ng.ng_Width      = 240;
+    ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_CPU_CACHES;
+    ng.ng_GadgetID   = CPU_CACHES_ID;
+    cpuGad[1] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     cacheAuto,
+                                      GTCY_Active,     AutoActive(AUTO_CACHES,hwxValid() && HWX[6] <= 4 ? HWX[6] : 0),
+                                      TAG_DONE);
+
+    ng.ng_TopEdge    = 110;
+    ng.ng_GadgetText = MSG_CPU_COMPAT;
+    ng.ng_GadgetID   = CPU_COMPAT_ID;
+    cpuGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     compatAuto,
+                                      GTCY_Active,     AutoActive(AUTO_COMPAT,(f >> 27) & 1 ? 0 : 1),
+                                      TAG_DONE);
+    ng.ng_Width      = 87;
+    PutText(gd,MSG_CPU_INFO,0,174,WIDTH,1);
+    DrawBevelBox(&screen->RastPort,10,42,620,120,
+                                    GT_VisualInfo,  visualInfo,
+                                    GTBB_Recessed,  TRUE,
+                                    GTBB_FrameType, BBFT_RIDGE,
+                                    TAG_DONE);
+    CompletePage(gd);
+}
+
+static VOID CpuChosen(struct GlobalData *gd, UWORD a)   /* entry a of CPU: the other two on Automatic for it */
+{
+    CpuAutoLabels(gd,a);
+    GT_SetGadgetAttrs(cpuGad[1],window,NULL,GTCY_Labels,cacheAuto,GTCY_Active,0,TAG_DONE);
+    GT_SetGadgetAttrs(cpuGad[2],window,NULL,GTCY_Labels,compatAuto,GTCY_Active,0,TAG_DONE);
+}
+
+static VOID CpuUse(struct GlobalData *gd)
+{
+ULONG a = 0, k = 0, m = 0;
+LONG  v;
+
+    GT_GetGadgetAttrs(cpuGad[0],window,NULL,GTMX_Active,&a,TAG_DONE);
+    GT_GetGadgetAttrs(cpuGad[1],window,NULL,GTCY_Active,&k,TAG_DONE);
+    GT_GetGadgetAttrs(cpuGad[2],window,NULL,GTCY_Active,&m,TAG_DONE);
+    if ((v = AutoTake(AUTO_CPUSEL,a)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0x07000000) | ((ULONG)(v + 1) << 24);
+    if ((v = AutoTake(AUTO_CACHES,k)) >= 0)
+        HWX[6] = v % 5;
+    if ((v = AutoTake(AUTO_COMPAT,m)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0x08000000) | (v ? 0 : 0x08000000);
+    HWINFO[17] |= 0x20000;
+    AutoResolve();
+}
+
 static VOID HwUse(struct GlobalData *gd)
 {
 ULONG c = 0, p = 0, d = 0, a = 0;
@@ -2626,7 +2766,7 @@ struct PickRec   *pr;
     for (i = 0; i < 13; i++)
         s2 += b[i];
     b[13] = ~s2;
-    b[14] = ((HWINFO[17] >> 20) & 7) << 4;   /* machine settings: floppy drives */
+    b[14] = (((HWINFO[17] >> 20) & 7) << 4) | ((HWINFO[17] >> 24) & 0xF) | ((hwxValid() ? HWX[6] & 7 : 0) << 8);   /* floppy drives, CPU Options */
     for (s2 = 0, i = 0; i < 15; i++)
         s2 += b[i];
     b[15] = ~s2;
@@ -2680,8 +2820,8 @@ static VOID ProfileApply(const ULONG *b, ULONG n)
     HwxInit();
     if (n)
     {
-        HWINFO[17] = (HWINFO[17] & ~0x00733303) | (b[2] & 3) | ((b[4] & 1) ? 0x100 : 0) | ((b[4] & 2) ? 0x200 : 0)
-                   | ((b[5] & 3) << 12) | (((b[14] >> 4) & 7) << 20);
+        HWINFO[17] = (HWINFO[17] & ~0x0F733303) | (b[2] & 3) | ((b[4] & 1) ? 0x100 : 0) | ((b[4] & 2) ? 0x200 : 0)
+                   | ((b[5] & 3) << 12) | (((b[14] >> 4) & 7) << 20) | ((b[14] & 7) <= 6 ? (b[14] & 0xF) << 24 : 0);
         HWINFO[18] = b[3] == 0 ? 0xFFFFFFFF : b[3] == 1 ? 0x00800000 : b[3] == 2 ? 0 : b[3];
         HWINFO[19] = b[6]; HWINFO[20] = b[7]; HWINFO[21] = b[8] | 0xFF;
         HWINFO[48] = b[9] & 0xFF03;
@@ -2689,6 +2829,7 @@ static VOID ProfileApply(const ULONG *b, ULONG n)
             HWINFO[41] = b[11];
         HWX[2] = b[48];
         HWX[3] = b[49] < PAULA_LEVELS ? b[49] : PAULA_MINIMUM;
+        HWX[6] = ((b[14] >> 8) & 7) <= 4 ? (b[14] >> 8) & 7 : 0;   /* CPU Caches */
         HWX[2] = auto_fit((const volatile unsigned int *)Caps(),HWX[2],(volatile unsigned int *)HWINFO,(volatile unsigned int *)HWX);
     }
     else
@@ -3010,6 +3151,10 @@ STRPTR               state;
             {
                 /* a ghosted entry: refused (GhostEvent) */
             }
+            else if (class == IDCMP_GADGETDOWN && gad && gad->GadgetID == CPU_CPU_ID)
+            {
+                CpuChosen(gd,icode);
+            }
             else if (class == IDCMP_GADGETUP)
             {
                 switch (gad->GadgetID)
@@ -3026,6 +3171,18 @@ STRPTR               state;
 #endif
 
                     case MAIN_HW_ID      : HwPage(gd);
+                                           break;
+
+                    case MAIN_CPU_ID     : CpuPage(gd);
+                                           break;
+
+                    case CPU_SAVE_ID     : CpuUse(gd);
+                                           SaveSettings(gd);
+                                           MainPage(gd);
+                                           break;
+
+                    case CPU_USE_ID      : CpuUse(gd);
+                    case CPU_CANCEL_ID   : MainPage(gd);
                                            break;
 
                     case MAIN_JOY_ID     : JoyPage(gd);

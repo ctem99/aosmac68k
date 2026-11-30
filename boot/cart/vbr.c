@@ -36,7 +36,7 @@
  * for the installed program, and checks at every resload call that it stays 0, so it cannot be moved
  * back): the CPU then takes every exception through page 0. The slots the cartridge needs there
  * (access fault 2, trace 9, the Mac interrupt levels) are guarded (vbr_guard_low): page 0 is write
- * protected (chip.c), those cells keep the cartridge's handlers, and a long a program writes into one
+ * protected while VBR is 0 (chip.c custom_rmode), those cells keep the cartridge's handlers, and a long a program writes into one
  * of them goes into vbr_low, the Amiga view of the slot, for the state it was written in ([0] VBR on
  * vbr_tab, [1] VBR at 0). A write of the cartridge's own value changes nothing: WHDLoad swaps the low
  * chip memory between the operating system and the installed program (both directions, after
@@ -67,14 +67,21 @@ static u8 low_slot[16], low_n;
 static int vbr_at0(void) { u32 v; __asm__ volatile("movec %%vbr, %0" : "=d"(v)); return v == 0; }
 
 /* slot n of the Amiga table */
+/* page 0 is write protected only on VBR 0 (chip.c custom_rmode); on vbr_tab a guarded cell takes
+ * a program's write itself, and reads as vbr_low[0] while it holds the cartridge's handler */
 u32 vbr_get(int n)
 {
-	if (!vbr_amiga && vbr_guard[n]) return vbr_low[vbr_at0()][vbr_guard[n] - 1];
+	if (!vbr_amiga && vbr_guard[n]) {
+		u32 v;
+		if (vbr_at0() || !vbr_low_w) return vbr_low[vbr_at0()][vbr_guard[n] - 1];
+		v = vbr_low_w[n];
+		return vbr_ours(n, v) ? vbr_low[0][vbr_guard[n] - 1] : v;
+	}
 	return vbr_amiga[n];
 }
 void vbr_put(int n, u32 v)
 {
-	if (!vbr_amiga && vbr_guard[n]) vbr_low[vbr_at0()][vbr_guard[n] - 1] = v;
+	if (!vbr_amiga && vbr_guard[n] && (vbr_at0() || !vbr_low_w)) vbr_low[vbr_at0()][vbr_guard[n] - 1] = v;
 	else if (!vbr_amiga && vbr_low_w) vbr_low_w[n] = v;
 	else vbr_amiga[n] = v;
 }
@@ -95,6 +102,22 @@ void vbr_guard_low(volatile u32 *alias)
 		alias[n] = vbr_w[n];
 	}
 	vbr_low_w = alias;
+}
+
+/* VBR 0 begins (chip.c custom_rmode, before page 0 is write protected): values programs wrote into
+ * the guarded cells meanwhile become the Amiga view of VBR on vbr_tab, the cells get the
+ * cartridge's handlers */
+void vbr_low_enter(void)
+{
+	int i;
+	if (!vbr_low_w) return;
+	for (i = 0; i < low_n; i++) {
+		int n = low_slot[i];
+		u32 v = vbr_low_w[n];
+		if (v == vbr_w[n]) continue;
+		if (!vbr_ours(n, v)) vbr_low[0][i] = v;
+		vbr_low_w[n] = vbr_w[n];
+	}
 }
 
 /* after a write into page 0 (in the cells now): guarded cells get the cartridge's handlers back, the

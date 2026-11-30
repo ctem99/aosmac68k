@@ -70,9 +70,22 @@ u32  vbr_get(int n);                             /* slot n of the Amiga table (g
 void vbr_put(int n, u32 v);
 void vbr_guard_low(volatile u32 *alias);
 int  vbr_low_fix(void);
+void vbr_low_enter(void);
 extern volatile u32 *vbr_low_w;
 void custom_rmode(int on);                       /* chip.c: custom-page reads trapped too (VBR 0) */
 void beam_live(void);                            /* vecs.c: VPOSR/VHPOSR cells from the VIA clock now */
+
+/* 68000 compatibility and CPU Options (m68k.c) */
+int  m68k_compat(u32 frame, u32 vec);
+void m68k_patch_handler(u32 h);
+void cpu_settings(u32 hwinfo17);
+void cpu_apply(u32 execbase);
+void cpu_rom_restore(void);
+u32  m68k_handler(int n);
+extern int cache_mode, cpu_sel, m68k_on;   /* CPU Caches 0-4 (chip.c), CPU 0-6, 68000 Compatibility */
+extern u32 cpu_attn_real, cc_allow, cc_orig;
+extern const u8 cpu_cache_default[7];
+void cc_hook(void);
 
 #define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2; must match cart/link.ld */
 /* Debug console (vecs.c). RELEASE: each call reduces to the evaluation of its arguments, so no log

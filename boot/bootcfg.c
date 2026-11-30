@@ -46,7 +46,7 @@ void cfg_hwinfo(const struct cfg *c, int src, u32 *hw)
 	hw[19] = keys_long(c, 0); hw[20] = keys_long(c, 1); hw[21] = keys_long(c, 2) | 0xFF;
 	hw[48] = c->ser & 0xFF03;
 	hw[41] = c->disp;
-	hw[17] |= ((c->mach >> 4) & 7) << 20;
+	hw[17] |= (((c->mach >> 4) & 7) << 20) | ((c->mach & 0xF) << 24);   /* CPU Caches: HWX[6] (stage2.c) */
 }
 
 static long blk_io(u32 scsi_id, u32 lba, int write)
@@ -90,7 +90,7 @@ int cfg_load(u32 scsi_id, u32 lba, struct cfg *c)
 	for (i = 0; i < 12; i++) c->keys[i] = (u8)(blk[6 + i / 4] >> (24 - 8 * (i % 4)));
 	c->keys[11] = 0xFF;
 	if (blk[1] >= 2) { c->disp = blk[11]; c->disp_try = blk[12]; }
-	if (blk[1] >= 3 && ((blk[14] >> 4) & 7) <= 4) c->mach = blk[14] & 0x70;
+	if (blk[1] >= 3 && ((blk[14] >> 4) & 7) <= 4 && (blk[14] & 7) <= 6 && ((blk[14] >> 8) & 7) <= 4) c->mach = blk[14] & 0x77F;
 	c->autom = AUTO_PAULA | AUTO_CPU;          /* versions 1-3: manual choices; Paula and CPU came later */
 	c->paula = PAULA_MINIMUM;
 	if (blk[1] == 4) { c->autom = blk[48]; c->paula = blk[49] < PAULA_LEVELS ? blk[49] : PAULA_MINIMUM; }
