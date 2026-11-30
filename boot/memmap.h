@@ -73,7 +73,12 @@
 #define MM_TT1          0x807FC040u
 #define MM_TT0_SUPER    0x403FA040u    /* the same, supervisor only (S field 01): 24-bit addressing */
 #define MM_TT1_SUPER    0x807FA040u
-#define MM_A24          0x10000000u    /* HWINFO[17] bit 28 (settings block [14] bit 12): 24-bit addressing */
+/* the RAM layout's word of HWX (autocfg.h, handoff page $F7F900; settings block [53], checked by
+ * [54] = ~[53]): bits 0-2 Picasso96 memory (mm_p96_bytes), bit 8 24-bit addressing in user mode */
+#define MM_HWX_MAGIC    ((volatile u32 *)0x00F7F900)
+#define MM_HWX7         ((volatile u32 *)0x00F7F91C)
+#define MM_X7_P96       0x00000007u
+#define MM_A24          0x00000100u
 
 /* page descriptor attributes (M68040 UM 3.2.3): PDT 01 resident, CM bits 6-5, W bit 2 */
 #define MM_CB   0x21u            /* copyback: RAM only the CPU reads and writes */
@@ -81,9 +86,9 @@
 #define MM_NCS  0x41u            /* noncachable serialized: the tables (the table walk reads memory) */
 #define MM_WP   0x04u
 
-/* Chip RAM size setting (HWINFO[17] bits 24-27, settings block [14] bits 8-11; Memory Options):
+/* Chip RAM size setting (HWINFO[17] bits 29-31, settings block [14] bits 13-15; Memory Options):
  * 0 the default (2 MB), 1 512 KB, 2 1 MB, 3 2 MB, 4 4 MB, 5 8 MB */
-#define MM_CHIP_SHIFT 24
+#define MM_CHIP_SHIFT 29
 #define MM_CHIP_CODES 6
 MM_FN u32 mm_chip_bytes(u32 code)
 {
@@ -96,11 +101,9 @@ MM_FN u32 mm_chip_code(u32 bytes)
 /* the chip RAM sizes a Mac with ram bytes can take: chip RAM, the 1 MB block and 1 MB of fast RAM */
 MM_FN int mm_chip_fits(u32 code, u32 ram) { return !ram || mm_chip_bytes(code) + 2 * MM_BLOCK_SIZE <= ram; }
 
-/* Picasso96 board memory in system RAM (HWINFO[17] bits 29-31, settings block [14] bits 13-15;
- * Memory Options): 0 none (the video RAM only), 1 none, 2 1 MB, 3 2 MB, 4 4 MB, 5 8 MB added to the
+/* Picasso96 board memory in system RAM (HWX[7] bits 0-2, settings block [53] bits 0-2; Memory Options): 0 none (the video RAM only), 1 none, 2 1 MB, 3 2 MB, 4 4 MB, 5 8 MB added to the
  * video RAM. The board memory is then all in system RAM, at MM_P96_WIN, and the video RAM shows the
  * bitmap in front (cart/chip.c rtg_shadow, p96/card.c). */
-#define MM_P96_SHIFT 29
 #define MM_P96_WIN   0x3E000000u
 MM_FN u32 mm_p96_bytes(u32 code) { return code >= 2 && code <= 5 ? 0x00040000u << code : 0; }
 

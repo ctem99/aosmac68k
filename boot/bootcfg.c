@@ -27,7 +27,7 @@ int cfg_numkey(void)
 void cfg_defaults(struct cfg *c, u32 def_chipset)
 {
 	int i;
-	c->chipset = def_chipset; c->mem = MEM_MAX; c->flags = 0; c->layout = 2; c->ser = 0; c->disp = 0; c->disp_try = 0; c->mach = 0;
+	c->chipset = def_chipset; c->mem = MEM_MAX; c->flags = 0; c->layout = 2; c->ser = 0; c->disp = 0; c->disp_try = 0; c->mach = 0; c->memx = 0;
 	c->autom = AUTO_ALL; c->paula = PAULA_MINIMUM;           /* a fresh disk: every setting automatic */
 	for (i = 0; i < 11; i++) c->keys[i] = keys_keypad[i];
 	c->keys[11] = 0xFF;
@@ -47,9 +47,7 @@ void cfg_hwinfo(const struct cfg *c, int src, u32 *hw)
 	hw[48] = c->ser & 0xFF03;
 	hw[41] = c->disp;
 	hw[17] |= ((c->mach >> 4) & 7) << 20;
-	hw[17] |= ((c->mach >> 8) & 15) << 24;          /* chip RAM size (memmap.h mm_chip_bytes) */
-	hw[17] |= ((c->mach >> 12) & 1) << 28;          /* 24-bit addressing (memmap.h MM_A24) */
-	hw[17] |= ((c->mach >> 13) & 7) << 29;          /* Picasso96 board memory in RAM (memmap.h mm_p96_bytes) */
+	hw[17] |= ((c->mach >> 13) & 7) << 29;          /* chip RAM size (memmap.h mm_chip_bytes) */
 }
 
 static long blk_io(u32 scsi_id, u32 lba, int write)
@@ -93,9 +91,10 @@ int cfg_load(u32 scsi_id, u32 lba, struct cfg *c)
 	for (i = 0; i < 12; i++) c->keys[i] = (u8)(blk[6 + i / 4] >> (24 - 8 * (i % 4)));
 	c->keys[11] = 0xFF;
 	if (blk[1] >= 2) { c->disp = blk[11]; c->disp_try = blk[12]; }
-	if (blk[1] >= 3 && ((blk[14] >> 4) & 7) <= 4) c->mach = blk[14] & (((blk[14] >> 8) & 15) < 6 ? 0xFF70 : 0xF070);
+	if (blk[1] >= 3 && ((blk[14] >> 4) & 7) <= 4) c->mach = (blk[14] & 0x70) | (((blk[14] >> 13) & 7) < 6 ? blk[14] & 0xE000 : 0);
 	c->autom = AUTO_PAULA | AUTO_CPU | AUTO_CHIPRAM | AUTO_P96MEM;   /* versions 1-3: manual choices; Paula, CPU and the RAM layout came later */
 	c->paula = PAULA_MINIMUM;
+	if (blk[1] == 4 && blk[54] == ~blk[53]) c->memx = blk[53] & 0x107;   /* memmap.h: HWX[7] */
 	if (blk[1] == 4) { c->autom = blk[48]; c->paula = blk[49] < PAULA_LEVELS ? blk[49] : PAULA_MINIMUM; }
 	return 1;
 }

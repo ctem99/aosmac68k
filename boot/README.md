@@ -317,7 +317,7 @@ not used, a frame buffer in RAM, RAM the MMU does not map. Memory choices:
 | Custom | the Custom Size slider: 512 KB steps below 4 MB, 1 MB steps above, the maximum as its last step |
 | Chip Only | 0 |
 
-Chip RAM (cycle gadget below the list; HWINFO[17] bits 24-27, settings block [14] bits 8-11):
+Chip RAM (cycle gadget below the list; HWINFO[17] bits 29-31, settings block [14] bits 13-15):
 Automatic (2 MB), 512 KB, 1 MB, 2 MB, 4 MB, 8 MB. Sizes that leave less than the 1 MB block and 1 MB
 of fast RAM are ghosted. The next ColdReboot lays the memory out again around the block where it is
 (cart/vecs.c relayout; floppy images kept across that ColdReboot come back from their SCSI disks);
@@ -326,8 +326,8 @@ a saved size places the block above it at the next Mac startup. Below 2 MB chip 
 raises exec's sizing bound (coldstart.asm LOC_MEM_UPPER) and the custom chips' DMA pointers address
 the whole chip RAM (vecs.h chip_mask). Test build: `make S2FLAGS=-DMMCHIP=<bytes>`.
 
-Picasso96 Memory (cycle gadget; HWINFO[17] bits 29-31, settings block [14] bits 13-15): Automatic
-(Video RAM Only), Video RAM Only, + 1 MB, + 2 MB, + 4 MB, + 8 MB. With RAM added, the whole board
+Picasso96 Memory (cycle gadget; HWX[7] bits 0-2, settings block [53]): Automatic (Video RAM),
+Video RAM, + 1 MB, + 2 MB, + 4 MB, + 8 MB. With RAM added, the whole board
 memory (the video RAM's size plus the RAM chosen) lies in system RAM at $3E000000 (memmap.h
 MM_P96_WIN), and the video RAM only shows the bitmap in front: Mac.card's SetPanning names it
 (RTGINFO[13], [14]), and each VIA1 tick of an RTG display copies the pages of it the CPU wrote since the
@@ -344,7 +344,7 @@ the board, at its own address; SetPanning gives that address, and the video RAM 
 only, so a second screen on the board is not shown (bench/p96swap: screens 2 and 3 show screen 1's
 picture at 64 MB in qemu; with + 2 MB all three show).
 
-24-bit addressing (HWINFO[17] bit 28, settings block [14] bit 12; set by the CPU Options page with a
+24-bit addressing (HWX[7] bit 8, settings block [53] bit 8; set by the CPU Options page with a
 68000, 68010 or 68EC020 choice): the user-mode tables map every 16 MB of the address space onto the
 low 16 MB, so programs that keep flags in the top byte of addresses run as on those CPUs (cart/chip.c
 mmu_user_tables). Supervisor mode keeps the full tables; the TT registers become supervisor only. The

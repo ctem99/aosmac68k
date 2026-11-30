@@ -842,11 +842,13 @@ static void kernel_layout(void)
 }
 
 /* A ColdReboot after the chip RAM size or the Picasso96 memory changed (Memory Options, HWINFO[17]
- * bits 24-27, 29-31): the same
+ * bits 29-31, HWX[7] bits 0-2): the same
  * RAM laid out again around the block where it is (memmap.h MMP_FIXED). The new boot tables are
  * first built in the full tables' area, which nothing uses before resident init, and switched to;
  * then in their own area, and switched to again: the tables in use are never written. Fast RAM moves,
  * so floppy images kept across the ColdReboot are not kept (they come back from their SCSI disks). */
+/* the RAM layout's word of HWX (memmap.h MM_HWX7; 0 without HWX: the -kernel bench) */
+static u32 hwx7(void) { return *MM_HWX_MAGIC == 0x414F5358 ? *MM_HWX7 : 0; }
 static struct mm_rec relaid;
 static void relayout(u32 chip, u32 p96)
 {
@@ -873,7 +875,7 @@ static void relayout(u32 chip, u32 p96)
 	}
 	mmu_boot(r->boot_root);
 	*(volatile u32 *)0x00F7F400 = 0;                 /* floppy/drive.c FDINFO: no kept images */
-	if (!r->p96) HWINFO[17] &= ~0xE0000000u;          /* no Picasso96 memory laid out: the setting with it */
+	if (!r->p96 && *MM_HWX_MAGIC == 0x414F5358) *MM_HWX7 &= ~MM_X7_P96;   /* no Picasso96 memory laid out: the setting with it */
 	puts_("[vecs] chip RAM "); dec_(chip >> 10); puts_(" KB, Picasso96 memory "); dec_(relaid.p96 >> 10); puts_(" KB: memory laid out again\n");
 }
 
@@ -947,7 +949,7 @@ void vecs_early(void)
 		 * handlers). After a crash that wrote over low memory or that RAM, each such fault went
 		 * through garbage: a reboot loop, or a double fault that halts the CPU. */
 		if (MREC->magic != MM_MAGIC) kernel_layout();
-		else if (have_hw) relayout(mm_chip_bytes((HWINFO[17] >> MM_CHIP_SHIFT) & 15), mm_p96_bytes(HWINFO[17] >> MM_P96_SHIFT));
+		else if (have_hw) relayout(mm_chip_bytes(HWINFO[17] >> MM_CHIP_SHIFT), mm_p96_bytes(hwx7() & MM_X7_P96));
 		if (!patch_locmem(MREC->chip)) puts_("[vecs] chip RAM sizing not found\n");
 		/* and the VIAs quiet, as the loader hands them over: else the cartridge's VIA1 tick (level 6)
 		 * keeps interrupting exec's own level-6 handler, which cannot clear it, before vecs_init */
@@ -1302,7 +1304,7 @@ static void boot_settings(void)
 	if (!have_hw || HWINFO[1] < 3) return;
 	if (f & 3) chip_select((int)(f & 3) - 1);
 	fast_limit = HWINFO[18];
-	mmu_a24 = (HWINFO[17] & MM_A24) != 0;
+	mmu_a24 = (hwx7() & MM_A24) != 0;
 	rtg_off = (f >> 8) & 1;
 	for (i = 0; i < JOY_N; i++) joy_keys[i] = (u8)(HWINFO[19 + i / 4] >> (24 - 8 * (i % 4)));
 	joy_layout = (u8)((f >> 12) & 3);
@@ -1364,7 +1366,7 @@ void vecs_init(void)
 	/* Picasso96 board memory in system RAM (memmap.h MM_P96_WIN; not with 24-bit addressing, whose
 	 * user mode cannot reach it): [11] its address, [12] its size; Mac.card then sets [13] to the
 	 * bitmap in front and [14] to its bytes, which chip.c rtg_shadow copies into the video RAM */
-	RTGINFO[11] = MREC->p96 && !(HWINFO[17] & MM_A24 && have_hw) ? MM_P96_WIN : 0;
+	RTGINFO[11] = MREC->p96 && !mmu_a24 ? MM_P96_WIN : 0;
 	RTGINFO[12] = RTGINFO[11] ? MREC->p96 : 0;
 	RTGINFO[13] = 0; RTGINFO[14] = 0;
 	dx_fill();

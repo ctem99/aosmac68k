@@ -418,7 +418,7 @@ static long set_clut(s16 refnum, int depth, u32 *mode)
 static int mem_layout(struct cfg *c, int final)
 {
 	struct mm_par par;
-	u32 i, fsz = fbrow * fbh, code = c->autom & AUTO_CHIPRAM ? 0 : (c->mach >> 8) & 15;
+	u32 i, fsz = fbrow * fbh, code = c->autom & AUTO_CHIPRAM ? 0 : (c->mach >> 13) & 7;
 	int e;
 	par.chip = mm_chip_bytes(code);
 #ifdef MMCHIP
@@ -431,9 +431,9 @@ static int mem_layout(struct cfg *c, int final)
 	par.fb_lo = par.fb_hi = 0;
 #ifdef MMP96
 	/* test builds (make S2FLAGS=-DMMP96=n): Picasso96 Memory setting n (memmap.h mm_p96_bytes) */
-	c->mach = (c->mach & ~0xE000u) | ((MMP96) << 13); c->autom &= ~AUTO_P96MEM;
+	c->memx = (c->memx & ~MM_X7_P96) | (MMP96); c->autom &= ~AUTO_P96MEM;
 #endif
-	par.p96 = mm_p96_bytes(c->autom & AUTO_P96MEM ? 0 : (c->mach >> 13) & 7);
+	par.p96 = mm_p96_bytes(c->autom & AUTO_P96MEM ? 0 : c->memx & MM_X7_P96);
 	if (par.p96) par.p96 += p96_vram ? p96_vram : MM_BLOCK_SIZE;   /* the video RAM's share too */
 	for (i = 0; i < (u32)ck_n && fb < MM_IO; i++)
 		if (fb - ck[2 * i] < ck[2 * i + 1]) { par.fb_lo = fb & ~0xFFFu; par.fb_hi = (fb + fsz + 0xFFFu) & ~0xFFFu; }
@@ -685,15 +685,15 @@ void stage2_main(u32 base, u32 scsi_id)
 	/* HWX (autocfg.h) and the Automatic settings: those set so, and those that do not fit this machine */
 	{
 		u32 *x = caps + CAPS_LONGS, m;
-		x[0] = HWX_MAGIC; x[1] = 1; x[3] = cfg.paula;
+		x[0] = HWX_MAGIC; x[1] = 1; x[3] = cfg.paula; x[7] = cfg.memx;
 		m = auto_fit(caps, cfg.autom | auto_disp, hwinfo, x);
 		auto_apply(caps, m, hwinfo, x);
 		/* the chip RAM size the layout has (memmap.h): a ColdReboot lays out again when it differs */
 		if (mm_chip_bytes((hwinfo[17] >> MM_CHIP_SHIFT) & 15) != mrec->chip)
-			hwinfo[17] = (hwinfo[17] & ~0x0F000000u) | (mm_chip_code(mrec->chip) << MM_CHIP_SHIFT);
-		if (!mrec->p96) hwinfo[17] &= ~0xE0000000u;   /* no board memory in RAM laid out */
+			hwinfo[17] = (hwinfo[17] & ~0xE0000000u) | (mm_chip_code(mrec->chip) << MM_CHIP_SHIFT);
+		if (!mrec->p96) x[7] &= ~MM_X7_P96;     /* no board memory in RAM laid out */
 #ifdef MMA24
-		hwinfo[17] |= MM_A24;             /* test builds (make S2FLAGS=-DMMA24): 24-bit addressing on */
+		x[7] |= MM_A24;                    /* test builds (make S2FLAGS=-DMMA24): 24-bit addressing on */
 #endif
 		kv("[s2] automatic settings ", m); puts_(", Paula level "); dec(x[3]); puts_("\n");
 	}

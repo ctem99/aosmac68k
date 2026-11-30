@@ -11,9 +11,8 @@
  *        bits 12-13 joystick layout (0 1 Button, 1 2 Buttons, 2 CD32),
  *        bits 16-17 source (0 built-in defaults, 1 saved on the boot disk, 2 Early Startup Control),
  *        bits 20-22 floppy drives DF0:-DF3: (0 = 2 drives, else 1-4; cart/floppy/drive.c),
- *        bits 24-27 chip RAM size (0 = 2 MB, 1 512 KB, 2 1 MB, 3 2 MB, 4 4 MB, 5 8 MB; memmap.h),
- *        bit 28 24-bit addressing in user mode (memmap.h MM_A24, cart/chip.c mmu_user_tables),
- *        bits 29-31 Picasso96 board memory in RAM (0, 1 none, 2 1 MB, 3 2 MB, 4 4 MB, 5 8 MB; memmap.h);
+ *        bits 24-27 CPU Options (cart/bootmenu/bootmenu.c),
+ *        bits 29-31 chip RAM size (0 = 2 MB, 1 512 KB, 2 1 MB, 3 2 MB, 4 4 MB, 5 8 MB; memmap.h);
  *   [18] fast RAM limit in bytes ($FFFFFFFF = all, 0 = chip RAM only; the cartridge counts exec's
  *        $C00000 memory first: cart/vecs.c patch_extmem, add_fast_ram);
  *   [19..21] joystick keys, raw ADB key codes, one byte each, MSB first: up down left right /
@@ -41,11 +40,13 @@
  * [10] ~(sum of [0..9]); version 2 adds [11] Display Mode (as HWINFO[41]), [12] the Display Mode stage 2
  * last restarted the Mac for (0 = none; a second restart for the same mode is not tried) and
  * [13] ~(sum of [0..12]); version 3 adds [14] machine settings (bits 4-6 floppy drives, as HWINFO[17]
- * bits 20-22; bits 8-11 chip RAM size, as HWINFO[17] bits 24-27; bit 12 24-bit addressing, as HWINFO[17]
- * bit 28; bits 13-15 Picasso96 board memory, as HWINFO[17] bits 29-31; other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64; from byte 256 the
+ * bits 20-22; bits 0-3 and 8-10 CPU Options; bits 13-15 chip RAM size, as HWINFO[17] bits 29-31;
+ * other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64; from byte 256 the
  * Early Startup Control's file picker search choices ('PICK', cart/bootmenu/bootmenu.c PickRecord;
  * their own sum; also kept in the handoff page at $F7F700); from version 4 also [51] the profile it
- * was set from (Set As Default: 0 Automatic, 1-8 a profile; $FF none) and [52] ~[51].
+ * was set from (Set As Default: 0 Automatic, 1-8 a profile; $FF none) and [52] ~[51]; [53] the
+ * RAM layout's word as HWX[7] (bits 0-2 Picasso96 memory, bit 8 24-bit addressing; memmap.h) and [54]
+ * ~[53].
  * Profiles: 8 blocks before the module table, profile n (1-8) at the settings block's LBA - 2 - n,
  * each a settings block of version 4 with the profile's name at byte 128 (NUL-terminated, at most 31
  * characters); a block without 'AOSC' is an empty slot. Anything else in that block (an image built before
@@ -72,8 +73,9 @@ struct cfg {
 	u8 keys[12];                      /* 11 used, raw ADB codes */
 	u32 ser;                          /* HWINFO[48] */
 	u32 disp, disp_try;               /* HWINFO[41]; block [12] */
-	u32 mach;                         /* block [14]: bits 4-6 floppy drives, bits 8-11 chip RAM size, bit 12 24-bit, 13-15 P96 memory */
+	u32 mach;                         /* block [14]: bits 4-6 floppy drives, bits 13-15 chip RAM size */
 	u32 autom, paula;                 /* block [48], [49] (autocfg.h) */
+	u32 memx;                         /* block [53]: HWX[7], the RAM layout's word (memmap.h) */
 };
 
 

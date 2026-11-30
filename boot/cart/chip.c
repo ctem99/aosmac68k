@@ -653,7 +653,7 @@ void chip_init(void)
 	build_filltab();
 }
 
-/* 24-bit addressing (HWINFO[17] bit 28, MM_A24; turned on with a 68000/68010/68EC020 CPU choice):
+/* 24-bit addressing (HWX[7] bit 8, memmap.h MM_A24; turned on with a 68000/68010/68EC020 CPU choice):
  * programs of that time keep flags in the top byte of addresses, which a 68000 ignores. The user
  * tables (URP) map every 16 MB of the address space onto the low 16 MB: one pointer table whose 128
  * entries are the full tables' entries for 0-16 MB, twice, under every root entry. Supervisor mode
