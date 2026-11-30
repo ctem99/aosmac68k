@@ -61,6 +61,17 @@ volumes; a CD filesystem does that.
 - qemu: `-device scsi-cd,scsi-id=3,drive=cd0 -drive if=none,id=cd0,file=<iso>,media=cdrom,readonly=on`;
   monitor `eject -f cd0`, `change cd0 <iso> raw`.
 
+## Disk image files
+
+`python3 -I diskimage/install.py <hdf>` (after cdfs/install.py) installs diskimage.device 52.35 (Aminet
+disk/misc/diskimage.m68k-aos.tar.bz2, BSD licence): DEVS:diskimage.device and plugins, LIBS:z.library and
+bzip2.library, C:MountDiskImage and C:MountHDF, and two entries mounted at boot, empty until an image is
+inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images with the CD filesystem).
+
+    MountDiskImage DRIVE IDF0: Work:disk.adf
+    MountHDF UNIT 8 HDF Work:partition.hdf      (mounts IHD8:, geometry from the file size)
+    MountDiskImage UNIT 4 Work:disc.iso
+
 ## Early Startup Control and boot settings
 
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
