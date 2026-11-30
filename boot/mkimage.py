@@ -11,6 +11,11 @@ Layout (absolute blocks):
            by "Save" in the Early Startup Control (cart/bootmenu/)
 
 usage: mkimage.py donor.img stage1.bin stage2.bin cart.bin ks.rom alloc_bytes out.hda [amiga_partition.hdf] [--release]
+       [--hwtest hwtest.img]
+
+--hwtest: the hardware test program (hwtest/, image made by hwtest/mkimg.py) after the payload in the
+AOS31_Payload partition; stage 2 reads it from there when D or F is held at the Mac startup (stage 1
+does not load it). The partition also holds the scratch area of the write tests (report.h).
 
 --release (make RELEASE=1): partition and HFS volume names without working names ("AmigaOS", "AmigaOS
 Boot"); the partition types stay, macscsi.device and stage 1 look for them.
@@ -27,6 +32,11 @@ import os, struct, subprocess, sys, tempfile
 B = 512
 HFS_START, HFS_BLOCKS = 96, 8192          # 4 MB HFS partition
 release = '--release' in sys.argv
+hwtest_img = None
+if '--hwtest' in sys.argv:
+    k = sys.argv.index('--hwtest')
+    hwtest_img = sys.argv[k + 1]
+    del sys.argv[k:k + 2]
 argv = [a for a in sys.argv if a not in ('--release', '--profile-always')]
 donor, s1p, s2p, cartp, ksp, alloc_s, out = argv[1:8]
 amiga = argv[8] if len(argv) > 8 and argv[8] else None
@@ -55,15 +65,33 @@ ks_off = len(payload)
 payload += ks
 file_len = len(payload)
 PROFILE_ROOM = 0x18000      # after the payload: buffers of the Mac profile (s2prof.c), part of stage 1's allocation
-struct.pack_into('>IIIIII', payload, 8, file_len + 16 + PROFILE_ROOM, cart_off, len(cart), ks_off, len(ks), file_len)
+# hardware test image (hwtest/mkimg.py): 32-byte header 'MHWT', version, code bytes, bss bytes, relocation
+# count, entry offset; code; relocation offsets. Stage 2 loads it at hw_off of the buffer, relocates it and
+# clears its bss there: hw_room = header + code + the larger of relocations and bss, aligned
+hw = rd(hwtest_img) if hwtest_img else b''
+if hw:
+    assert hw[:4] == b'MHWT', 'hwtest image magic'
+    _, _, hw_code, hw_bss, hw_nrel, _ = struct.unpack('>6I', hw[:24])
+    assert len(hw) == 32 + hw_code + 4 * hw_nrel, 'hwtest image size'
+    hw_room = (32 + hw_code + max(4 * hw_nrel, hw_bss) + 4095) & ~4095
+else:
+    hw_room = 0
+hw_off = ((file_len + 15) & ~15) + PROFILE_ROOM
+alloc_all = hw_off + hw_room + 16
+struct.pack_into('>IIIIII', payload, 8, alloc_all, cart_off, len(cart), ks_off, len(ks), file_len)
 
 
 pay_blocks = (file_len + B - 1) // B
-pay_part = ((pay_blocks + 2 + 2047) // 2048) * 2048      # + the report table and boot settings blocks
+hw_blocks = (len(hw) + B - 1) // B
+SCRATCH_BLOCKS = 1024                                     # report.h RPT_SCRATCH_BLOCKS
+pay_part = ((pay_blocks + hw_blocks + SCRATCH_BLOCKS + 2 + 2047) // 2048) * 2048   # + the report table and boot settings blocks
 PAY_START = HFS_START + HFS_BLOCKS
 CFG_LBA = PAY_START + pay_part - 1
 RPT_LBA = CFG_LBA - 1
+SCRATCH_LBA = PAY_START + pay_blocks + hw_blocks
 struct.pack_into('>I', payload, 32, CFG_LBA)
+# stage 2 header +36: hardware test: first block (absolute LBA), image bytes, load offset, room
+struct.pack_into('>IIII', payload, 36, PAY_START + pay_blocks if hw else 0, len(hw), hw_off if hw else 0, hw_room)
 total = PAY_START + pay_part
 AMI_START = AMI_BLOCKS = 0
 if amiga:
@@ -76,16 +104,18 @@ if amiga:
     total = AMI_START + AMI_BLOCKS
 
 # stage 1 parameters
-struct.pack_into('>IIIH', s1, 0x3F0, PAY_START, pay_blocks, file_len + 16, 0)
+struct.pack_into('>IIIH', s1, 0x3F0, PAY_START, pay_blocks, alloc_all + 16, 0)
 
 # HFS volume with the reserved report files (report.h, README.md "Machine reports"). hfsutils keeps
 # its mount state in $HOME/.hcwd: HOME is the temporary directory, so parallel builds do not share it.
 def text_file(size, slots, top):
-    """Mac text of size bytes: slots equal parts, each spaces after top (first part), ended with CR"""
+    """Mac text of size bytes: slots equal parts, each spaces after top (first part; a list: one per
+    part), ended with CR"""
     part = size // slots
     out = bytearray()
     for k in range(slots):
-        t = (top if k == 0 else '').replace('\n', '\r').encode('ascii')
+        t = top[k] if isinstance(top, list) else (top if k == 0 else '')
+        t = t.replace('\n', '\r').encode('ascii')
         out += t + b' ' * (part - 1 - len(t)) + b'\r'
     return bytes(out)
 
@@ -99,6 +129,11 @@ REPORTS = [  # (kind, name, bytes, slots, text head or None for a binary file)
         'Not run: diagnostics (Early Startup Control, Hardware Diagnostic...)\n'),
     (6, 'Diagnostics.bin', 65536, 1, None),
     (7, 'Snapshot.txt', 524288, 1, 'Snapshot (level 3: HWProbe under AmigaOS)\n\nNot taken: snapshot (HWProbe SNAPSHOT)\n'),
+    (8, 'Full check.txt', 65536, 2, ['Full check, Mac part (before AmigaOS starts)\n\n'
+        'Not run: Mac part (F not held at the Mac startup)\n',
+        'Full check, AmigaOS part (HWProbe VALIDATE)\n\nNot run: AmigaOS part (HWProbe VALIDATE)\n']),
+    (9, 'Hardware test.txt', 65536, 1, 'Hardware test (Mac hardware, without AmigaOS)\n\n'
+        'Not run: hardware test (D not held at the Mac startup)\n'),
 ]
 
 def hfs_extent(vol, name):
@@ -155,7 +190,8 @@ with tempfile.TemporaryDirectory() as td:
 assert hfs[0x400:0x402] == b'BD', 'hformat produced no HFS MDB'
 hfs[0:1024] = s1
 rpt = bytearray(B)
-struct.pack_into('>8I', rpt, 0, 0x52505454, 1, len(REPORTS), 1 if '--profile-always' in sys.argv else 0, HFS_START, HFS_BLOCKS, 0, 0)
+struct.pack_into('>8I', rpt, 0, 0x52505454, 1, len(REPORTS), 1 if '--profile-always' in sys.argv else 0, HFS_START, HFS_BLOCKS,
+                 SCRATCH_LBA, SCRATCH_BLOCKS)
 for i, (kind, name, size, slots, top) in enumerate(REPORTS):
     st, cnt = hfs_extent(hfs, name)
     assert cnt * B == size, '%s: %d blocks' % (name, cnt)
@@ -200,6 +236,7 @@ img[B:64 * B] = m
 img[64 * B:HFS_START * B] = head[64 * B:HFS_START * B]
 img[HFS_START * B:PAY_START * B] = hfs
 img[PAY_START * B:PAY_START * B + file_len] = payload
+if hw: img[(PAY_START + pay_blocks) * B:(PAY_START + pay_blocks) * B + len(hw)] = hw
 img[RPT_LBA * B:(RPT_LBA + 1) * B] = rpt
 with open(out, 'wb') as f:
     f.write(img)
@@ -210,6 +247,6 @@ with open(out, 'wb') as f:
                 if not chunk:
                     break
                 f.write(chunk)
-print('image %s: %d blocks (%.1f MB); HFS %d+%d; payload LBA %d, %d blocks, %d bytes; cart %d bytes at +%#x, ks at +%#x; report table LBA %d; settings LBA %d%s'
-      % (out, total, total * B / 1048576, HFS_START, HFS_BLOCKS, PAY_START, pay_blocks, file_len, len(cart), cart_off, ks_off, RPT_LBA, CFG_LBA,
+print('image %s: %d blocks (%.1f MB); HFS %d+%d; payload LBA %d, %d blocks, %d bytes; cart %d bytes at +%#x, ks at +%#x; hwtest %d bytes, room %d; scratch LBA %d; report table LBA %d; settings LBA %d%s'
+      % (out, total, total * B / 1048576, HFS_START, HFS_BLOCKS, PAY_START, pay_blocks, file_len, len(cart), cart_off, ks_off, len(hw), hw_room, SCRATCH_LBA, RPT_LBA, CFG_LBA,
          ('; AOS31_FFS partition LBA %d, %d blocks' % (AMI_START, AMI_BLOCKS)) if amiga else ''))

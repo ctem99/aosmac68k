@@ -15,7 +15,8 @@
  * channels), [3..7] framebuffer phys/row/width/height/depth, [8] SCC, [9] VIA1, [10] VIA2, [11] Gestalt
  * 'mach', [12] Gestalt 'ram ', [13] boot count (cartridge), [14] render divisor, [15] CLUT mode,
  * [16] SCSI ID; [17..21] boot settings (format 3, bootcfg.h: chip set, P96, joystick, fast RAM limit,
- * joystick keys); [22] bit 1 Mac mouse button down at takeover; [23] settings block LBA; [24] number of physical RAM chunks n (1..8), [25 + 2k] chunk k start,
+ * joystick keys); [22] bit 1 Mac mouse button down at takeover, bit 2 Full Check Mac part written (its
+ * AmigaOS part pending); [23] settings block LBA; [24] number of physical RAM chunks n (1..8), [25 + 2k] chunk k start,
  * [26 + 2k] chunk k size in bytes (page aligned, ascending, merged); [41..47] video (format 4,
  * bootcfg.h: Display Mode setting, mode set, video RAM end, mode list); [48..55] serial
  * (bootcfg.h; [48] only so far); [56..62] mode list continued; [63] cartridge.
@@ -25,6 +26,8 @@
  * Built position independent (-mpcrel); mkimage.py checks it links identically at two addresses. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16;
 #include "bootcfg.h"
+#include "hwctx.h"
+#include "report.h"
 #ifdef CHIPSET_AGA
 #define DEF_CHIPSET CS_AGA
 #else
@@ -57,9 +60,13 @@ extern void takeover(void *h) __attribute__((noreturn));
 void s2_log(const char *s);
 extern long mac_profile(int always, u32 scsi_id, u32 *bytes, u8 *buf, u32 room);
 extern int key_p(void);
+extern int key_down(u32 code);
 extern u32 rpt_flags(u32 scsi_id, u32 cfg_lba);
+extern long rpt_clear(u32 scsi_id, u32 cfg_lba, u32 mask);
+extern long scsi_io(u32 id, const u8 *cdb, u32 cdblen, void *buf, u32 len, u32 write);
+extern void cache_push(void);
 
-struct hdr { u32 bra, magic, alloc, cart_off, cart_len, ks_off, ks_len, file_len, cfg_lba; };
+struct hdr { u32 bra, magic, alloc, cart_off, cart_len, ks_off, ks_len, file_len, cfg_lba, hw_lba, hw_len, hw_off, hw_room; };
 
 static u32 scc;            /* SCC base: ch B ctl +0, ch A ctl +2, ch B data +4, ch A data +6 */
 static u32 fb, fbrow, fbw, fbh, fbdepth;
@@ -375,6 +382,36 @@ static long set_clut(s16 refnum, int depth, u32 *mode)
 	}
 }
 
+/* ---- hardware test (hwtest/, hwctx.h) ----
+ * The image after the payload: read with READ(10) in 64-block steps (as stage 1), its 32-bit
+ * relocations applied (hwtest/mkimg.py: header 'MHWT', version, code bytes, bss bytes, relocation
+ * count, entry offset; code; offsets), its bss cleared, both caches pushed, then its entry called.
+ * Returns the test's result (HWC_CHECK), -1 when the image is absent or not read; HWC_TEST does not
+ * return. */
+static struct hwctx hwc;
+static long hwtest_run(struct hdr *h, u32 base)
+{
+	u8 *dst = (u8 *)base + h->hw_off, cdb[10];
+	u32 n = (h->hw_len + 511) / 512, lba = h->hw_lba, i, done = 0, code, bss, nrel, entry;
+	u32 *rel;
+	if (!h->hw_lba || !h->hw_len || h->hw_off + h->hw_room > h->alloc) { puts_("[s2] hardware test: not in this image\n"); return -1; }
+	while (done < n) {
+		u32 k = n - done > 64 ? 64 : n - done;
+		for (i = 0; i < 10; i++) cdb[i] = 0;
+		cdb[0] = 0x28; cdb[2] = (u8)(lba >> 24); cdb[3] = (u8)(lba >> 16); cdb[4] = (u8)(lba >> 8); cdb[5] = (u8)lba; cdb[8] = (u8)k;
+		if (scsi_io(hwc.scsi_id, cdb, 10, dst + done * 512, k * 512, 0)) { puts_("[s2] hardware test: not read (SCSI error)\n"); return -1; }
+		lba += k; done += k;
+	}
+	if (*(u32 *)dst != 0x4D485754) { puts_("[s2] hardware test: not loaded (no image header)\n"); return -1; }   /* 'MHWT' */
+	code = *(u32 *)(dst + 8); bss = *(u32 *)(dst + 12); nrel = *(u32 *)(dst + 16); entry = *(u32 *)(dst + 20);
+	rel = (u32 *)(dst + 32 + code);
+	for (i = 0; i < nrel; i++) *(u32 *)(dst + 32 + rel[i]) += (u32)(dst + 32);
+	for (i = 0; i < bss; i++) dst[32 + code + i] = 0;
+	cache_push();
+	kv("[s2] hardware test at ", (u32)(dst + 32)); kv(" code ", code); kv(" bss ", bss); puts_("\n");
+	return ((long (*)(struct hwctx *))(dst + 32 + entry))(&hwc);
+}
+
 void stage2_main(u32 base, u32 scsi_id)
 {
 	struct hdr *h = (struct hdr *)base;
@@ -383,7 +420,9 @@ void stage2_main(u32 base, u32 scsi_id)
 	u32 tt[4], clut_mode = 0, dm_cur, vram_rel = 0;
 	static u32 dm_list[DM_MAX];
 	s16 refnum = 0;
-	int src, cfg_r, prof_key;
+	int src, cfg_r, prof_key, prof_done = 0;
+	u32 keys = 0, rflags, fb_log = 0;
+	long chk = -1;
 	struct cfg cfg;
 
 	if ((via1 >> 24) != 0x50) via1 = 0x50F00000;
@@ -397,6 +436,8 @@ void stage2_main(u32 base, u32 scsi_id)
 	src = cfg_r == 1 ? SRC_SAVED : SRC_DEFAULT;
 	quiet = (cfg.ser & 3) == 1;
 	prof_key = key_p();          /* P held at the Mac startup: the Mac profile (s2prof.c) */
+	if (key_down(0x02)) keys |= HWC_KEY_D;   /* D: hardware test (hwtest/); F: Full Check, Mac part (ADB key codes) */
+	if (key_down(0x03)) keys |= HWC_KEY_F;
 
 	puts_("\n\n==== aos31mac68k stage 2 loader v0 (30.11.2026) ====\n");
 	puts_("[s2] serial: 9600 8N1 on both ports (modem = SCC A, printer = SCC B)\n");
@@ -483,6 +524,7 @@ void stage2_main(u32 base, u32 scsi_id)
 		kv("[s2] screen ", fb); puts_(" "); dec(fbw); puts_("x"); dec(fbh); puts_("x"); dec(fbdepth);
 		puts_(" row "); dec(fbrow); puts_("\n");
 	}
+	fb_log = fb;
 	fb = phys(fb);
 	band(1);
 
@@ -506,14 +548,17 @@ void stage2_main(u32 base, u32 scsi_id)
 		while (LM32(0x16A) - t0 < 180 && ++n < 400000000) {
 			if (LM32(0x16A) - last >= 30) { last = LM32(0x16A); putc_('.'); }
 			if (!prof_key) prof_key = key_p();
+			if (key_down(0x02)) keys |= HWC_KEY_D;
+			if (key_down(0x03)) keys |= HWC_KEY_F;
 		}
 	}
 	puts_("\n");
 
 	/* Mac profile: P held, or the report table's "every startup" flag (report.h). Before the
 	 * takeover, while the Mac ROM's File Manager, Slot Manager, ADB and SCSI Managers run. */
+	rflags = rpt_flags(scsi_id, h->cfg_lba);
 	{
-		int always = (rpt_flags(scsi_id, h->cfg_lba) & 1) != 0;
+		int always = (rflags & RPT_F_PROFILE_ALWAYS) != 0;
 		if (prof_key || always) {
 			u32 n = 0;
 			long e;
@@ -522,8 +567,27 @@ void stage2_main(u32 base, u32 scsi_id)
 			e = mac_profile(!prof_key, scsi_id, &n, (u8 *)base + spare, h->alloc > spare ? h->alloc - spare : 0);
 			if (e == 1) puts_("[s2] Mac profile: not written (no room in the payload buffer)\n");
 			else if (e) { puts_("[s2] Mac profile: not written (File Manager error "); dec((u32)-e); puts_(")\n"); }
-			else { puts_("[s2] Mac profile: written, "); dec(n); puts_(" bytes of text\n"); band(3); }
+			else { puts_("[s2] Mac profile: written, "); dec(n); puts_(" bytes of text\n"); band(3); prof_done = 1; }
 		}
+	}
+
+	/* hardware test (D held: does not return) or the Full Check's Mac part (F held, or the report
+	 * table's one-shot flag set by the Early Startup Control: cleared first, so a test that hangs is
+	 * not started again at the next startup), while the Mac ROM still runs (hwctx.h) */
+	if (rflags & RPT_F_CHECK_ONCE) { keys |= HWC_KEY_ONCE; rpt_clear(scsi_id, h->cfg_lba, RPT_F_CHECK_ONCE); }
+	if (keys & (HWC_KEY_D | HWC_KEY_F | HWC_KEY_ONCE)) {
+		hwc.magic = HWC_MAGIC; hwc.mode = (keys & HWC_KEY_D) ? HWC_TEST : HWC_CHECK;
+		hwc.scsi_id = scsi_id; hwc.cfg_lba = h->cfg_lba;
+		hwc.fb = fb_log; hwc.fb_phys = fb; hwc.fbrow = fbrow; hwc.fbw = fbw; hwc.fbh = fbh; hwc.fbdepth = fbdepth;
+		hwc.refnum = (u32)(int)refnum; hwc.via1 = via1; hwc.via2 = via2; hwc.scc = scc; hwc.rombase = rombase;
+		hwc.mach = mach; hwc.ram = ram; hwc.lram = lram; hwc.tc = tc;
+		hwc.ck_n = (u32)ck_n;
+		for (i = 0; i < 2 * MAXCK; i++) hwc.ck[i] = ck[i];
+		hwc.self = base; hwc.self_len = h->alloc;
+		hwc.keys = keys | (prof_key ? HWC_KEY_P : 0); hwc.ticks = LM32(0x16A); hwc.profile = (u32)prof_done; hwc.clut = clut_mode;
+		puts_(hwc.mode == HWC_TEST ? "[s2] hardware test: starting\n" : "[s2] Full Check, Mac part: starting\n");
+		chk = hwtest_run(h, base);
+		if (hwc.mode == HWC_CHECK) { puts_("[s2] Full Check, Mac part: "); puts_(chk == 0 ? "written\n" : "not written\n"); }
 	}
 
 	for (i = 0; i < 64; i++) hwinfo[i] = 0;
@@ -556,6 +620,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	puts_("[s2]   cart -> $F00000, Kickstart 40.063 -> $F80000, jump $F800D2. Next lines come from the cartridge.\n");
 	band(2);
 	if (cfg_button()) hwinfo[22] |= 2;       /* Mac mouse button down at takeover: the cartridge starts with it down */
+	if (chk == 0) hwinfo[22] |= 4;           /* Full Check: Mac part written, the AmigaOS part pending (HWProbe VALIDATE PENDING) */
 	__asm__ volatile("ori.w #0x0700,%%sr" ::: "memory");
 	LM8(via1 + vIER) = 0x7F; LM8(via1 + vIFR) = 0x7F;
 	LM8(via2 + vIER) = 0x7F; LM8(via2 + vIFR) = 0x7F;

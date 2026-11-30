@@ -29,7 +29,7 @@ AMIGA_PART ?= $(HOME)/Documents/WınUAE/HDF/WB31-CLEAN.hdf
 SINGLE  = $(O)/HD0_512-single.hda
 
 all: $(OUT) $(O)/vecs.elf
-	$(SCAN) $(O)/stage2.bin $(O)/cart.bin $(OUT)
+	$(SCAN) $(O)/stage2.bin $(O)/cart.bin $(HWT) $(OUT)
 
 ocs:
 	$(MAKE) O=out/ocs CHIPSET=ocs all
@@ -48,12 +48,12 @@ $(O)/stage1.bin: stage1.S | $(O)
 # word (HWINFO[48], layout in cart/devices/serial.c) whatever the saved settings say;
 # make S2FLAGS=-DRAMCAP=0x01400000 O=out/r20: the loader hands over that many bytes of RAM (stage2.c)
 S2FLAGS ?=
-$(O)/stage2.o: stage2.c bootcfg.h | $(O)
+$(O)/stage2.o: stage2.c bootcfg.h hwctx.h report.h | $(O)
 	$(CC) $(CFLAGS) $(CHIPFLAGS) $(S2FLAGS) -mpcrel -c stage2.c -o $@
 # boot settings (bootcfg.c, bootcfg.h): the settings block of the boot disk -> HWINFO
 $(O)/bootcfg.o: bootcfg.c bootcfg.h | $(O)
 	$(CC) $(CFLAGS) -mpcrel -c bootcfg.c -o $@
-$(O)/stage2s.o: stage2.S | $(O)
+$(O)/stage2s.o: stage2.S mactrap.inc | $(O)
 	$(CC) $(CFLAGS) -c stage2.S -o $@
 # Mac profile (s2prof.c, report.h): level 1 of the machine reports
 $(O)/s2prof.o: s2prof.c report.h | $(O)
@@ -126,13 +126,37 @@ $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
 	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
-$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL)
+# hardware test (hwtest/, README.md "Hardware test"): linked at 0, relocated and started by stage 2 when D
+# or F is held at the Mac startup; placed after the payload in the AOS31_Payload partition (mkimage.py)
+HWT_SRC = $(wildcard hwtest/*.c) hwtest/hwtest.S
+HWT_OBJ = $(patsubst hwtest/%,$(O)/hwtest/%.o,$(HWT_SRC)) $(O)/hwtest/font.o
+HWT     = $(O)/hwtest/hwtest.img
+$(O)/hwtest/font.c: hwtest/mkfont.py cart/ks.rom
+	@mkdir -p $(O)/hwtest
+	$(PY) hwtest/mkfont.py cart/ks.rom $@
+$(O)/hwtest/font.o: $(O)/hwtest/font.c
+	$(CC) $(CFLAGS) -Os -c $< -o $@
+# make HTFLAGS=-DHT_ONLY=0x3FFF O=out/htq: test build of the hardware test with a subset of its part-2 tests
+# (hwtest/main.c run_test: bit 14 = RAM)
+HTFLAGS ?=
+$(O)/hwtest/%.c.o: hwtest/%.c hwtest/hwtest.h hwtest/str.h hwctx.h report.h
+	@mkdir -p $(O)/hwtest
+	$(CC) $(CFLAGS) $(HTFLAGS) -Os -fno-auto-inc-dec -c $< -o $@
+$(O)/hwtest/%.S.o: hwtest/%.S mactrap.inc
+	@mkdir -p $(O)/hwtest
+	$(CC) $(CFLAGS) -c $< -o $@
+$(HWT): $(HWT_OBJ) hwtest/hwtest.ld hwtest/mkimg.py
+	$(LD) -q -T hwtest/hwtest.ld -o $(O)/hwtest/hwtest.elf $(HWT_OBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(CHKAI) $(O)/hwtest/hwtest.elf
+	$(PY) hwtest/mkimg.py $(O)/hwtest/hwtest.elf $@
+
+$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py $(HWT)
+	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --hwtest $(HWT)
 
 single: $(SINGLE)
 	$(SCAN) $(SINGLE)
-$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL)
+$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom mkimage.py $(HWT)
+	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --hwtest $(HWT)
 
 # Picasso96 board driver for the Mac framebuffer: $(O)/p96/Mac.card (install: p96/install.py <hdf>)
 p96:
@@ -149,7 +173,7 @@ MKREL = $(if $(filter 1,$(RELEASE)),--release)
 release: all p96
 	$(MAKE) scan
 scan:
-	$(PY) tests/scan.py $(O)/stage2.bin $(O)/cart.bin $(O)/HD00_512.hda $(O)/p96/Mac.card \
+	$(PY) tests/scan.py $(O)/stage2.bin $(O)/cart.bin $(O)/hwtest/hwtest.img $(O)/HD00_512.hda $(O)/p96/Mac.card \
 	  $(wildcard $(O)/HD0_512-single.hda) $(SCAN_EXTRA)
 .PHONY: release scan
 
