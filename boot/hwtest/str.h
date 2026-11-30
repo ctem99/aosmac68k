@@ -291,7 +291,7 @@
 #define T_L_CPUBAD   "  %s: $%08X, expected $%08X"
 #define T_L_CPUREGS  "  CACR $%08X, TC $%08X, VBR $%08X"
 #define T_L_FPUBAD   "  %s: $%08X%08X, expected $%08X%08X"
-#define T_L_EXCL     "Not tested: $%08X-$%08X (this program, stage 2 and their data)"
+#define T_L_EXCL     "Not tested: $%08X-$%08X (this program, the loader and their data)"
 #define T_L_BANK     "Bank %u: $%08X-$%08X"
 #define T_L_RAMTOT   "Tested: %u KB"
 #define T_L_VRAM     "Video RAM $%08X-$%08X; the screen is cleared afterwards"
