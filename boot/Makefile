@@ -48,7 +48,7 @@ $(O)/stage1.bin: stage1.S | $(O)
 # word (HWINFO[48], layout in cart/devices/serial.c) whatever the saved settings say;
 # make S2FLAGS=-DRAMCAP=0x01400000 O=out/r20: the loader hands over that many bytes of RAM (stage2.c)
 S2FLAGS ?=
-$(O)/stage2.o: stage2.c bootcfg.h | $(O)
+$(O)/stage2.o: stage2.c bootcfg.h caps.h | $(O)
 	$(CC) $(CFLAGS) $(CHIPFLAGS) $(S2FLAGS) -mpcrel -c stage2.c -o $@
 # boot settings (bootcfg.c, bootcfg.h): the settings block of the boot disk -> HWINFO
 $(O)/bootcfg.o: bootcfg.c bootcfg.h | $(O)
@@ -56,7 +56,7 @@ $(O)/bootcfg.o: bootcfg.c bootcfg.h | $(O)
 $(O)/stage2s.o: stage2.S | $(O)
 	$(CC) $(CFLAGS) -c stage2.S -o $@
 # Mac profile (s2prof.c, report.h): level 1 of the machine reports
-$(O)/s2prof.o: s2prof.c report.h | $(O)
+$(O)/s2prof.o: s2prof.c report.h caps.h | $(O)
 	$(CC) $(CFLAGS) -Os -mpcrel -c s2prof.c -o $@
 
 # PIC check: link at 0 and at 0x10000; the binaries must be identical
@@ -91,7 +91,7 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/crash.c cart/diagrun.c cart/vecs.h cart/diag.h report.h cart/link.ld $(DEVSRC) | $(O)
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/crash.c cart/diagrun.c cart/vecs.h cart/diag.h report.h caps.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
@@ -124,7 +124,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 # Early Startup Control module (cart/bootmenu/): an AmigaDOS load file of one hunk on the payload
 # partition (mkimage.py --menu), loaded by the stub bm_stub.c only when the menu is wanted
 BMSRC = cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_calls.h \
-        cart/bootmenu/bm_mod.S cart/bootmenu/bm_mod.ld cart/floppy/fdf.h p96/elf2hunk.py
+        cart/bootmenu/bm_mod.S cart/bootmenu/bm_mod.ld cart/floppy/fdf.h caps.h p96/elf2hunk.py
 $(O)/bootmenu.mod: $(BMSRC) | $(O)
 	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
 	$(CC) $(CFLAGS) -c cart/bootmenu/bm_mod.S -o $(O)/bm_mod.o

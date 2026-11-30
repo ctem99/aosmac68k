@@ -140,6 +140,16 @@ The menu is a module on the boot disk, not part of the cartridge:
   An entry is only added at the end, and BMC_VERSION counts up with it.
   A module refuses a table older than its own version.
 
+Capability table (caps.h): what the machine has, for ghosting and the Automatic settings. Stage 2
+fills it under the Mac ROM at every Mac startup (s2prof.c caps_fill, the Gestalt and Slot Manager code
+of the Mac profile): machine, CPU, FPU, MMU, RAM, video RAM, sound chip (version register) and its
+output bits, video chip (DrHW of the enabled video sResource), depths and largest mode, network
+sResources, serial ports, floppy drives (.Sony drive queue entries), the monitor (the video sResource
+the ROM chose from the sense lines). The takeover copies it to the handoff page at $F7F800, which
+ColdReboot keeps. The cartridge adds the SCSI bus as macscsi.device finds it (IDs, peripheral types,
+DaynaPORT devices). The menu reads it through the call table (version 2) and logs it on the console
+when it opens.
+
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
 of that RAM by address: chip RAM $0-$1FFFFF, the fast RAM ranges, and the reserved ranges (CIA space

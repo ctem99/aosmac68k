@@ -57,10 +57,12 @@
 #include "bm_gcc.h"
 #include "../floppy/fdf.h"
 #include "bm_calls.h"
+#include "../../caps.h"
 
 /* the Kickstart extension's entries and data, through the stub's call table (bm_calls.h) */
 static const struct bm_calls *bmc;
 #define HWINFO                    (bmc->hwinfo)
+#define BMC_HAS(f)                ((ULONG)&((struct bm_calls *)0)->f < bmc->size)
 #define chip_set                  (*bmc->chip_set)
 #define joy_on                    (*bmc->joy_on)
 #define MEMINFO                   ((struct mem_info *)bmc->mem_info)
@@ -1103,6 +1105,35 @@ static struct Node    joyNodes[11];
 static char           joyText[11][36];
 
 static BOOL  hwValid(void) { return HWINFO[0] == HW_MAGIC && HWINFO[1] >= 3; }
+
+/* the capability table (caps.h), or NULL: none handed over (qemu -kernel bench) */
+static volatile ULONG *Caps(void)
+{
+volatile ULONG *c = BMC_HAS(caps) ? (volatile ULONG *)bmc->caps : NULL;
+
+    return c && c[CAPS_ID] == CAPS_MAGIC && c[CAPS_VER] >= 1 ? c : NULL;
+}
+
+#ifndef RELEASE
+static VOID CapsLog(VOID)
+{
+volatile ULONG *c = Caps();
+static const UBYTE f[] = { CAPS_MACH, CAPS_CPU, CAPS_FPU, CAPS_MMU, CAPS_RAM, CAPS_VRAM, CAPS_SND, CAPS_SNDBITS,
+                           CAPS_VIDEO, CAPS_DEPTHS, CAPS_NET, CAPS_SERIAL, CAPS_FLOPPY, CAPS_SCSI, CAPS_SCSITYPES, CAPS_SCSINET };
+char  b[16];
+ULONG i;
+
+    puts_("[bootmenu] capabilities:");
+    if (!c)
+        puts_(" none handed over");
+    for (i = 0; c && i < sizeof(f); i++)
+    {
+        sprintf(b," %lx",c[f[i]]);
+        puts_(b);
+    }
+    puts_("\n");
+}
+#endif
 static ULONG hwChip(void)  { ULONG c = HWINFO[17] & 3; return c ? c - 1 : (ULONG)chip_set; }
 static ULONG hwDisplay(void)    /* Display Mode labels from the loader's list; -> active label */
 {
@@ -2698,6 +2729,9 @@ struct BMConfig          *config;
     else if (mbuttons)   /* if the mouse button is down, put up the GUI */
     {
         puts_("[bootmenu] Early Startup Control (mouse button held)\n");
+#ifndef RELEASE
+        CapsLog();
+#endif
         InitGlobalData(gd);
 
         devices     = 0;

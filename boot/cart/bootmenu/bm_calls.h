@@ -9,7 +9,7 @@
 #define BM_CALLS_H
 struct fdfile;
 #define BMC_MAGIC   0x424D4354              /* 'BMCT' */
-#define BMC_VERSION 1
+#define BMC_VERSION 2
 struct bm_calls {
 	unsigned int   magic;
 	unsigned short version, size;
@@ -36,6 +36,8 @@ struct bm_calls {
 	int  (*fdf_stopped)(void);
 	const char *(*fdf_volume)(const struct fdfile *f);
 	int  (*fdf_load)(int u, const struct fdfile *f, int wp);
+	/* version 2 */
+	volatile unsigned int *caps;            /* capability table, CAPS_ADDR (caps.h) */
 };
 
 /* the menu module on the boot disk (mkimage.py): an AmigaDOS load file of one HUNK_CODE with

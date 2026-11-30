@@ -14,6 +14,7 @@
 #include "bm_lvo.h"
 #include "bm_calls.h"
 #include "../floppy/fdf.h"
+#include "../../caps.h"
 
 #define HWINFO   ((volatile ULONG *)0x00F7F000)
 #define HW_MAGIC 0x414F5348
@@ -75,6 +76,7 @@ static const struct bm_calls calls = {
 	&chip_set, &joy_on, (int (*)(unsigned char))adb_from_amiga, &mem_info, (int (*)(unsigned char *))diag_run,
 	fd_menu_info, fd_menu_eject, fd_menu_protect, fd_load_scsi, fd_scsi_images,
 	fdf_search, fdf_stopped, fdf_volume, fdf_load,
+	(volatile unsigned int *)CAPS_ADDR,
 };
 
 static ULONG sum(const ULONG *l, ULONG n)

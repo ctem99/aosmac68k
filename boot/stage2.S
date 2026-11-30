@@ -249,7 +249,8 @@ scsi_io:
 	rts
 
 /* void takeover(struct handoff *h) - never returns.
- * handoff: +0 cart src, +4 cart len, +8 ks src, +12 ks len, +16 hwinfo src (256 bytes), +20 stack top.
+ * handoff: +0 cart src, +4 cart len, +8 ks src, +12 ks len, +16 hwinfo src (256 bytes), +20 stack top,
+ * +24 capability table src (256 bytes, caps.h).
  * All sources must be identity mapped (checked by stage2_main with PTESTR before calling). */
 	.globl	takeover
 takeover:
@@ -295,6 +296,12 @@ takeover:
 	move.w	#63, %d1
 4:	move.l	(%a0)+, (%a1)+
 	dbra	%d1, 4b
+	/* capability table -> $F7F800 (caps.h CAPS_ADDR) */
+	move.l	24(%a2), %a0
+	move.l	#0x00F7F800, %a1
+	move.w	#63, %d1
+7:	move.l	(%a0)+, (%a1)+
+	dbra	%d1, 7b
 	/* low memory: no stale ExecBase at 4 (exec would try a warm start) */
 	move.l	#0x400, %a0
 5:	clr.l	-(%a0)

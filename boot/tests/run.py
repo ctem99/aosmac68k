@@ -16,7 +16,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              against tests/ref/wb_rom.ppm.gz, S:Boot.log on the boot partition with the console text
   wb_bench   bench: Workbench with Mac.card, no Alert or exception, screen against tests/ref/wb_bench
   menu       rom: Early Startup Control opened with the mouse button held (the menu module read from
-             the boot disk first); Hardware Options, Picasso96 Disabled, Memory Options (16 MB, Use),
+             the boot disk first; the capability table as stage 2 and the cartridge filled it); Hardware Options, Picasso96 Disabled, Memory Options (16 MB, Use),
              Use, Boot; after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM
              limit, the fast RAM total is 16 MB, and no SetSwitch follows; then a boot disk without
              the module (module table cleared) with the button held: the log line, DH0 boots
@@ -208,6 +208,13 @@ def t_menu(args, d):
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
         check(q.wait_log(r'\[bootmenu\] menu module: \d+ bytes from block \d+\n', 5, start=n), 'Not loaded: menu module')
+        # capability table (caps.h): stage 2's part (Quadra 800: machine 35, 68040 with FPU and MMU, EASC,
+        # DAFB, SONIC, 2 serial ports) and the cartridge's SCSI part (IDs 0 and 1, disks)
+        m = q.wait_log(r'\[bootmenu\] capabilities:([ 0-9A-Fa-f]*)\n', 5, start=n)
+        check(m, 'Not handed over: capability table')
+        f = m.group(1).lower().split()
+        check(len(f) == 16 and f[:4] == ['23', '5', '3', '4'] and f[6] == '800000b0' and f[8] == '1c' and f[10] == '10110'
+              and f[11] == '2' and f[13] == '80000003' and f[14] == 'ffffff00', 'Not matched: capability table (%s)' % m.group(1))
         q.mouse_button(0); time.sleep(2)
         check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)

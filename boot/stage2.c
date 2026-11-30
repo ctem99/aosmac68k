@@ -19,12 +19,14 @@
  * [26 + 2k] chunk k size in bytes (page aligned, ascending, merged); [41..47] video (format 4,
  * bootcfg.h: Display Mode setting, mode set, video RAM end, mode list); [48..55] serial
  * (bootcfg.h; [48] only so far); [56..62] mode list continued; [63] cartridge.
+ * Capability table (caps.h, s2prof.c caps_fill): 64 longs, copied by the takeover to $F7F800.
  * Boot settings (bootcfg.c): the settings block saved on this disk by Kickstart's Early Startup
  * Control (the cartridge's fork; hold the mouse button while Kickstart starts), else the built-in
  * defaults.
  * Built position independent (-mpcrel); mkimage.py checks it links identically at two addresses. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16;
 #include "bootcfg.h"
+#include "caps.h"
 #ifdef CHIPSET_AGA
 #define DEF_CHIPSET CS_AGA
 #else
@@ -58,6 +60,7 @@ void s2_log(const char *s);
 extern long mac_profile(int always, u32 scsi_id, u32 *bytes, u8 *buf, u32 room);
 extern int key_p(void);
 extern u32 rpt_flags(u32 scsi_id, u32 cfg_lba);
+extern void caps_fill(u32 *c);   /* s2prof.c: the capability table (caps.h) */
 
 struct hdr { u32 bra, magic, alloc, cart_off, cart_len, ks_off, ks_len, file_len, cfg_lba; };
 
@@ -66,6 +69,7 @@ static u32 fb, fbrow, fbw, fbh, fbdepth;
 static u32 tc, pgmask;
 static u32 hwinfo[64];
 static u32 handoff[8];
+static u32 caps[CAPS_LONGS];
 /* the big buffers last in the image (stage2.ld .bss.big): code reaches the rest with 16-bit PC offsets */
 static u8 stack_area[8192] __attribute__((section(".bss.big")));
 static u8 cspec[256 * 8] __attribute__((section(".bss.big")));
@@ -526,6 +530,12 @@ void stage2_main(u32 base, u32 scsi_id)
 		}
 	}
 
+	caps_fill(caps);
+	kv("[s2] capabilities: machine ", caps[CAPS_MACH]); kv(" cpu ", caps[CAPS_CPU]); kv(" fpu ", caps[CAPS_FPU]);
+	kv(" mmu ", caps[CAPS_MMU]); kv(" sound ", caps[CAPS_SND]); kv(" bits ", caps[CAPS_SNDBITS]);
+	kv(" video ", caps[CAPS_VIDEO]); kv(" depths ", caps[CAPS_DEPTHS]); kv(" vram ", caps[CAPS_VRAM]);
+	kv(" net ", caps[CAPS_NET]); kv(" serial ", caps[CAPS_SERIAL]); kv(" floppy ", caps[CAPS_FLOPPY]); puts_("\n");
+
 	for (i = 0; i < 64; i++) hwinfo[i] = 0;
 	hwinfo[0] = 0x414F5348;    /* 'AOSH' */
 	hwinfo[1] = 4;             /* format 4: + boot settings [17..21], serial [48]; video modes [41..47], [56..62] */
@@ -551,6 +561,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	handoff[2] = base + h->ks_off;   handoff[3] = h->ks_len;
 	handoff[4] = (u32)hwinfo;
 	handoff[5] = ((u32)stack_area + sizeof stack_area) & ~15u;
+	handoff[6] = (u32)caps;
 
 	puts_("[s2] takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches+MMU off,\n");
 	puts_("[s2]   cart -> $F00000, Kickstart 40.063 -> $F80000, jump $F800D2. Next lines come from the cartridge.\n");
