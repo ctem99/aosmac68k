@@ -47,11 +47,20 @@ __asm__("	.text\n"
 
 static void *sys;
 static int errors;
-/* the change interrupt is a software interrupt (exec Cause): it runs at the next interrupt exit */
+/* the change interrupt is a software interrupt (exec Cause): it runs when the cartridge next
+ * dispatches the Amiga levels (its VIA tick). Waited for up to 1 s of beam lines (VPOSR V8,
+ * VHPOSR V7-V0): a fixed count of loop passes was too short when qemu's host thread stalled. */
+static u32 vline(void)
+{
+	u16 a, h, b, h2;
+	do { a = *(volatile u16 *)0xDFF004; h = *(volatile u16 *)0xDFF006; b = *(volatile u16 *)0xDFF004; h2 = *(volatile u16 *)0xDFF006; }
+	while (((a ^ b) & 1) || ((h ^ h2) & 0xFF00));
+	return ((u32)(a & 1) << 8) | (h >> 8);
+}
 static void settle(volatile u32 *c, u32 was)
 {
-	u32 t;
-	for (t = 0; t < 200000 && *c == was; t++) ;
+	u32 seen = 0, last = vline(), v;
+	while (*c == was && seen < 15625) { v = vline(); if (v != last) { seen += v > last ? v - last : v + 312 - last; last = v; } }
 }
 static void check(int ok, const char *what) { say(ok ? "[fdtest] ok: " : "[fdtest] FAIL: "); say(what); say("\n"); if (!ok) errors++; }
 
