@@ -7,7 +7,8 @@ Layout (absolute blocks):
   64..95   driver partition, copied verbatim from the donor (A/UX 3.1 disk: "Macintosh" Apple_Driver)
   96..     Apple_HFS "aos31mac68k" (hformat'ed, boot blocks = stage1.bin)
   ...      "aos31mac68k payload" (stage2 + cartridge + Kickstart), read by stage 1 with SCSI READ(10);
-           then the Early Startup Control module (--menu); its last three blocks are the module table,
+           then the Early Startup Control module (--menu); its last eleven blocks are 8 profile blocks
+           (zero = empty; written by the Early Startup Control's Profiles page), the module table,
            the report table and the boot settings block (bootcfg.h; zero = nothing saved), written
            only by "Save" in the Early Startup Control (cart/bootmenu/)
 
@@ -75,7 +76,7 @@ pay_blocks = (file_len + B - 1) // B
 menu_len = len(menu or b'')
 menu = (menu or b'') + b'\0' * (-menu_len % B)
 mod_blocks = len(menu) // B
-RESERVED = 3                # module table, report table, boot settings
+RESERVED = 11               # 8 profiles, module table, report table, boot settings
 pay_part = ((pay_blocks + mod_blocks + RESERVED + 2047) // 2048) * 2048
 PAY_START = HFS_START + HFS_BLOCKS
 CFG_LBA = PAY_START + pay_part - 1
