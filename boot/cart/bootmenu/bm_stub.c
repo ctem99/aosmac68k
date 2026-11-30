@@ -77,6 +77,11 @@ static const struct bm_calls calls = {
 	fd_menu_info, fd_menu_eject, fd_menu_protect, fd_load_scsi, fd_scsi_images,
 	fdf_search, fdf_stopped, fdf_volume, fdf_load,
 	(volatile unsigned int *)CAPS_ADDR,
+#ifdef CHIPSET_AGA
+	2,
+#else
+	0,
+#endif
 };
 
 static ULONG sum(const ULONG *l, ULONG n)

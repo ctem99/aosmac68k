@@ -27,6 +27,7 @@
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16;
 #include "bootcfg.h"
 #include "caps.h"
+#include "autocfg.h"
 #ifdef CHIPSET_AGA
 #define DEF_CHIPSET CS_AGA
 #else
@@ -69,7 +70,8 @@ static u32 fb, fbrow, fbw, fbh, fbdepth;
 static u32 tc, pgmask;
 static u32 hwinfo[64];
 static u32 handoff[8];
-static u32 caps[CAPS_LONGS];
+static u32 caps[2 * CAPS_LONGS];   /* the capability table, then HWX (autocfg.h): $F7F800-$F7F9FF */
+static u32 meas[3];                /* CAPS_M0..: CPU index, RAM read KB/s, video RAM read and write KB/s */
 /* the big buffers last in the image (stage2.ld .bss.big): code reaches the rest with 16-bit PC offsets */
 static u8 stack_area[8192] __attribute__((section(".bss.big")));
 static u8 cspec[256 * 8] __attribute__((section(".bss.big")));
@@ -104,6 +106,29 @@ static void hex(u32 v, int n) { const char *h = "0123456789abcdef"; while (n--) 
 static void dec(u32 v) { char b[12]; int i = 0; do { b[i++] = (char)('0' + v % 10); v /= 10; } while (v); while (i--) putc_(b[i]); }
 static void kv(const char *k, u32 v) { puts_(k); hex(v, 8); }
 #endif
+
+/* Measurements for the Automatic settings (autocfg.h), each over 6 ticks of the 60.15 Hz Ticks
+ * counter ($16A, 99.8 ms), interrupts on:
+ *  [0] CPU index: iterations of subq.l/bne.s (3 cycles each on a 68040: MC68040 User's Manual,
+ *      section 10, integer instruction timings), scaled to 100 for a 25 MHz 68040 (8333 per ms);
+ *  [1] RAM read in KB/s: longs summed over 64 KB of the payload buffer (larger than the data cache);
+ *  [2] video RAM in KB/s: each long of the frame buffer's first 64 KB read and written back unchanged. */
+static u32 ticks6(void) { u32 t = LM32(0x16A); while (LM32(0x16A) == t) ; return LM32(0x16A); }
+static void measure(u32 buf, u32 vram, u32 vlen)
+{
+	u32 t, n, i, s = 0;
+	volatile u32 *p;
+	t = ticks6(); n = 0;
+	while (LM32(0x16A) - t < 6) { u32 k = 1000; __asm__ volatile("1: subq.l #1,%0\n\tbne.s 1b" : "+d"(k)); n++; }
+	meas[0] = n * 10 * 100 / 8333;
+	t = ticks6(); n = 0;
+	while (LM32(0x16A) - t < 6) { for (p = (volatile u32 *)buf, i = 0; i < 16384; i++) s += p[i]; n++; }
+	meas[1] = n * 64 * 10 + (s & 0);
+	if (vlen > 65536) vlen = 65536;
+	t = ticks6(); n = 0;
+	while (vlen && LM32(0x16A) - t < 6) { for (p = (volatile u32 *)vram, i = 0; i < vlen / 4; i++) p[i] = p[i]; n++; }
+	meas[2] = n * (vlen >> 10) * 10;
+}
 
 void s2_log(const char *s) { puts_("[s2] Mac profile: "); puts_(s); puts_("\n"); }
 
@@ -388,6 +413,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	static u32 dm_list[DM_MAX];
 	s16 refnum = 0;
 	int src, cfg_r, prof_key;
+	u32 auto_disp = 0;
 	struct cfg cfg;
 
 	if ((via1 >> 24) != 0x50) via1 = 0x50F00000;
@@ -483,10 +509,16 @@ void stage2_main(u32 base, u32 scsi_id)
 	{
 		u32 i2;
 		for (i2 = 0; i2 < DM_MAX; i2++) dm_list[i2] = 0;
+		if (cfg.autom & AUTO_DISPLAY) cfg.disp = 0;
 		dm_cur = vid_setup(refnum, &cfg, cfg_r == 1, scsi_id, h->cfg_lba, dm_list, &vram_rel);
+		if (cfg.disp) {                       /* a mode this machine does not offer: Automatic */
+			for (i2 = 0; i2 < DM_MAX && dm_list[i2] != cfg.disp; i2++) ;
+			if (i2 == DM_MAX) auto_disp = AUTO_DISPLAY;
+		}
 		kv("[s2] screen ", fb); puts_(" "); dec(fbw); puts_("x"); dec(fbh); puts_("x"); dec(fbdepth);
 		puts_(" row "); dec(fbrow); puts_("\n");
 	}
+	measure(base, fb, fbrow * fbh);
 	fb = phys(fb);
 	band(1);
 
@@ -531,6 +563,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	}
 
 	caps_fill(caps);
+	caps[CAPS_M0] = meas[0]; caps[CAPS_M0 + 1] = meas[1]; caps[CAPS_M0 + 2] = meas[2];
 #ifdef CAPS_FAKE
 	{ u32 *c = caps; CAPS_FAKE; }   /* test builds (make S2FLAGS=-DCAPS_FAKE=...): capabilities changed, e.g. c[CAPS_SERIAL]=0 */
 #endif
@@ -538,6 +571,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	kv(" mmu ", caps[CAPS_MMU]); kv(" sound ", caps[CAPS_SND]); kv(" bits ", caps[CAPS_SNDBITS]);
 	kv(" video ", caps[CAPS_VIDEO]); kv(" depths ", caps[CAPS_DEPTHS]); kv(" vram ", caps[CAPS_VRAM]);
 	kv(" net ", caps[CAPS_NET]); kv(" serial ", caps[CAPS_SERIAL]); kv(" floppy ", caps[CAPS_FLOPPY]); puts_("\n");
+	puts_("[s2] measured: CPU index "); dec(meas[0]); puts_(", RAM read "); dec(meas[1]); puts_(" KB/s, video RAM "); dec(meas[2]); puts_(" KB/s\n");
 
 	for (i = 0; i < 64; i++) hwinfo[i] = 0;
 	hwinfo[0] = 0x414F5348;    /* 'AOSH' */
@@ -557,6 +591,14 @@ void stage2_main(u32 base, u32 scsi_id)
 	hwinfo[48] = HWINFO48;     /* test builds (make S2FLAGS=-DHWINFO48=n): this serial word whatever was saved */
 #endif
 	hwinfo[23] = h->cfg_lba;         /* settings block, for the Early Startup Control's "Save" */
+	/* HWX (autocfg.h) and the Automatic settings: those set so, and those that do not fit this machine */
+	{
+		u32 *x = caps + CAPS_LONGS, m;
+		x[0] = HWX_MAGIC; x[1] = 1; x[3] = cfg.paula;
+		m = auto_fit(caps, cfg.autom | auto_disp, hwinfo, x);
+		auto_apply(caps, m, hwinfo, x);
+		kv("[s2] automatic settings ", m); puts_(", Paula level "); dec(x[3]); puts_("\n");
+	}
 	kv("[s2] HWINFO boot settings [17] ", hwinfo[17]); kv(" [18] ", hwinfo[18]); kv(" keys ", hwinfo[19]); kv(" ", hwinfo[20]);
 	kv(" ", hwinfo[21]); kv(" serial [48] ", hwinfo[48]); puts_("\n");
 

@@ -174,6 +174,48 @@ What this machine or configuration cannot do is ghosted (cart/bootmenu/bootmenu.
 - Test builds with faked capabilities: `make O=out/capsfake S2FLAGS=-DCAPS_FAKE=c[CAPS_SERIAL]=0,c[CAPS_VIDEO]=0`
   (stage 2 changes the table after caps_fill; test "ghost").
 
+Every setting has an "Automatic" entry first, which shows what it resolves to on this machine, for
+example "Automatic (AGA)". It is the default on a fresh disk. A manual choice overrides one setting;
+Optimal Settings on the main page sets every setting back to Automatic (takes effect with Boot, like
+Use). The resolution is one header for stage 2 and the menu (autocfg.h):
+
+| Setting | Automatic resolves to |
+|---|---|
+| Chip Set | the cartridge build's chip set (AGA; OCS for `make ocs`) |
+| Memory | Maximum |
+| Picasso96 | Enabled with a video chip and at least 1 MB of video RAM, else Disabled |
+| Display Mode | Mac Default: the mode the ROM chose from the monitor sense lines |
+| Floppy drives | 2 Drives |
+| Joystick Layer, Layout | Disabled, CD32 |
+| Debug Console, Baud Rate | Enabled, 9600 |
+| Paula | the highest level within the CPU budget (Paula below) |
+
+- State: the automatic mask in HWX[2] (handoff page $F7F900, autocfg.h: one bit per setting, AUTO_*;
+  bits 16-23 for CPU Options). HWINFO and HWX hold the resolved values, so the cartridge needs no
+  knowledge of Automatic. Stage 2 resolves at every Mac startup, the menu on Use and Optimal Settings.
+- Settings that do not fit this machine fall back to Automatic (auto_fit, stage 2): Picasso96 Enabled
+  without a video chip, a fast RAM limit above the RAM, a Display Mode the video driver does not
+  offer, a Paula level the machine cannot take. Stage 2 logs the mask
+  (`[s2] automatic settings <mask>, Paula level <n>`).
+- Measurements (stage 2, capability table [22..24], over 6 Ticks each): CPU index (iterations of a
+  3-cycle subq/bne loop, 100 = a 25 MHz 68040), RAM read KB/s (64 KB summed), video RAM KB/s (64 KB
+  read and written back).
+- Settings block version 4 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum.
+  Versions 1-3 stay valid; their settings are manual choices, and the settings added since are
+  Automatic.
+
+| Helper (bootmenu.c, "aos31mac68k: Automatic") | Use |
+|---|---|
+| `AutoLabels(out, labels, resolved, buf)` | label array for an MX or cycle gadget: "Automatic (resolved)" first (text in buf, AUTO_TEXT bytes), then labels |
+| `AutoText(buf, resolved)` | the "Automatic (resolved)" text alone (a list built in place, as Memory Options does) |
+| `AutoActive(bit, value)` | the entry to show: 0 while the setting is automatic, else value + 1 |
+| `AutoTake(bit, active)` | on Use: -1 = Automatic chosen (bit set), else the manual value index (bit cleared) |
+| `AutoResolve()` | the resolved values of every automatic setting into HWINFO and HWX; at the end of each Use |
+| autocfg.h `auto_apply`, `auto_fit`, `paula_ghost`, `auto_paula` | the resolution itself, shared with stage 2 |
+
+Main page: Kickstart's entries and Hardware Diagnostic... on the left, the port's settings pages on
+the right, Optimal Settings below them; row 124 is free in both columns.
+
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
 of that RAM by address: chip RAM $0-$1FFFFF, the fast RAM ranges, and the reserved ranges (CIA space
@@ -441,6 +483,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
+| auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in

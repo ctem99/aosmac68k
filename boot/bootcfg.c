@@ -3,6 +3,7 @@
  * Position independent like the rest of stage 2. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
 #include "bootcfg.h"
+#include "autocfg.h"
 
 #define MBSTATE (*(volatile u8 *)0x172)   /* SysEqu.a MBState: bit 7 set = mouse button up */
 
@@ -17,6 +18,7 @@ void cfg_defaults(struct cfg *c, u32 def_chipset)
 {
 	int i;
 	c->chipset = def_chipset; c->mem = MEM_MAX; c->flags = 0; c->layout = 2; c->ser = 0; c->disp = 0; c->disp_try = 0; c->mach = 0;
+	c->autom = AUTO_ALL; c->paula = PAULA_MINIMUM;           /* a fresh disk: every setting automatic */
 	for (i = 0; i < 11; i++) c->keys[i] = keys_keypad[i];
 	c->keys[11] = 0xFF;
 }
@@ -56,11 +58,11 @@ static u32 sum(int n) { u32 s = 0; int i; for (i = 0; i < n; i++) s += blk[i]; r
 
 int cfg_mark(u32 scsi_id, u32 lba, u32 disp_try)
 {
-	if (!lba || blk_io(scsi_id, lba, 0) || blk[0] != CFG_MAGIC || (blk[1] != 2 && blk[1] != 3) || blk[13] != ~sum(13)) return -1;
-	if (blk[1] == 3 && blk[15] != ~sum(15)) return -1;
+	if (!lba || blk_io(scsi_id, lba, 0) || blk[0] != CFG_MAGIC || blk[1] < 2 || blk[1] > 4 || blk[13] != ~sum(13)) return -1;
+	if (blk[1] >= 3 && blk[15] != ~sum(15)) return -1;
 	blk[12] = disp_try;
 	blk[13] = ~sum(13);
-	if (blk[1] == 3) blk[15] = ~sum(15);
+	if (blk[1] >= 3) blk[15] = ~sum(15);
 	return blk_io(scsi_id, lba, 1) ? -1 : 0;
 }
 
@@ -69,14 +71,18 @@ int cfg_load(u32 scsi_id, u32 lba, struct cfg *c)
 	int i;
 	if (!lba) return 0;
 	if (blk_io(scsi_id, lba, 0)) return -1;
-	if (blk[0] != CFG_MAGIC || blk[1] < 1 || blk[1] > 3 || blk[10] != ~sum(10)) return 0;
+	if (blk[0] != CFG_MAGIC || blk[1] < 1 || blk[1] > 4 || blk[10] != ~sum(10)) return 0;
 	if (blk[1] >= 2 && blk[13] != ~sum(13)) return 0;
-	if (blk[1] == 3 && blk[15] != ~sum(15)) return 0;
+	if (blk[1] >= 3 && blk[15] != ~sum(15)) return 0;
+	if (blk[1] == 4 && blk[50] != ~(blk[48] + blk[49])) return 0;
 	if (blk[2] < CS_OCS || blk[2] > CS_AGA || (blk[3] > MEM_CHIP && (blk[3] & 0xFFF)) || blk[5] > 2 || (blk[9] & 3) > 1 || ((blk[9] >> 8) & 0xFF) > 11) return 0;
 	c->chipset = blk[2]; c->mem = blk[3]; c->flags = blk[4] & (CFG_NOP96 | CFG_JOYON); c->layout = blk[5]; c->ser = blk[9] & 0xFF03;
 	for (i = 0; i < 12; i++) c->keys[i] = (u8)(blk[6 + i / 4] >> (24 - 8 * (i % 4)));
 	c->keys[11] = 0xFF;
 	if (blk[1] >= 2) { c->disp = blk[11]; c->disp_try = blk[12]; }
-	if (blk[1] == 3 && ((blk[14] >> 4) & 7) <= 4) c->mach = blk[14] & 0x70;
+	if (blk[1] >= 3 && ((blk[14] >> 4) & 7) <= 4) c->mach = blk[14] & 0x70;
+	c->autom = AUTO_PAULA | AUTO_CPU;          /* versions 1-3: manual choices; Paula and CPU came later */
+	c->paula = PAULA_MINIMUM;
+	if (blk[1] == 4) { c->autom = blk[48]; c->paula = blk[49] < PAULA_LEVELS ? blk[49] : PAULA_MINIMUM; }
 	return 1;
 }
