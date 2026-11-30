@@ -45,8 +45,15 @@ static void copy32(volatile u32 *d, const volatile u32 *s, u32 bytes)
 	while (n--) *d++ = *s++;
 }
 
+#ifdef RELEASE
+/* no log text in the binary */
+#define dbg(s) ((void)(s))
+#define dbgx(v) ((void)(v))
+#define abm_install(from) abm_install_(0)
+#else
 static void dbg(const char *s) { if (RTGINFO[RI_PUTS]) ((void (*)(const char *))RTGINFO[RI_PUTS])(s); }
 static void dbgx(u32 v) { if (RTGINFO[RI_HEX]) ((void (*)(u32, int))RTGINFO[RI_HEX])(v, 8); }
+#endif
 
 int find_card(struct BoardInfo *bi)
 {
@@ -181,7 +188,11 @@ static void renderer_clut(void)
  * (40.3945) have both patched by the first board bitmap (CalculateBytesPerRow), which comes before
  * any program can pass an RTG friend; 2.0 calls SetSwitch(on) only later. Under Forbid nobody calls
  * the wrapper before abm_orig is set. */
+#ifdef RELEASE
+static void abm_install_(const char *from)
+#else
 static void abm_install(const char *from)
+#endif
 {
 	volatile u16 *lvo = (volatile u16 *)((u8 *)gfx - 918);
 	u32 cur;

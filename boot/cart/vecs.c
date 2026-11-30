@@ -137,11 +137,12 @@ static void asc_quiet(void)              /* nothing may interrupt later; pending
  * (MAC_SCC_QUADRA) and drivers/tty/serial/pmac_zilog. RR0 bit 2 = Tx buffer empty. */
 /* A transmitter that never reports "Tx buffer empty" (no clock, absent chip) must not stall the
  * caller, which is often the IPL 6 tick: after 4 timeouts in a row that channel is dropped. */
-static u8 scc_dead[2], scc_to[2];
+static __attribute__((unused)) u8 scc_dead[2], scc_to[2];
 /* Console output from the VIA tick (heartbeat) waits ~1 ms a character at 9600 baud with the tick
  * held off: meanwhile it keeps draining the serial.device receivers (3-byte FIFOs). */
 static volatile u8 in_tick;
 extern void macser_rx(void) __attribute__((weak));
+#ifndef RELEASE
 static void putc1(u32 ctl, u32 dat, char c)
 {
 	int n = 20000, ch = (ctl & 2) ? 0 : 1;
@@ -151,8 +152,21 @@ static void putc1(u32 ctl, u32 dat, char c)
 	scc_to[ch] = 0;
 	*(volatile u8 *)dat = (u8)c;
 }
+/* RAM log: the console text without CRs in a ring at blog_buf (link.ld, outside the loaded image),
+ * blog_pos = characters so far; cart/bootlog.c writes it to S:Boot.log once DOS is up. Kept whether
+ * or not the serial console is on. */
+extern u8 blog_buf[];
+volatile u32 blog_pos;
+static void blog_put(char c)
+{
+	/* callers run in user and supervisor mode (no SR access): an interrupt between the read and the
+	 * increment of blog_pos can overwrite one character, which a log tolerates */
+	if (c == '\r') return;
+	blog_buf[blog_pos++ & (BLOG_SIZE - 1)] = (u8)c;
+}
 static void putc_(char c)
 {
+	blog_put(c);
 	if (!scc || cons_off) return;
 	/* both ports set up (real Mac): console on the printer port (B); the modem port (A) belongs to
 	 * serial.device (cart/devices/serial.c). Otherwise (qemu -kernel bench) channel A. HWINFO[48]
@@ -163,6 +177,7 @@ static void putc_(char c)
 }
 void puts_(const char *s) { while (*s) { if (*s == '\n') putc_('\r'); putc_(*s++); } }
 void hex(u32 v, int n) { static const char h[] = "0123456789abcdef"; while (n--) putc_(h[(v >> (4 * n)) & 15]); }
+#endif
 static u32 be32(const u8 *p) { return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3]; }
 
 static void bootinfo(void)
@@ -594,11 +609,13 @@ static u32 exc_count, macirq_count[8];
 
 static void put_name(u32 task)
 {
-	u32 nm, i;
+	u32 nm, i __attribute__((unused));
 	if (!task || !ram_addr(task)) { puts_("-"); return; }
 	nm = *(volatile u32 *)(task + 10);           /* ln_Name (exec/nodes.i) */
 	if (!nm || !ram_addr(nm)) { puts_("?"); return; }
+#ifndef RELEASE
 	for (i = 0; i < 24 && ((volatile char *)nm)[i]; i++) putc_(((volatile char *)nm)[i]);
+#endif
 }
 
 u32 exc_report(u32 frame)
@@ -689,12 +706,18 @@ static void install_diag(void)
  * contiguous range. Reserved: chip RAM $0-$1FFFFF, $A00000-$FFFFFF (loader-zeroed: CIA cells, slow
  * RAM, custom page, autoconfig space, cartridge, MMU tables, handoff, Kickstart image), the
  * framebuffer if it is in RAM, and every MemHeader exec already has (header through mh_Upper). */
+#ifdef RELEASE
+static const char fast_name[] = "Fast Memory";
+#else
 static const char fast_name[] = "aos31mac68k fast memory";
+#endif
 #define MAXRES 24
 static u32 res_lo[MAXRES], res_hi[MAXRES];
 static int res_n;
 static void res_add(u32 lo, u32 hi) { if (hi > lo && res_n < MAXRES) { res_lo[res_n] = lo; res_hi[res_n] = hi; res_n++; } }
+#ifndef RELEASE
 void dec_(u32 v) { char b[12]; int i = 0; do { b[i++] = (char)('0' + v % 10); v /= 10; } while (v); while (i--) putc_(b[i]); }
+#endif
 static void add_mem(u32 lo, u32 size)
 {
 	register u32 d0 __asm__("d0") = size;
@@ -803,7 +826,13 @@ void vecs_init(void)
 		}
 	}
 	RTGINFO[1] = fb; RTGINFO[2] = fbrow; RTGINFO[3] = fbw; RTGINFO[4] = fbh; RTGINFO[5] = fbdepth;   /* P96 Mac.card */
-	RTGINFO[6] = 0; RTGINFO[7] = (u32)clut_mode; RTGINFO[8] = (u32)puts_; RTGINFO[9] = (u32)hex;
+	RTGINFO[6] = 0; RTGINFO[7] = (u32)clut_mode; 
+#ifdef RELEASE
+	RTGINFO[8] = 0; RTGINFO[9] = 0;
+#else
+	RTGINFO[8] = (u32)puts_; RTGINFO[9] = (u32)hex;
+#endif
+	
 	RTGINFO[0] = rtg_off ? 0 : RTG_MAGIC;   /* boot settings "P96 off": Mac.card's FindCard finds no card */
 	if (rtg_off) puts_("[vecs] P96 Mac.card disabled by the boot settings: Workbench uses the chip set display\n");
 	fill_screen(0x024);

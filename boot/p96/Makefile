@@ -2,7 +2,9 @@
 CC     = m68k-elf-gcc
 LD     = m68k-elf-ld
 CFLAGS = -mcpu=68040 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fomit-frame-pointer -nostdlib -Wall -Wno-array-bounds
-O      = ../out/p96
+O     ?= ../out/p96
+RELEASE ?=
+CFLAGS += $(if $(filter 1,$(RELEASE)),-DRELEASE)
 
 all: $(O)/Mac.card
 

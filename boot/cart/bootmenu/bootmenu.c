@@ -931,8 +931,13 @@ ULONG             tag;
 extern int chip_set;                       /* cart/chip.c: 0 OCS, 1 ECS, 2 AGA */
 extern volatile UBYTE joy_on;              /* cart/adb.c joystick layer */
 extern int adb_from_amiga(UBYTE raw);
+#ifdef RELEASE
+#define puts_(s) ((void)(s))
+#define dec_(v) ((void)(v))
+#else
 extern void puts_(const char *s);
 extern void dec_(ULONG v);
+#endif
 
 static STRPTR chipLabels[]    = { MSG_HW_ORIGINAL, MSG_HW_ECS, MSG_HW_AGA, NULL };
 static STRPTR memLabels[]     = { MSG_HW_MAXIMUM, MSG_HW_8MB, MSG_HW_CHIPONLY, NULL };
@@ -1254,7 +1259,11 @@ ULONG c = 0, b = 6;
 /* "Save": the settings block of the boot disk (bootcfg.h), CMD_WRITE through macscsi.device */
 static VOID SaveSettings(struct GlobalData *gd)
 {
+#ifdef RELEASE
+static const char tag[] = "Boot settings (Early Startup Control)";
+#else
 static const char tag[] = "aos31mac68k boot settings (Early Startup Control)";
+#endif
 struct MsgPort   *mp;
 struct IOStdReq  *io;
 ULONG            *b, i, s = 0, lba = HWINFO[23];

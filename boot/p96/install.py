@@ -10,7 +10,8 @@ InstallPicasso96 (Picasso96 2.0) does for one board, and make Workbench use the 
 No Devs:Picasso96Settings: Mac.card sets BIF_INTERNALMODESONLY and registers its own mode, so rtg.library
 neither loads a settings file nor adds the Picasso96Mode edit mode for this board (Picasso96Mode is not
 installed for the same reason).
-Usage: python3 -I install.py work/test.hdf   (needs ../out/p96/Mac.card: make -C p96)
+Usage: python3 -I install.py work/test.hdf   (needs ../out/p96/Mac.card: make -C p96; MAC_CARD = another
+Mac.card, e.g. ../out/release/p96/Mac.card)
 P96_INSTALL = the Picasso96Install drawer of the Picasso96 2.0 archive."""
 import os, re, struct, subprocess, sys, tempfile
 
@@ -82,7 +83,7 @@ def main():
         (os.path.join(P96, 'Libs/Picasso96/rtg.library'), 'Libs/Picasso96/rtg.library'),
         (os.path.join(P96, 'Libs/Picasso96/emulation.library'), 'Libs/Picasso96/emulation.library'),
         (os.path.join(P96, 'Libs/Picasso96/fastlayers.library'), 'Libs/Picasso96/fastlayers.library'),
-        (os.path.join(HERE, '../out/p96/Mac.card'), 'Libs/Picasso96/Mac.card'),
+        (os.environ.get('MAC_CARD') or os.path.join(HERE, '../out/p96/Mac.card'), 'Libs/Picasso96/Mac.card'),
         (os.path.join(P96, 'Libs/Picasso96API.library'), 'Libs/Picasso96API.library'),
         (os.path.join(P96, 'Devs/Monitors/Picasso96'), 'Devs/Monitors/Mac'),
         (tmp('Mac.info', icon_with_tooltypes(os.path.join(P96, 'Devs/Monitors/Picasso96.info'), TOOLTYPES)), 'Devs/Monitors/Mac.info'),

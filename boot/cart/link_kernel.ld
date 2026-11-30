@@ -7,6 +7,7 @@ SECTIONS {
             . = ALIGN(4); cart_data_end = .; *(.bss*) *(COMMON) . = ALIGN(4); cart_bss_end = .; }
   cart_end = .;
   cart_copy = ALIGN(cart_end, 16);   /* link.ld */
+  blog_buf = ALIGN(cart_copy + (cart_data_end - cart_data), 16);
   . = 0x00F80000;
   .rom : { ks.o(.data) }
   /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }

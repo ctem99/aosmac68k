@@ -28,6 +28,15 @@ int mmu_enable(u32 *ck, int n);
 void audio_tick(u32 via_clocks);
 extern u32 aud_irqs_c;
 
+#define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2 */
+/* Debug console (vecs.c). RELEASE: each call reduces to the evaluation of its arguments, so no log
+ * text reaches the binary. */
+#ifdef RELEASE
+#define puts_(s) ((void)(s))
+#define hex(v, n) ((void)(v), (void)(n))
+#define dec_(v) ((void)(v))
+#else
 void puts_(const char *s);
 void hex(u32 v, int n);
 void dec_(u32 v);
+#endif
