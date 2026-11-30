@@ -606,6 +606,10 @@ of memory never written) rather than at timing.
 
 Build checks: net/chkautoinc.py checks every compiled binary (cartridge, stage 2, Mac.card, the net and bench
 programs) for the m68k-elf-gcc 16.2 -O2 auto-increment miscompile, in the functions of its symbol table only.
+Switch tables (after gcc's dispatch "jmp (2,pc,Xn.w)") are not read as code: a table ends at the nearest
+address a branch or one of its entries reaches, and the code after it is decoded from there. Self test:
+`make chkautoinc-test` (part of the suite's build): a table word $2060 ("movea.l -(a0),a0") is not reported,
+the same pattern in real code is.
 
 ## Releases
 

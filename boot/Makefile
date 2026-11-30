@@ -334,6 +334,12 @@ out/reboot: bench/reboot.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/reboot.bin $@
 .PHONY: reboot
 
+# net/chkautoinc.py self test (net/test_chkautoinc.py): a switch table word that reads as an auto-increment
+# instruction is not reported, a real one in a case is
+chkautoinc-test:
+	$(PY) net/test_chkautoinc.py
+.PHONY: chkautoinc-test
+
 # bench/traptest: an instruction that traps twice in the write trap (cart/chip.c trace_one) on VBR 0;
 # run it from S:User-Startup (one-hunk build as crashtest)
 traptest: out/traptest
