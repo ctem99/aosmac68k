@@ -30,7 +30,7 @@ void cfg_hwinfo(const struct cfg *c, int src, u32 *hw)
 {
 	hw[17] = (src == SRC_DEFAULT ? 0 : (c->chipset & 3)) | (c->flags & CFG_NOP96 ? 0x100 : 0) | (c->flags & CFG_JOYON ? 0x200 : 0)
 		| ((c->layout & 3) << 12) | ((u32)src << 16);
-	hw[18] = c->mem == MEM_CHIP ? 0 : c->mem == MEM_8MB ? 0x00800000 : 0xFFFFFFFF;
+	hw[18] = c->mem == MEM_CHIP ? 0 : c->mem == MEM_8MB ? 0x00800000 : c->mem == MEM_MAX ? 0xFFFFFFFF : c->mem;
 	hw[19] = keys_long(c, 0); hw[20] = keys_long(c, 1); hw[21] = keys_long(c, 2) | 0xFF;
 	hw[48] = c->ser & 0xFF03;
 	hw[41] = c->disp;
@@ -68,7 +68,7 @@ int cfg_load(u32 scsi_id, u32 lba, struct cfg *c)
 	if (blk_io(scsi_id, lba, 0)) return -1;
 	if (blk[0] != CFG_MAGIC || (blk[1] != 1 && blk[1] != 2) || blk[10] != ~sum(10)) return 0;
 	if (blk[1] == 2 && blk[13] != ~sum(13)) return 0;
-	if (blk[2] < CS_OCS || blk[2] > CS_AGA || blk[3] > MEM_CHIP || blk[5] > 2 || (blk[9] & 3) > 1 || ((blk[9] >> 8) & 0xFF) > 11) return 0;
+	if (blk[2] < CS_OCS || blk[2] > CS_AGA || (blk[3] > MEM_CHIP && (blk[3] & 0xFFF)) || blk[5] > 2 || (blk[9] & 3) > 1 || ((blk[9] >> 8) & 0xFF) > 11) return 0;
 	c->chipset = blk[2]; c->mem = blk[3]; c->flags = blk[4] & (CFG_NOP96 | CFG_JOYON); c->layout = blk[5]; c->ser = blk[9] & 0xFF03;
 	for (i = 0; i < 12; i++) c->keys[i] = (u8)(blk[6 + i / 4] >> (24 - 8 * (i % 4)));
 	c->keys[11] = 0xFF;

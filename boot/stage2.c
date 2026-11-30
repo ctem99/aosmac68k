@@ -445,6 +445,18 @@ void stage2_main(u32 base, u32 scsi_id)
 		u32 lsize = lram > LM32(0x108) ? lram : LM32(0x108), tot = 0;
 		if (lsize > 0x40000000) lsize = 0x40000000;
 		ram_scan(lsize);
+#ifdef RAMCAP
+		/* test builds (make S2FLAGS=-DRAMCAP=n): the chunks cut to n bytes from the bottom, as a Mac
+		 * with that much RAM reports them (qemu's q800 boots the Mac ROM with 2^n MB only) */
+		{
+			u32 left = RAMCAP;
+			for (i = 0; i < (u32)ck_n; i++) {
+				if (ck[2 * i + 1] > left) ck[2 * i + 1] = left;
+				left -= ck[2 * i + 1];
+				if (!ck[2 * i + 1]) { ck_n = (int)i; break; }
+			}
+		}
+#endif
 		kv("[s2] RAM chunks (PTESTR, logical $0-", lsize - 1); puts_("):");
 		for (i = 0; i < (u32)ck_n; i++) {
 			kv(" $", ck[2 * i]); kv("-$", ck[2 * i] + ck[2 * i + 1] - 1);

@@ -16,7 +16,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              against tests/ref/wb_rom.ppm.gz, S:Boot.log on the boot partition with the console text
   wb_bench   bench: Workbench with Mac.card, no Alert or exception, screen against tests/ref/wb_bench
   menu       rom: Early Startup Control opened with the mouse button held; Hardware Options,
-             Picasso96 Disabled, Use, Boot; after the ColdReboot the settings line says Mac.card off
+             Picasso96 Disabled, Memory Options (16 MB, Use), Use, Boot; after the ColdReboot the
+             settings line says Mac.card off and a 16 MB fast RAM limit, the fast RAM total is 16 MB,
              and no SetSwitch follows
   sound      bench: bench/audtest plays a 998.6 Hz tone for 1.00 s; qemu's WAV output checked for
              pitch (2 %) and duration (15 %)
@@ -193,6 +194,12 @@ def t_menu(args, d):
         check(q.click(320, 213, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
         check(q.click(448, 173, shot), 'Not clicked: Picasso96 Disabled')
+        # Memory Options (64 MB: Maximum 57.75 MB, tiers 16 MB and 8 MB); Picasso96 Disabled is kept
+        check(q.click(357, 185, shot), 'Not clicked: Memory Options...')
+        time.sleep(1)
+        check(q.click(459, 111, shot), 'Not clicked: Memory 16 MB')
+        check(q.click(111, 355, shot), 'Not clicked: Use (Memory Options)')
+        time.sleep(1)
         check(q.click(111, 355, shot), 'Not clicked: Use')
         time.sleep(1)
         start = len(q.log())
@@ -201,12 +208,14 @@ def t_menu(args, d):
         check(m, 'Not rebooted: no second boot')
         m = q.wait_log(r'boot settings[^\n]*Mac\.card off', 30, start=m.start())
         check(m, 'Not applied: Picasso96 Disabled (settings line after the reboot)')
+        check('fast RAM 16384 KB max' in m.group(0), 'Not applied: Memory 16 MB (settings line after the reboot)')
         after = m.start()
+        check(q.wait_log(r'fast RAM total 16384 KB', 30, start=after), 'Not applied: Memory 16 MB (fast RAM total)')
         check(q.wait_log(r'DH0: unit', 60, start=after), 'Not booted: DH0 after the reboot')
         time.sleep(20)
         check('SetSwitch on' not in q.log()[after:], 'Not applied: Mac.card started after the reboot')
         no_bad(q)
-    return 'Picasso96 Disabled applied via ColdReboot'
+    return 'Picasso96 Disabled and Memory 16 MB applied via ColdReboot'
 
 
 def tone(path):

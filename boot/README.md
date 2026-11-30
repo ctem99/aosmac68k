@@ -99,9 +99,10 @@ inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images w
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
 button state over in HWINFO[22]): the cartridge's fork of Kickstart 3.1's Early Startup Control
 (cart/bootmenu/, built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module)
-opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory
-Maximum/8 MB/Chip Only, Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
-video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Joystick Options (keyboard joystick on port 2:
+opens. Its own pages are unchanged; added: Hardware Options (Chip Set Original/ECS/AGA, Memory: the
+setting in effect and Memory Options..., Picasso96 Enabled/Disabled, Display Mode: Mac Default or one of the Mac
+video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory Options
+(reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
 lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
 baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
@@ -113,8 +114,28 @@ the driver does not offer, or a restart that did not select it, leaves the Mac's
 Mac.card offers the mode the Mac runs in to Picasso96: 8 bits CLUT, 16 bits R5G5B5 or 32 bits
 A8R8G8B8. With the debug console disabled, stage 2 and the
 cartridge print nothing. The mouse button held through a ColdReboot (Boot included) opens the
-menu again, as at any reset of an Amiga. Memory Chip Only leaves exec no $C00000 memory either;
-8 MB counts it.
+menu again, as at any reset of an Amiga.
+
+Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
+the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
+of that RAM by address: chip RAM $0-$1FFFFF, the fast RAM ranges, and the reserved ranges (CIA space
+$A00000-$BFFFFF, clock and custom chips $DC0000-$DFFFFF, reserved $E00000-$E7FFFF, autoconfig space
+$E80000-$EFFFFF, the cartridge $F00000-$F3FFFF (shown as Extension), MMU tables $F40000-$F7EFFF, handoff block
+$F7F000-$F7FFFF, Kickstart $F80000-$FFFFFF, a frame buffer in RAM, RAM the MMU does not map). Fast RAM
+is all RAM outside those ranges, exec's $C00000 memory ($C00000-$DBFFFF) included; the figures come
+from the extension's own accounting (cart/vecs.c add_fast_ram, struct mem_info). Memory choices:
+
+| Choice | Fast RAM limit (HWINFO[18]) |
+|---|---|
+| Maximum (size) | all ($FFFFFFFF) |
+| Two tiers | the largest power of two not above half, and not above a quarter, of the maximum; each at least 1 MB, equal tiers merged (64 MB of RAM: 16 MB and 8 MB; 20 MB: 4 MB and 2 MB) |
+| Custom | the Custom Size slider: 512 KB steps below 4 MB, 1 MB steps above, the maximum as its last step |
+| Chip Only | 0 |
+
+The limit counts exec's $C00000 memory first: below 1792 KB the extension sets the upper bound of
+exec's sizing of that memory to the limit in whole 256 KB blocks, and Chip Only skips the sizing
+(cart/vecs.c patch_extmem). The settings block keeps the old values (0 all, 1 8 MB, 2 Chip Only) and
+holds any other limit in bytes.
 
 ColdReboot works: the early hook enters exec like a cold boot and refits the Kickstart checksum;
 the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting Mac OS from another
@@ -222,7 +243,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 |---|---|---|
 | wb_rom | Mac ROM, single image | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_rom.ppm.gz (1 % of the pixels, title bar masked), S:Boot.log starts with the cartridge's first line and holds every console line |
 | wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
-| menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off, no SetSwitch |
+| menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Memory Options..., 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
 | sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
 | serial | Mac ROM | bench/sertest + bench/sertest_host.py (modem port on TCP), scenario main: every check PASS |
 | joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
