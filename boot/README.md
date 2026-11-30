@@ -6,7 +6,7 @@ exec (DESIGN.md D3, D4).
 
 | Step | What runs | Source |
 |---|---|---|
-| ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition | Mac ROM (SuperMario StartBoot.a) |
+| ROM | Loads the driver partition (the disk driver, macdrv/macdrv.S) and runs the boot blocks of the Apple_HFS partition through it | Mac ROM (SuperMario StartBoot.a, SCSIBoot.a) |
 | stage 1 | Boot blocks: 32-bit mode check, NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method) | stage1.S |
 | stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy, jump $F800D2 | stage2.c, stage2.S |
 | trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see "Floppy drives") | cart/floppy/ |
@@ -18,8 +18,9 @@ exec (DESIGN.md D3, D4).
     make            # needs m68k-elf-gcc/binutils and hfsutils (hformat); AGA chip set (Alice/Lisa)
     make ocs        # the same with the OCS chip set: out/ocs/HD00_512.hda, out/ocs/vecs.elf
 
-- The driver partition (blocks 64-95) is copied from the A/UX 3.1 disk in
-  resources/os/hddump/appleaux/AUX31; that is the "Macintosh" Apple_Driver.
+- The driver partition (blocks 64-95) holds out/macdrv.bin, the disk driver ("Disk driver" below), as
+  the "Macintosh" Apple_Driver. `make DRIVER=<disk image>` copies the driver partition of a disk image
+  instead (DONOR = the A/UX 3.1 disk in resources/os/hddump/appleaux/AUX31, the driver of earlier builds).
 - Stage 2 must be position independent. The Makefile links it at two addresses and the two
   binaries must be identical.
 
@@ -36,6 +37,43 @@ exec (DESIGN.md D3, D4).
   lower down mean it stopped before the takeover; serial says why.
 - SysError IDs from stage 1: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read,
   105 SCSI status, 106 payload magic.
+
+## Disk driver
+
+macdrv/macdrv.S (out/macdrv.bin, 1052 bytes) is the driver in the driver partition. The Mac ROM loads it
+from the boot disk and from every other disk whose map names it, and the ROM, stage 2's Mac profile and
+Mac OS read and write the disk's Apple_HFS partition through it.
+
+- Entry (SuperMario OS/SCSIMgr/SCSIBoot.a OpenIt, OS/SCSIMgr4pt3/BootItt.c LoadDriver): an old-style
+  "Apple_Driver" named "Macintosh", entered at its first byte with D5 = SCSI ID and A0 = the first
+  Apple_HFS map entry. Its checksum is in the map entry (pmBootSize, pmBootCksum; mkimage.py drv_checksum).
+- Installation: _DrvrInstall at refNum ~(32 + ID), the DCE pointing at the driver in the system heap,
+  opened; the HFS partition added to the drive queue (_AddDrive) with a drive number above every one in
+  use (at least 5), write protected on a CD-ROM drive (INQUIRY peripheral type 5).
+- Block size: READ CAPACITY(10). Drives with 1024-, 2048- or 4096-byte blocks (CD-ROM, magneto-optical)
+  are served in 512-byte blocks: whole blocks straight to the caller's buffer, parts of a block through a
+  bounce buffer (a write reads, changes and writes back the block). The map entry the ROM passes is in the
+  drive's own blocks.
+- Transfers: READ(10)/WRITE(10) of up to 128 logical blocks per command; SCSIRBlind/SCSIWBlind with a
+  transfer instruction block of one scInc per logical block and scLoop, so the SCSI Manager waits for the
+  target at every block boundary. A failing blind transfer switches the drive to SCSIRead/SCSIWrite.
+  CHECK CONDITION: REQUEST SENSE, then the command again (3 attempts).
+- Device Manager calls: Prime (read, write; 512-byte aligned positions and counts), Control killIO,
+  Status drvStsCode; everything else answers controlErr/statusErr.
+
+Measured against the A/UX 3.1 driver (qemu 11.1.2, Quadra 800 ROM, 64 MB; two runs each;
+`make S2FLAGS=-DDRVBENCH O=out/drvbench`: stage 2 reads the HFS partition through the boot drive's
+driver, timed with Ticks):
+
+| | A/UX 3.1 driver | macdrv |
+|---|---|---|
+| Size | 4994 bytes (10 blocks) | 1052 bytes (3 blocks) |
+| Mac startup to stage 2 (Ticks) | 39 | 39 |
+| Reads of 64 KB (16 MB) | 2254-2313 KB/s | 4915-5067 KB/s |
+| Reads of 512 bytes (1 MB) | 1204-1228 KB/s | 1498-1536 KB/s |
+
+macdrv with polled transfers (SCSIRead) reads 2254 KB/s in 64 KB requests and 1059 KB/s in 512-byte
+requests: the A/UX driver's figures match polled transfers. Not measured on a Quadra 800.
 
 ## Keyboard and mouse (ADB)
 

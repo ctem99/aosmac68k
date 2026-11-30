@@ -3,7 +3,9 @@ CC      = m68k-elf-gcc
 LD      = m68k-elf-ld
 OBJCOPY = m68k-elf-objcopy
 CFLAGS  = -mcpu=68040 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wall -Wno-array-bounds
+# driver partition: our driver (macdrv/macdrv.S); DRIVER=$(DONOR) builds the image with the A/UX 3.1 driver
 DONOR   = /Volumes/osport/resources/os/hddump/appleaux/AUX31/AUX31.img
+DRIVER  ?= $(O)/macdrv.bin
 PY      = python3 -I
 # net/chkautoinc.py: every compiled binary is checked for the m68k-elf-gcc 16.2 -O2 auto-increment
 # miscompile ("move.b (a0)+,0(a0,a5.l)"), in its functions only (ELF symbol table)
@@ -37,6 +39,12 @@ ocs:
 
 $(O):
 	mkdir -p $(O)
+
+# Mac disk driver of the driver partition (README.md "Disk driver"): position independent, entered at 0
+$(O)/macdrv.bin: macdrv/macdrv.S | $(O)
+	$(CC) $(CFLAGS) -c macdrv/macdrv.S -o $(O)/macdrv.o
+	$(LD) -Ttext=0 -o $(O)/macdrv.elf $(O)/macdrv.o
+	$(OBJCOPY) -O binary $(O)/macdrv.elf $@
 
 $(O)/stage1.bin: stage1.S | $(O)
 	$(CC) $(CFLAGS) -c stage1.S -o $(O)/stage1.o
@@ -138,13 +146,13 @@ $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
 	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
-$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod
+$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py
+	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod
 
 single: $(SINGLE)
 	$(SCAN) $(SINGLE)
-$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod
+$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py
+	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod
 
 # Picasso96 board driver for the Mac framebuffer: $(O)/p96/Mac.card (install: p96/install.py <hdf>)
 p96:

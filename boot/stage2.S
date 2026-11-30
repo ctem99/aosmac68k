@@ -121,6 +121,14 @@ mac_file:
 2:	ext.l	%d0
 	movem.l	(%sp)+, %d2/%a2
 	rts
+	.globl	mac_read
+mac_read:		/* long mac_read(void *pb): _Read A002 (Device Manager, synchronous); ioResult */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %a0
+	.short	0xA002
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
 	.globl	mac_initfs
 mac_initfs:		/* long mac_initfs(u32 fcbs): _InitFS A06C (trashes a2, Boot1.a InitializeFileSystem) */
 	movem.l	%d2/%a2, -(%sp)
