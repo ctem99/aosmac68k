@@ -276,30 +276,57 @@ static void timer_write(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struc
  * "pressed" until the next tick. pra_apply puts the pin levels back: on every tick, and at once
  * after each PRA/DDRA write (cia_write). Output bits (DDRA set) keep what the program wrote. */
 u8 pra_pins = 0xC0;                     /* /FIR1, /FIR0 pin levels (1 = released) */
+/* Bits 5-2 (/RDY, /TK0, /WPRO, /CHNG) are the floppy drive lines (cart/floppy/drive.c fd_pra), high
+ * without the floppy model. Bits 1-0 (/LED, OVL) are outputs. */
+extern u8 fd_pra(void) __attribute__((weak));
 void pra_apply(void)
 {
-	u8 ddr = CIAA(2);
-	CIAA(0) = (u8)((CIAA(0) & ddr) | (pra_pins & ~ddr & 0xC0) | (CIAA(0) & ~ddr & 0x3F));
-}
-static u32 tod_inc(volatile u8 *lo, volatile u8 *mid, volatile u8 *hi, u32 n)
-{
-	u32 t = ((u32)*hi << 16 | (u32)*mid << 8 | *lo) + n;
-	*lo = (u8)t; *mid = (u8)(t >> 8); *hi = (u8)(t >> 16);
-	return t & 0xFFFFFF;
+	u8 ddr = CIAA(2), pins = (u8)(pra_pins | (fd_pra ? fd_pra() : 0x3C)), v;
+	volatile u8 *pra = &CIAA(0);
+	int i;
+	v = (u8)((*pra & ddr) | (pins & ~ddr & 0xFC) | (*pra & ~ddr & 0x03));
+	/* CIA-A decodes A11-A8 only on odd addresses: $BFE003 ... $BFE0FF read as PRA as well (programs
+	 * poll the fire buttons and the drive lines there); the cells are plain RAM, so every alias gets
+	 * the read value */
+	for (i = 0; i < 0x100; i += 2) pra[i] = v;
 }
 
-/* CIA-A TOD: the 50 Hz power-line tick (HRM; A2000 J300 default), from VIA time, and its ALRM
- * interrupt. graphics finds the counter running (cpwrup.c: TODA_SAFE), so timer.device keeps the
- * system time as TOD ticks x 20 ms (timer/main.asm SetTOD, vblank.asm GetSTTOD) and relies on the
- * alarm it sets at $001000 (main.asm "start the counters") to fold the count into TD_SYSTIME and
- * clear it (TOD_Int, TODIncSTTOD). Before, the TOD counted frames (50.215 Hz here: the system time
- * ran 0.43 % fast, 15.5 s an hour) and no alarm was ever raised: the count kept growing, and past
- * 3276800 ticks (18 hours) Tics2Time's divu.w by 50 overflows, so the system time read garbage.
- * The alarm value cannot be seen here (the CIA page is plain RAM: the alarm and the counter share
- * the cells, written in one go with CRB bit 7 set and cleared), so it is the one Kickstart's
- * timer.device writes. */
-#define TODA_ALARM 0x001000
+/* TOD counters and alarms (8520 data sheet "Time of Day clock"; HRM 8520 "Alarm"): CIA-A counts the
+ * 50 Hz power-line tick (A2000 J300 default) from VIA time, CIA-B counts HSYNC (one per PAL line).
+ * A write to TODHI/TODMID/TODLO sets the alarm when CRB bit 7 (ALARM) is set, else the counter;
+ * a counter write to TODHI stops the count until TODLO is written. The counter reaching the alarm
+ * value raises ICR ALRM (bit 2). The cells show the counter; the alarm lives here.
+ * Users: timer.device keeps the system time as CIA-A TOD ticks x 20 ms (timer/main.asm SetTOD,
+ * vblank.asm GetSTTOD) and sets the alarm to $001000 (main.asm "start the counters"), whose
+ * interrupt folds the count into TD_SYSTIME and clears the counter (TOD_Int, TODIncSTTOD);
+ * graphics' QBSBlit and some loaders wait for a CIA-B alarm. Not emulated: the read latch of
+ * TODHI..TODLO (the cells are read directly). */
+struct ciatod { u32 cnt, alarm; u8 halt; };
+static struct ciatod tod_a, tod_b;
 static u32 toda_acc;
+static void tod_cells(volatile u8 *c, u32 v) { c[0x800] = (u8)v; c[0x900] = (u8)(v >> 8); c[0xA00] = (u8)(v >> 16); }
+static void tod_write(int b, u32 reg, u8 v)
+{
+	volatile u8 *c = b ? ciab_p : ciaa_p;
+	struct ciatod *t = b ? &tod_b : &tod_a;
+	u32 sh = (reg - 8) * 8;
+	if (c[0xF00] & 0x80) t->alarm = (t->alarm & ~(0xFFu << sh)) | ((u32)v << sh);
+	else {
+		t->cnt = (t->cnt & ~(0xFFu << sh)) | ((u32)v << sh);
+		if (reg == 10) t->halt = 1;
+		if (reg == 8) t->halt = 0;
+	}
+	tod_cells(c, t->cnt);
+}
+static void tod_count(struct ciatod *t, volatile u8 *c, u32 n, u8 *pend)
+{
+	u32 k;
+	if (t->halt || !n) return;
+	k = (t->alarm - t->cnt - 1) & 0xFFFFFF;       /* counts before the one that reaches the alarm */
+	t->cnt = (t->cnt + n) & 0xFFFFFF;
+	if (k < n) *pend |= 0x04;                       /* ICR ALRM */
+	tod_cells(c, t->cnt);
+}
 
 /* ICR heuristic (v0, until the D2 MMU trap): the ICR cell holds what we last wrote (flags, plus
  * bit 7 when an enabled flag is pending). A different value means software wrote a mask command
@@ -316,6 +343,11 @@ static void icr_track(volatile u8 *cell, u8 *mask, u8 lastw)
 	}
 }
 
+/* floppy drive lines (cart/floppy/drive.c): CIA-B PRB outputs, the index pulse; weak: optional */
+extern void fd_prb(u8 out) __attribute__((weak));
+extern u8 fd_tick(u32 via_clocks) __attribute__((weak));
+extern void fd_reserve(int (*mapped)(u32 lo, u32 hi), void (*res)(u32 lo, u32 hi)) __attribute__((weak));
+
 /* chip.c, after a write by Amiga code to CIA b (0 = A, 1 = B) register reg; v = the byte written
  * (in the cell now). Runs at IPL 7 (access-fault/trace handlers): no tick in between. */
 void cia_write(int b, u32 reg, u8 v)
@@ -325,6 +357,8 @@ void cia_write(int b, u32 reg, u8 v)
 	u8 *mask = b ? &mask_b : &mask_a;
 	switch (reg) {
 	case 0: case 2: if (!b) pra_apply(); break;
+	case 1: case 3: if (b && fd_prb) fd_prb((u8)(c[0x100] | (u8)~c[0x300])); break;   /* CIA-B PRB: floppy lines */
+	case 8: case 9: case 10: tod_write(b, reg, v); break;
 	case 4: timer_write(&c[0x400], &c[0x500], &c[0xE00], ta, 0, v); break;
 	case 5: timer_write(&c[0x400], &c[0x500], &c[0xE00], ta, 1, v); break;
 	case 6: timer_write(&c[0x600], &c[0x700], &c[0xF00], tb, 0, v); break;
@@ -448,14 +482,16 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
 		tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
 		tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
-		tod_inc(&CIAB(8), &CIAB(9), &CIAB(0xA), lines);   /* CIA-B TOD counts HSYNC */
+		tod_count(&tod_b, ciab_p, lines, &pend_b);           /* CIA-B TOD counts HSYNC */
 		toda_acc += d * 5;                                   /* 783360 / 50 = 78336 / 5 VIA clocks per tick */
-		while (toda_acc >= 78336) {
-			toda_acc -= 78336;
-			if (tod_inc(&CIAA(8), &CIAA(9), &CIAA(0xA), 1) == TODA_ALARM) pend_a |= 0x04;   /* ICR ALRM */
+		{
+			u32 n = toda_acc / 78336;
+			toda_acc -= n * 78336;
+			tod_count(&tod_a, ciaa_p, n, &pend_a);
 		}
 		audio_tick(d);                                       /* Paula (paula.c): manual-mode words on the wall clock */
 		if (dev_tick) dev_tick(d);                           /* Mac-native devices (cart/devices/): periodic work, IPL 6 */
+		if (fd_tick) pend_b |= fd_tick(d);                   /* floppy drives (cart/floppy/): disk DMA, index (ICR FLG) */
 
 		vpos_c += lines;
 		while (vpos_c >= 312) {
@@ -867,6 +903,12 @@ static const char fast_name[] = "aos31mac68k fast memory";
 static u32 res_lo[MAXRES], res_hi[MAXRES];
 static int res_n;
 static void res_add(u32 lo, u32 hi) { if (hi > lo && res_n < MAXRES) { res_lo[res_n] = lo; res_hi[res_n] = hi; res_n++; } }
+static int ram_mapped(u32 lo, u32 hi)            /* [lo, hi) lies in one mapped RAM chunk */
+{
+	int i;
+	for (i = 0; i < ck_n; i++) if (lo >= ck[2 * i] && hi <= ck[2 * i] + ck[2 * i + 1] && hi > lo) return 1;
+	return 0;
+}
 #ifndef RELEASE
 void dec_(u32 v) { char b[12]; int i = 0; do { b[i++] = (char)('0' + v % 10); v /= 10; } while (v); while (i--) putc_(b[i]); }
 #endif
@@ -895,6 +937,7 @@ static void add_fast_ram(void)
 		u32 lo = *(volatile u32 *)(n + 20), hi = *(volatile u32 *)(n + 24);                /* mh_Lower, mh_Upper */
 		res_add(n < lo ? n : lo, hi);
 	}
+	if (fd_reserve) fd_reserve(ram_mapped, res_add);      /* floppy images kept across a ColdReboot */
 	for (i = 0; i < ck_n; i++) {
 		u32 a = ck[2 * i], e = a + ck[2 * i + 1];
 		have += ck[2 * i + 1];

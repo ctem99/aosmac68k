@@ -71,6 +71,11 @@ DEVSRC  = cart/devices/romdev.c cart/devices/battclock.c cart/devices/romtags.S 
           cart/devices/audio.c cart/devices/serial.c cart/devices/parallel.c cart/devices/selftest.c \
           cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_tag.S \
           cart/bootlog.c
+# floppy drives without floppy hardware (cart/floppy/): trackdisk.device, drive lines, disk DMA, MFM
+FDOBJ   = fd_drive.o fd_mfm.o fd_td.o fd_tag.o
+FDSRC   = cart/floppy/fd.h cart/floppy/drive.c cart/floppy/mfm.c cart/floppy/trackdisk.c cart/floppy/fd_tag.S
+DEVOBJ += $(FDOBJ)
+DEVSRC += $(FDSRC)
 # Early Startup Control fork (cart/bootmenu/): the 3.1 source's headers (NDK v40 include, internal/)
 OS31SRC ?= /Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1
 BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-pointer -Wno-int-conversion \
@@ -94,6 +99,10 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/paula.c cart/scsi.c cart
 	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
 	$(CC) $(CFLAGS) -c cart/bootmenu/bm_tag.S -o $(O)/bm_tag.o
 	$(CC) $(CFLAGS) -fomit-frame-pointer -c cart/bootlog.c -o $(O)/bootlog.o
+	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/drive.c -o $(O)/fd_drive.o
+	$(CC) $(CFLAGS) -c cart/floppy/mfm.c -o $(O)/fd_mfm.o
+	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/trackdisk.c -o $(O)/fd_td.o
+	$(CC) $(CFLAGS) -c cart/floppy/fd_tag.S -o $(O)/fd_tag.o
 	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o paula.o scsi.o adb.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 
