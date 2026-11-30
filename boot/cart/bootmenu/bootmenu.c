@@ -350,6 +350,12 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_MEM_MAXIMUM        "Maximum (%s)"
 #define MSG_MEM_CUSTOM         "Custom"
 #define MSG_MEM_SIZE           "Custom Size"
+#define MSG_MEM_CHIPRAM        "Chip RAM"
+#define MSG_MEM_CHIP512        "512 KB"
+#define MSG_MEM_CHIP1          "1 MB"
+#define MSG_MEM_CHIP2          "2 MB"
+#define MSG_MEM_CHIP4          "4 MB"
+#define MSG_MEM_CHIP8          "8 MB"
 #define MSG_MEM_MB             "%ld MB"
 #define MSG_MEM_MBFRAC         "%ld.%s MB"
 #define MSG_MEM_KB             "%ld KB"
@@ -440,6 +446,7 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MEM_SIZE_ID           54
 #define MEM_LIST_ID           55
 #define HW_MEMOPT_ID          56
+#define MEM_CHIPRAM_ID        57      /* 57-59, 150-159: the RAM layout's gadgets */
 #define FD_USE_ID             60      /* Use, Save, Cancel: consecutive (OurButtons) */
 #define FD_SAVE_ID            61
 #define FD_CANCEL_ID          62
@@ -1403,6 +1410,12 @@ static STRPTR         memLabels[7];
 static char           memLabelText[3][24];
 static ULONG          memVal[6];            /* HWINFO[18] per choice; memCustom: the slider's value */
 static ULONG          memCustom, memChip, memLevels, memLevel;
+/* Chip RAM: HWINFO[17] bits 24-27 (boot/memmap.h mm_chip_bytes: 0 = 2 MB, 1 512 KB .. 5 8 MB), laid out
+ * again by the next ColdReboot (cart/vecs.c relayout) */
+static STRPTR         chipRamLabels[] = { MSG_MEM_CHIP512, MSG_MEM_CHIP1, MSG_MEM_CHIP2, MSG_MEM_CHIP4, MSG_MEM_CHIP8, NULL };
+static const ULONG    chipRamSize[] = { 0x00080000, 0x00100000, 0x00200000, 0x00400000, 0x00800000 };
+static STRPTR         chipRamAuto[7];
+static char           chipRamText[AUTO_TEXT];
 
 static VOID MemSize(char *out, ULONG b)     /* "57.75 MB", "512 KB" */
 {
@@ -2467,7 +2480,7 @@ ULONG act;
     ng.ng_LeftEdge   = 10;
     ng.ng_TopEdge    = 30;
     ng.ng_Width      = 425;
-    ng.ng_Height     = 144;
+    ng.ng_Height     = 116;
     ng.ng_Flags      = PLACETEXT_ABOVE | NG_HIGHLABEL;
     ng.ng_GadgetText = MSG_MEM_INSTALLED;
     ng.ng_GadgetID   = MEM_LIST_ID;
@@ -2506,6 +2519,31 @@ ULONG act;
                                       GA_Disabled,     !memLevels,
                                       TAG_DONE);
     MemShowSize(gd);
+
+    /* Chip RAM: sizes that leave less than the 1 MB block and 1 MB of fast RAM are ghosted */
+    {
+    ULONG i, total = 0, ghost = 0, code = (HWINFO[17] >> 24) & 15, cact;
+
+        for (i = 0; i < MEMINFO->ram_n && i < 8; i++)
+            total += MEMINFO->ram_sz[i];
+        for (i = 0; i < 5; i++)
+            if (total && chipRamSize[i] + 0x00200000 > total)
+                ghost |= 1 << (i + 1);
+        AutoLabels(chipRamAuto,chipRamLabels,MSG_MEM_CHIP2,chipRamText);
+        cact = AutoActive(AUTO_CHIPRAM,code >= 1 && code <= 5 ? code - 1 : 2);
+        ng.ng_LeftEdge   = 90;
+        ng.ng_TopEdge    = 156;
+        ng.ng_Width      = 200;
+        ng.ng_Height     = 14;
+        ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
+        ng.ng_GadgetText = MSG_MEM_CHIPRAM;
+        ng.ng_GadgetID   = MEM_CHIPRAM_ID;
+        ourGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                          GTCY_Labels,     chipRamAuto,
+                                          GTCY_Active,     cact,
+                                          TAG_DONE);
+        GhostEntries(gd,ourGad[2],CYCLE_KIND,&ng,chipRamAuto,0,ghost,cact);
+    }
     CompletePage(gd);
 }
 
@@ -2519,10 +2557,15 @@ static VOID MemSlider(struct GlobalData *gd, UWORD level)
 static VOID MemUse(struct GlobalData *gd)
 {
 ULONG c = 0;
+LONG  l;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     if (AutoTake(AUTO_MEMORY,c) >= 0)
         HWINFO[18] = c == memCustom ? (memLevels ? MemValue(memLevel) : 0xFFFFFFFF) : memVal[c];
+    c = 0;
+    GT_GetGadgetAttrs(ourGad[2],window,NULL,GTCY_Active,&c,TAG_DONE);
+    if ((l = AutoTake(AUTO_CHIPRAM,c)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0x0F000000) | ((ULONG)(l + 1) << 24);
     HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
     AutoResolve();
 }
@@ -2560,7 +2603,8 @@ struct PickRec   *pr;
     for (i = 0; i < 13; i++)
         s2 += b[i];
     b[13] = ~s2;
-    b[14] = ((HWINFO[17] >> 20) & 7) << 4;   /* machine settings: floppy drives */
+    b[14] = ((HWINFO[17] >> 20) & 7) << 4    /* machine settings: floppy drives, chip RAM size */
+          | ((HWINFO[17] >> 24) & 15) << 8;
     for (s2 = 0, i = 0; i < 15; i++)
         s2 += b[i];
     b[15] = ~s2;

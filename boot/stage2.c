@@ -414,13 +414,15 @@ static long set_clut(s16 refnum, int depth, u32 *mode)
  * video mode is set; final 1: the layout handed over (the frame buffer at its final address).
  * Test builds: make S2FLAGS=-DMMTOP=n places AmigaOS's memory at the top of RAM with n bytes of fast
  * RAM. Returns nonzero when the RAM cannot hold it. */
-static int mem_layout(const struct cfg *c, int final)
+static int mem_layout(struct cfg *c, int final)
 {
 	struct mm_par par;
-	u32 i, fsz = fbrow * fbh;
+	u32 i, fsz = fbrow * fbh, code = c->autom & AUTO_CHIPRAM ? 0 : (c->mach >> 8) & 15;
 	int e;
-	(void)c;
-	par.chip = 0x00200000u;
+	par.chip = mm_chip_bytes(code);
+#ifdef MMCHIP
+	par.chip = MMCHIP;                 /* test builds (make S2FLAGS=-DMMCHIP=n): n bytes of chip RAM */
+#endif
 	par.place = MMP_LOW; par.arg = 0; par.rlo = 0; par.rhi = 0xFFFFFFFFu;
 #ifdef MMTOP
 	par.place = MMP_TOP; par.arg = MMTOP;
@@ -429,6 +431,12 @@ static int mem_layout(const struct cfg *c, int final)
 	for (i = 0; i < (u32)ck_n && fb < MM_IO; i++)
 		if (fb - ck[2 * i] < ck[2 * i + 1]) { par.fb_lo = fb & ~0xFFFu; par.fb_hi = (fb + fsz + 0xFFFu) & ~0xFFFu; }
 	e = mm_layout(mrec, ck, ck_n, &par);
+	if (e == MME_NORAM && par.chip != 0x00200000u) {
+		puts_("[s2] chip RAM size does not fit this RAM: 2 MB (Automatic)\n");
+		c->autom |= AUTO_CHIPRAM;
+		par.chip = 0x00200000u;
+		e = mm_layout(mrec, ck, ck_n, &par);
+	}
 	if (e == MME_ALIAS) {
 		puts_("[s2] memory at the top of RAM: the block would lie at the Amiga hardware addresses; placed low\n");
 		par.place = MMP_LOW;
@@ -672,6 +680,9 @@ void stage2_main(u32 base, u32 scsi_id)
 		x[0] = HWX_MAGIC; x[1] = 1; x[3] = cfg.paula;
 		m = auto_fit(caps, cfg.autom | auto_disp, hwinfo, x);
 		auto_apply(caps, m, hwinfo, x);
+		/* the chip RAM size the layout has (memmap.h): a ColdReboot lays out again when it differs */
+		if (mm_chip_bytes((hwinfo[17] >> MM_CHIP_SHIFT) & 15) != mrec->chip)
+			hwinfo[17] = (hwinfo[17] & ~0x0F000000u) | (mm_chip_code(mrec->chip) << MM_CHIP_SHIFT);
 		kv("[s2] automatic settings ", m); puts_(", Paula level "); dec(x[3]); puts_("\n");
 	}
 	kv("[s2] HWINFO boot settings [17] ", hwinfo[17]); kv(" [18] ", hwinfo[18]); kv(" keys ", hwinfo[19]); kv(" ", hwinfo[20]);

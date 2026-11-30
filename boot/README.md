@@ -229,6 +229,15 @@ not used, a frame buffer in RAM, RAM the MMU does not map. Memory choices:
 | Custom | the Custom Size slider: 512 KB steps below 4 MB, 1 MB steps above, the maximum as its last step |
 | Chip Only | 0 |
 
+Chip RAM (cycle gadget below the list; HWINFO[17] bits 24-27, settings block [14] bits 8-11):
+Automatic (2 MB), 512 KB, 1 MB, 2 MB, 4 MB, 8 MB. Sizes that leave less than the 1 MB block and 1 MB
+of fast RAM are ghosted. The next ColdReboot lays the memory out again around the block where it is
+(cart/vecs.c relayout; floppy images kept across that ColdReboot come back from their SCSI disks);
+a saved size places the block above it at the next Mac startup. Below 2 MB chip RAM is mirrored up to
+2 MB, as Agnus wraps chip addresses, and exec's sizing stops at the mirror; above 2 MB the cartridge
+raises exec's sizing bound (coldstart.asm LOC_MEM_UPPER) and the custom chips' DMA pointers address
+the whole chip RAM (vecs.h chip_mask). Test build: `make S2FLAGS=-DMMCHIP=<bytes>`.
+
 The limit counts exec's $C00000 memory first: below the size of that memory the extension sets the
 upper bound of exec's sizing of it to the limit in whole 256 KB blocks, and Chip Only skips the
 sizing (cart/vecs.c patch_extmem).

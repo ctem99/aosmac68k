@@ -113,7 +113,7 @@ static void dirty_add(u32 lo, u32 hi)
 }
 
 /* ---------------- blitter ---------------- */
-#define CHIP(a) ((a) & 0x001FFFFE)
+#define CHIP(a) ((a) & chip_mask)
 #define RD16(a) (*(volatile u16 *)CHIP(a))
 #define WR16(a, v) (*(volatile u16 *)CHIP(a) = (u16)(v))
 

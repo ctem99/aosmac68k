@@ -37,6 +37,7 @@ void cfg_hwinfo(const struct cfg *c, int src, u32 *hw)
 	hw[48] = c->ser & 0xFF03;
 	hw[41] = c->disp;
 	hw[17] |= ((c->mach >> 4) & 7) << 20;
+	hw[17] |= ((c->mach >> 8) & 15) << 24;          /* chip RAM size (memmap.h mm_chip_bytes) */
 }
 
 static long blk_io(u32 scsi_id, u32 lba, int write)
@@ -80,8 +81,8 @@ int cfg_load(u32 scsi_id, u32 lba, struct cfg *c)
 	for (i = 0; i < 12; i++) c->keys[i] = (u8)(blk[6 + i / 4] >> (24 - 8 * (i % 4)));
 	c->keys[11] = 0xFF;
 	if (blk[1] >= 2) { c->disp = blk[11]; c->disp_try = blk[12]; }
-	if (blk[1] >= 3 && ((blk[14] >> 4) & 7) <= 4) c->mach = blk[14] & 0x70;
-	c->autom = AUTO_PAULA | AUTO_CPU;          /* versions 1-3: manual choices; Paula and CPU came later */
+	if (blk[1] >= 3 && ((blk[14] >> 4) & 7) <= 4) c->mach = blk[14] & (((blk[14] >> 8) & 15) < 6 ? 0xF70 : 0x70);
+	c->autom = AUTO_PAULA | AUTO_CPU | AUTO_CHIPRAM;   /* versions 1-3: manual choices; Paula, CPU and chip RAM came later */
 	c->paula = PAULA_MINIMUM;
 	if (blk[1] == 4) { c->autom = blk[48]; c->paula = blk[49] < PAULA_LEVELS ? blk[49] : PAULA_MINIMUM; }
 	return 1;

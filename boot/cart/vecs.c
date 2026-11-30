@@ -81,6 +81,7 @@ static int ram_addr(u32 a)
 }
 int vecs_ram_addr(u32 a) { return ram_addr(a); }          /* crash.c, diagrun.c */
 static u32 renders;
+u32 chip_mask = 0x001FFFFEu;
 volatile u32 frames_c, ticks_c;
 
 /* Real-Mac handoff block written by the boot loader (boot/stage2.c) at $F7F000, in cart space that
@@ -836,6 +837,54 @@ static void kernel_layout(void)
 	mmu_boot(MM_BOOT_TAB);
 }
 
+/* A ColdReboot after the chip RAM size changed (Memory Options, HWINFO[17] bits 24-27): the same
+ * RAM laid out again around the block where it is (memmap.h MMP_FIXED). The new boot tables are
+ * first built in the full tables' area, which nothing uses before resident init, and switched to;
+ * then in their own area, and switched to again: the tables in use are never written. Fast RAM moves,
+ * so floppy images kept across the ColdReboot are not kept (they come back from their SCSI disks). */
+static struct mm_rec relaid;
+static void relayout(u32 chip)
+{
+	struct mm_rec *r = MREC;
+	struct mm_par par;
+	struct mm_tab t;
+	u32 i;
+	if (chip == r->chip) return;
+	par.chip = chip; par.place = MMP_FIXED; par.arg = r->block; par.rlo = r->rlo; par.rhi = r->rhi;
+	par.fb_lo = r->fb_lo; par.fb_hi = r->fb_hi;
+	if (mm_layout(&relaid, r->ck, (int)r->nck, &par)) { puts_("[vecs] chip RAM size does not fit this RAM: layout kept\n"); return; }
+	relaid.boot_root = MM_BPHYS(&relaid, MM_FULL_TAB);
+	mm_tab_init(&t, MM_FULL_TAB, relaid.boot_root, MM_TAB_END - MM_FULL_TAB);
+	if (mm_build(&t, &relaid, 0, 0)) return;
+	mmu_boot(relaid.boot_root);
+	relaid.boot_root = MM_BPHYS(&relaid, MM_BOOT_TAB);
+	mm_tab_init(&t, MM_BOOT_TAB, relaid.boot_root, MM_FULL_TAB - MM_BOOT_TAB);
+	mm_build(&t, &relaid, 0, 0);
+	for (i = 0; i < sizeof relaid / 4; i++) {        /* through a register: chkautoinc.py */
+		u32 v = ((u32 *)&relaid)[i];
+		__asm__ volatile("" : "+d"(v));
+		((volatile u32 *)r)[i] = v;
+	}
+	mmu_boot(r->boot_root);
+	*(volatile u32 *)0x00F7F400 = 0;                 /* floppy/drive.c FDINFO: no kept images */
+	puts_("[vecs] chip RAM "); dec_(chip >> 10); puts_(" KB: memory laid out again\n");
+}
+
+/* exec's cold start sizes chip RAM up to LOC_MEM_UPPER, 2 MB (coldstart.asm 862-879: a 16 KB step,
+ * "cmp.l #LOC_MEM_UPPER,a3"); above 2 MB the bound becomes the layout's chip RAM size. Below 2 MB the
+ * mirror ends the sizing (memmap.h). Found again patched at a ColdReboot. */
+static int patch_locmem(u32 chip)
+{
+	volatile u16 *p;
+	u32 top = chip > 0x00200000u ? chip : 0x00200000u;
+	for (p = (volatile u16 *)MM_KS; p < (volatile u16 *)(MM_KS + 0x2000); p++)
+		if (p[0] == 0x47EB && p[1] == 0x4000 && p[2] == 0xB7FC && p[3] >= 0x0020 && p[3] <= 0x0080 && p[4] == 0) {
+			p[3] = (u16)(top >> 16);
+			return 1;
+		}
+	return 0;
+}
+
 /* exec's TypeOfCPU sets DTT0 = $0000C040, DTT1 = ITT0 = ITT1 = $00FFC000 on a 68040 ("effectively
  * turns off the MMU": exceptions.asm 518-530), which would leave the block at $F00000 and every
  * other mapping of memmap.h behind: the four MOVECs become NOPs, so the TT registers stay as the
@@ -891,6 +940,8 @@ void vecs_early(void)
 		 * handlers). After a crash that wrote over low memory or that RAM, each such fault went
 		 * through garbage: a reboot loop, or a double fault that halts the CPU. */
 		if (MREC->magic != MM_MAGIC) kernel_layout();
+		else if (have_hw) relayout(mm_chip_bytes((HWINFO[17] >> MM_CHIP_SHIFT) & 15));
+		if (!patch_locmem(MREC->chip)) puts_("[vecs] chip RAM sizing not found\n");
 		/* and the VIAs quiet, as the loader hands them over: else the cartridge's VIA1 tick (level 6)
 		 * keeps interrupting exec's own level-6 handler, which cannot clear it, before vecs_init */
 		{
@@ -1222,7 +1273,7 @@ static void add_fast_ram(void)
 		mem_info.ram_map[i] = m;
 	}
 	puts_("[vecs] RAM summary: "); dec_((u32)ck_n); puts_(" range(s), "); dec_(ram_size >> 20); puts_(" MB; block at $");
-	hex(b, 8); puts_(", chip RAM "); dec_(r->chip >> 10); puts_(" KB; "); dec_((u32)ranges); puts_(" fast range(s) added, fast RAM total ");
+	hex(b, 8); puts_(", chip RAM "); dec_(r->chip >> 10); puts_(" KB (exec: "); dec_(*(volatile u32 *)(eb + 0x3E) >> 10); puts_(" KB); "); dec_((u32)ranges); puts_(" fast range(s) added, fast RAM total ");
 	dec_(total >> 10); puts_(" KB");
 	if (ext) { puts_(" (with exec's $C00000 memory, "); dec_(ext >> 10); puts_(" KB)"); }
 	if (fast_limit != 0xFFFFFFFF) { puts_(" (boot settings: at most "); dec_(fast_limit >> 10); puts_(" KB)"); }
@@ -1313,6 +1364,7 @@ void vecs_init(void)
 	chip_init();
 	mem_info.ram_n = (u32)ck_n;      /* the physical RAM ranges as reported */
 	for (i = 0; i < (u32)ck_n; i++) { mem_info.ram_lo[i] = ck[2 * i]; mem_info.ram_sz[i] = ck[2 * i + 1]; }
+	if (MREC->chip > 0x00200000u) chip_mask = MREC->chip - 2;
 	mmu_enable();                  /* full tables: custom page read-only from here; writes trap into custom_write() */
 	puts_("[vecs] MMU on: custom-chip writes trapped (D2), blitter emulated\n");
 	add_fast_ram();                /* fast RAM is mapped now */
@@ -1434,13 +1486,13 @@ static u32 cop_c2;
 
 static u32 copper_run(void)
 {
-	u32 pc = CRL(0x080) & 0x001FFFFE, c1 = pc, c2 = CRL(0x084) & 0x001FFFFE, n = 0, steps = 0;
+	u32 pc = CRL(0x080) & chip_mask, c1 = pc, c2 = CRL(0x084) & chip_mask, n = 0, steps = 0;
 	u16 line = 0;
 	int hi = 0;
 	/* the same list as before keeps the frame's progress (its earlier moves were applied already) */
 	if (ci_lc != CRL(0x080)) ci_next = 0;
 	ci_n = 0; ci_lc = CRL(0x080);
-	while (steps++ < 8192 && n < MAXEV && pc && pc < 0x00200000) {
+	while (steps++ < 8192 && n < MAXEV && pc && pc <= chip_mask) {
 		u16 a = *(volatile u16 *)pc, b = *(volatile u16 *)(pc + 2);
 		pc += 4;
 		if (!(a & 1)) {
@@ -1633,7 +1685,7 @@ static int short_field(u32 cop1, u32 cop2)
 	l = *(volatile u32 *)(v + 8);                       /* SHFCprList */
 	if (!l || !ram_addr(l)) return 0;
 	l = *(volatile u32 *)(l + 4);                       /* ->start */
-	return l && ((cop2 & 0x001FFFFE) == (l & 0x001FFFFE) || (cop1 & 0x001FFFFE) == (l & 0x001FFFFE));
+	return l && ((cop2 & chip_mask) == (l & chip_mask) || (cop1 & chip_mask) == (l & chip_mask));
 }
 
 static int nplanes(u16 c0)                       /* BPLCON0 BPU; AGA: BPU3 (bit 4) alone = 8 planes */
@@ -1989,7 +2041,7 @@ void vecs_render(void)
 		if (lsig != spr_lsig[y]) { draw = 1; spr_lsig[y] = lsig; }
 		if (!draw)
 			for (p = 0; p < (u32)planes && !draw; p++) {
-				u32 a = pt[p] & 0x001FFFFE, b = a + (u32)words * 2, k;
+				u32 a = pt[p] & chip_mask, b = a + (u32)words * 2, k;
 				if (ys == 2) { u32 bpr = (u32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2; if (shf) a -= bpr; else b += bpr; }
 				for (k = 0; k < (u32)nd; k++) if (a < dhi[k] && b > dlo[k]) { draw = 1; break; }
 			}
@@ -2033,7 +2085,7 @@ void vecs_render(void)
 					for (p = 0; p < (u32)planes; p++) {
 						s32 bpr = (s32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2;
 						s32 off = nh == 1 ? 0 : shf ? (half ? 0 : -bpr) : (half ? bpr : 0);
-						base[p] = (pt[p] + (u32)off) & 0x001FFFFE;
+						base[p] = (pt[p] + (u32)off) & chip_mask;
 					}
 					if (skip2 == skip || planes < 2) c2p_line(raw32, base, 0, 1, planes, n8, x32);
 					else {

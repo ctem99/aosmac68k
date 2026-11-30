@@ -78,6 +78,21 @@
 #define MM_NCS  0x41u            /* noncachable serialized: the tables (the table walk reads memory) */
 #define MM_WP   0x04u
 
+/* Chip RAM size setting (HWINFO[17] bits 24-27, settings block [14] bits 8-11; Memory Options):
+ * 0 the default (2 MB), 1 512 KB, 2 1 MB, 3 2 MB, 4 4 MB, 5 8 MB */
+#define MM_CHIP_SHIFT 24
+#define MM_CHIP_CODES 6
+MM_FN u32 mm_chip_bytes(u32 code)
+{
+	return code == 1 ? 0x00080000u : code == 2 ? 0x00100000u : code == 4 ? 0x00400000u : code == 5 ? 0x00800000u : 0x00200000u;
+}
+MM_FN u32 mm_chip_code(u32 bytes)
+{
+	return bytes == 0x00080000u ? 1 : bytes == 0x00100000u ? 2 : bytes == 0x00400000u ? 4 : bytes == 0x00800000u ? 5 : 0;
+}
+/* the chip RAM sizes a Mac with ram bytes can take: chip RAM, the 1 MB block and 1 MB of fast RAM */
+MM_FN int mm_chip_fits(u32 code, u32 ram) { return !ram || mm_chip_bytes(code) + 2 * MM_BLOCK_SIZE <= ram; }
+
 enum { MMX_CHIP = 1, MMX_MIRROR, MMX_BLOCK, MMX_FAST, MMX_EXT, MMX_FB };
 struct mm_ext { u32 log, phys, len, kind; };
 #define MM_MAXX 32
