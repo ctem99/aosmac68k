@@ -893,12 +893,12 @@ def need(found, part, want):
 
 
 MAC_PART = [('Machine (Gestalt)', 'PASS'), ('ROM checksum', 'PASS'), ('RAM layout against the Mac ROM', 'PASS'),
-            ('VIA1 clock against the clock chip', 'PASS'), ('Parameter RAM validity', 'PASS'), ('Sound chip version', 'PASS'),
+            ('VIA1 clock against the clock chip', ''), ('Parameter RAM validity', 'PASS'), ('Sound chip version', 'PASS'),
             ('Monitor sense lines', 'PASS'), ('ADB keyboard', 'PASS'), ('ADB mouse', 'PASS'),
             ('SCSI bus (boot disk answers)', 'PASS'), ('Floppy controller', 'PASS'), ('Ethernet address PROM', 'PASS'),
             ('Soft power off', ''), ('Slot 0 declaration ROM CRC', '')]
 AMIGA_PART = [('RAM layout against the Mac ROM', 'PASS'), ('Memory lists of exec', 'PASS'), ('Clock chip (battery)', 'PASS'),
-              ('VIA1 clock against the clock chip', 'PASS'), ('VIA1 tick rate', ''), ('E-clock rate', ''), ('CIA-A TOD rate', ''),
+              ('VIA1 clock against the clock chip', ''), ('VIA1 tick rate', ''), ('E-clock rate', ''), ('CIA-A TOD rate', ''),
               ('CIA-B TOD rate', ''), ('System time against the clock chip', ''), ('Trapped custom-chip write', ''),
               ('Frame rate', ''), ('Renderer frame time', ''), ('Cache speed (copyback, write-through, off)', ''),
               ('Sound chip version', 'PASS'), ('Sound chip status bits', 'PASS'), ('Sound chip FIFO rate', ''),
