@@ -471,6 +471,13 @@ static volatile u8 in_render, render_due;
 static u16 render_wait;
 
 static int vecs_service1(int ipl, u32 pc, u32 fv);
+/* VPOSR LOF (bit 15): Agnus toggles it at each frame while BPLCON0 LACE (bit 2) is set (HRM
+ * "Interlaced mode"). A program on VBR 0 with an interlaced display gets the alternating fields; one
+ * that waits for the short field hangs on a constant 1 (Alien Breed Tower Assault waits for line $A0
+ * of a short frame). The system's views keep LOF 1: graphics then loads the long-field copper list at
+ * every frame, and the renderer draws both fields from it (vecs_render, "Interlace"). */
+static u16 lof = 0x8000;
+static int on0;
 int vecs_service(int ipl, u32 pc, u32 fv)
 {
 	int r;
@@ -489,6 +496,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		/* VBR 0: the program runs on the table at 0 (WHDLoad NoVBRMove), whose guarded slots
 		 * still lead here (vbr.c); it stays, and the custom page traps reads (chip.c) */
 		custom_rmode(vbr == 0);
+		on0 = vbr == 0;
 		if (vbr == 0) vbr_amiga = 0;
 		else if (vbr != (u32)vbr_tab) {
 			vbr_adopt(vbr);
@@ -558,6 +566,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			ci_next = 0;
 			vpos_c -= 312;
 			frames_c++;
+			lof = (on0 && (CR(0x100) & 4)) ? (u16)(lof ^ 0x8000) : 0x8000;
 			vbl_pend = 1;
 			intreq |= 0x0020;                          /* VERTB */
 			if (frames_c % render_div == 0) render = 1;
@@ -585,7 +594,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			{ u32 dt = (u16)(t0 - t2_now()); rnd_clk += dt; if (dt > rnd_max) rnd_max = dt; }
 		}
 	}
-	CW(0x004) = (u16)(0x8000 | (chip_aga ? 0x2300 : chip_ecs ? 0x2000 : 0) | ((vpos_c >> 8) & 1));   /* VPOSR: LOF (always a long frame) + V8; Agnus id 0 (OCS PAL), $20 (ECS 8372 PAL) or $23 (Alice PAL), WinUAE custom.cpp VPOSR */
+	CW(0x004) = (u16)(lof | (chip_aga ? 0x2300 : chip_ecs ? 0x2000 : 0) | ((vpos_c >> 8) & 1));   /* VPOSR: LOF + V8; Agnus id 0 (OCS PAL), $20 (ECS 8372 PAL) or $23 (Alice PAL), WinUAE custom.cpp VPOSR */
 	/* VHPOSR: V7-V0 and the horizontal position H8-H1 in colour clocks (227 per PAL line), from the
 	 * part of the current line VIA T2 has run (t2_acc, 0..49 VIA clocks): graphics busy-waits on H
 	 * with interrupts disabled (e.g. graphics.library at $F87CB6). */

@@ -466,6 +466,18 @@ static int cia_tr;                  /* tracing a write to a CIA page: 1 CIA-A, 2
 static int vbr_tr;                  /* tracing a write to the private vector table */
 static int low_tr;                  /* tracing a write to page 0 */
 static u32 cia_tr_a, cia_tr_n;
+/* T1 and IPL 7 for the restarted instruction, once per instruction: a second trapped access of the
+ * same instruction (a custom-page read on VBR 0, then its write into page 0, a CIA page or the
+ * vector table) finds the frame at IPL 7 already. The IPL trace_c restores is the one of the first
+ * trap; taken from the second frame it is 7, and the program runs on with no interrupt and no VIA1
+ * tick (Zool 2 waits for a vertical blank in its main loop). tests/run.py test traps. */
+static void trace_one(u32 frame)
+{
+	if (tracing) return;
+	trace_ipl = (u16)(F16(0) & 0x0700);
+	F16(0) |= 0x8700;
+	tracing = 1;
+}
 int acc_fault_c(u32 frame)
 {
 	u16 fv = F16(6), ssw = F16(0x0C);
@@ -486,7 +498,7 @@ int acc_fault_c(u32 frame)
 		*pte_custom = PTE_CUS_WP;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		rd_tr = 1;
-		if (!tracing) { trace_ipl = (u16)(F16(0) & 0x0700); F16(0) |= 0x8700; tracing = 1; }
+		trace_one(frame);
 		return 1;
 	}
 	if (!(ssw & 0x0400) || (ssw & 0x0100)) return 0;     /* only ATC faults on writes */
@@ -504,9 +516,7 @@ int acc_fault_c(u32 frame)
 		if (i == 0) __asm__ volatile("movec %0, %%vbr" :: "d"((u32)vbr_tab));
 		*pte_low &= ~4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
-		trace_ipl = (u16)(F16(0) & 0x0700);
-		F16(0) |= 0x8700;
-		tracing = 1;
+		trace_one(frame);
 		return 1;
 	}
 	if (vbr_page(fa)) {
@@ -520,9 +530,7 @@ int acc_fault_c(u32 frame)
 		vbr_tr = 1;
 		*pte_vbr &= ~4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
-		trace_ipl = (u16)(F16(0) & 0x0700);
-		F16(0) |= 0x8700;
-		tracing = 1;
+		trace_one(frame);
 		return 1;
 	}
 	if (cia && pte_ciaa) {
@@ -535,9 +543,7 @@ int acc_fault_c(u32 frame)
 		cia_tr = cia; cia_tr_a = fa; cia_tr_n = ((ssw >> 5) & 3) == 0 ? 4 : ((ssw >> 5) & 3) == 2 ? 2 : 1;
 		*(cia == 1 ? pte_ciaa : pte_ciab) &= ~4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
-		trace_ipl = (u16)(F16(0) & 0x0700);
-		F16(0) |= 0x8700;
-		tracing = 1;
+		trace_one(frame);
 		return 1;
 	}
 	if ((fa & 0xFFFFF000) != 0x00DFF000) return 0;
@@ -559,8 +565,7 @@ int acc_fault_c(u32 frame)
 	*pte_custom = PTE_CUS_RW;                    /* table page noncachable serialized: in RAM now */
 	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	cus_tr = 1;
-	if (!tracing) { trace_ipl = (u16)(F16(0) & 0x0700); F16(0) |= 0x8700; }   /* T1 + IPL 7 for the one instruction */
-	tracing = 1;
+	trace_one(frame);                            /* T1 + IPL 7 for the one instruction */
 	return 1;
 }
 
@@ -570,8 +575,10 @@ int trace_c(u32 frame)
 	if (!tracing) return 0;
 	tracing = 0;
 	F16(0) = (u16)((F16(0) & 0x38ff) | trace_ipl);
+	/* every kind the instruction trapped for (one instruction can take several: a custom-page read
+	 * on VBR 0 and a write into page 0 or a CIA page) */
 #ifdef AKIKO
-	if (akiko_traced()) return 1;
+	(void)akiko_traced();                       /* test builds: the Akiko trace is one of the kinds too */
 #endif
 	if (low_tr) {
 		*pte_low |= 4u;
@@ -579,14 +586,12 @@ int trace_c(u32 frame)
 		if (low_tr == 2) __asm__ volatile("movec %0, %%vbr" :: "d"(0));
 		low_tr = 0;
 		custom_rmode(vbr_low_fix());
-		return 1;
 	}
 	if (vbr_tr) {
 		vbr_tr = 0;
 		*pte_vbr |= 4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		vbr_took((u32)vbr_tab, 1024);
-		return 1;
 	}
 	if (cia_tr) {
 		int b = cia_tr - 1;
@@ -594,9 +599,11 @@ int trace_c(u32 frame)
 		*(b ? pte_ciab : pte_ciaa) |= 4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		cia_wrote(b, cia_tr_a, cia_tr_n);
+	}
+	if (!cus_tr) {                               /* a read on VBR 0, or none */
+		if (rd_tr) { rd_tr = 0; cus_restore(); }
 		return 1;
 	}
-	if (!cus_tr) { rd_tr = 0; cus_restore(); return 1; }   /* a read on VBR 0 only */
 	cus_tr = 0; rd_tr = 0;
 	cus_restore();
 	/* two passes: every strobe cell gets its value back before any replay, since a replayed

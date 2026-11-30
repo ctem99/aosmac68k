@@ -334,6 +334,17 @@ out/reboot: bench/reboot.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/reboot.bin $@
 .PHONY: reboot
 
+# bench/traptest: an instruction that traps twice in the write trap (cart/chip.c trace_one) on VBR 0;
+# run it from S:User-Startup (one-hunk build as crashtest)
+traptest: out/traptest
+out/traptest: bench/traptest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/traptest.c -o out/traptest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/traptest.elf out/traptest.o
+	$(CHKAI) out/traptest.elf
+	$(OBJCOPY) -O binary out/traptest.elf out/traptest.bin
+	$(PY) bench/mkhunk.py out/traptest.bin $@
+.PHONY: traptest
+
 # bench/crashtest: deliberate crashes for the crash report (cart/crash.c); run it from S:User-Startup
 # ("Run >NIL: crashtest"); the three steps in the source header (same one-hunk build as agatest)
 crashtest: out/crashtest
