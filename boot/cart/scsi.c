@@ -910,3 +910,7 @@ void scsi_init(void)
 		}
 	}
 }
+/* diagnostic table part (diag.h) */
+#include "diag.h"
+static const struct dx_ent dx_scsi[] = { DX_V(D_ESP_OK, esp_ok, DG_SCSI), DX_V(D_NBOOTVOL, nbootvol, DG_SCSI) };
+const struct dx_part dx_part_scsi = { dx_scsi, DX_N(dx_scsi) };

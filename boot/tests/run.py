@@ -352,9 +352,33 @@ def t_release(args, d):
     return 'trace scan clean, no serial output, ' + note
 
 
+def t_hwprobe(args, d):
+    """bench/hwprobe on the Workbench volume: SYSTEM, CART, TEST and SCSI reports written to S:Probe, every
+    blitter pattern matching its reference, the system running on (serial.device answers afterwards)"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
+                   ['MakeDir S:Probe', 'HWProbe SYSTEM', 'HWProbe CART', 'HWProbe TEST', 'HWProbe SCSI', 'Echo >SER: done'])
+    sargs = scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False)
+    with Q.Qemu('hwprobe', d, sargs) as q:
+        check(q.wait_log(r'done', 600, ch='A'), 'Not finished: HWProbe runs (no "done" on serial.device unit 0)')
+        no_bad(q)
+    reps = {}
+    for n in ('System', 'Extension', 'Test', 'SCSI'):
+        p = os.path.join(d, n + '.txt')
+        if os.path.exists(p): os.remove(p)
+        subprocess.run([XDF, hdf, 'read', 's/Probe/%s.txt' % n, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        check(os.path.exists(p), 'Not written: S:Probe/%s.txt' % n)
+        reps[n] = open(p, encoding='latin-1').read()
+    passes = reps['Test'].count(' pass')
+    check(passes == 10 and ' fail' not in reps['Test'], 'Not matched: blitter patterns (%d of 10 pass)' % passes)
+    check('Tasks (' in reps['System'] and 'MMU translation' in reps['Extension'] and 'SCSI ID 0' in reps['SCSI'],
+          'Not complete: a report misses a section')
+    return '%d blitter patterns, 4 reports' % passes
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
-         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release)]
+         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('release', 'rom', t_release),
+         ('hwprobe', 'rom', t_hwprobe)]
 
 
 def main():
@@ -375,8 +399,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
