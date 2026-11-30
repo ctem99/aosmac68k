@@ -1,0 +1,8 @@
+; BlueSCSI v2 (Pico W / Pico 2 W) Wi-Fi DaynaPORT for aos31mac68k (net/install.py --id 4).
+; SD card: an empty file NE4.hda = DaynaPORT at SCSI ID 4 (NE<id>.hda; the ID is not used by a disk).
+; Keys: BlueSCSI-v2 src/BlueSCSI_disk.cpp (section [SCSI]: WiFiSSID, WiFiPassword, WiFiSecurity, WiFiMACAddress).
+[SCSI]
+WiFiSSID = YourNetworkName
+WiFiPassword = YourNetworkPassword
+; WiFiSecurity = WPA2          ; WPA2 (default), WPA2AES, WPA3, WPA3WPA2
+; WiFiMACAddress = 00:80:19:C0:FF:EE   ; default: DaynaPORT OUI + board ID

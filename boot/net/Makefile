@@ -1,0 +1,39 @@
+# aos31mac68k networking over the BlueSCSI DaynaPORT (Wi-Fi):
+#   ../out/net/daynaport.device   SANA-II driver (DEVS:Networks), linked like p96/Mac.card (one hunk + RELOC32)
+#   ../out/net/dhcpc, httpget     AmiTCP tools (position independent, one code hunk each, as bench/)
+# Installed with install.py (AmiTCP/IP 3.0b2 comes from its Aminet archive).
+CC      = m68k-elf-gcc
+LD      = m68k-elf-ld
+OBJCOPY = m68k-elf-objcopy
+# -fno-auto-inc-dec: m68k-elf-gcc 16.2 -O2 emits "move.b (a0)+,0(a0,a5.l)" for byte-copy loops and computes
+# the destination as if a0 were not yet incremented; the CPU evaluates the source operand (with the increment)
+# before the destination (qemu target/m68k get_areg() returns the pending write-back), so every byte lands one
+# too far. chkautoinc.py rejects any such instruction in the output.
+CFLAGS  = -mcpu=68040 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fno-auto-inc-dec -nostdlib -Wall -Wno-array-bounds -fomit-frame-pointer
+PIC     = -mpcrel
+O       = ../out/net
+
+all: $(O)/daynaport.device $(O)/dhcpc $(O)/httpget
+
+$(O)/rt.o: rt.S
+	mkdir -p $(O)
+	$(CC) $(CFLAGS) -c rt.S -o $@
+
+$(O)/daynaport.device: dayna.S dayna.c $(O)/rt.o ../p96/card.ld ../p96/elf2hunk.py
+	$(CC) $(CFLAGS) -c dayna.S -o $(O)/daynas.o
+	$(CC) $(CFLAGS) -c dayna.c -o $(O)/daynac.o
+	$(LD) -q -T ../p96/card.ld -o $(O)/dayna.elf $(O)/daynas.o $(O)/daynac.o $(O)/rt.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	python3 -I chkautoinc.py $(O)/dayna.elf
+	python3 -I ../p96/elf2hunk.py $(O)/dayna.elf $@
+
+# position independent: any absolute (R_68K_32) relocation would be wrong after mkhunk
+$(O)/%: %.c rt.h $(O)/rt.o ../bench/mkhunk.py ../stage2.ld
+	$(CC) $(CFLAGS) $(PIC) -c $< -o $(O)/$*.o
+	! m68k-elf-objdump -r $(O)/$*.o | grep -q 'R_68K_32 '
+	$(LD) --defsym BASE=0 -T ../stage2.ld -o $(O)/$*.elf $(O)/$*.o $(O)/rt.o
+	python3 -I chkautoinc.py $(O)/$*.elf
+	$(OBJCOPY) -O binary $(O)/$*.elf $(O)/$*.bin
+	python3 -I ../bench/mkhunk.py $(O)/$*.bin $@
+
+clean:
+	rm -rf $(O)

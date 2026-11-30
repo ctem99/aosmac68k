@@ -133,6 +133,12 @@ test:
 	$(PY) tests/run.py $(if $(TEST_HDF),--hdf "$(TEST_HDF)")
 .PHONY: test
 
+# networking over the BlueSCSI DaynaPORT (Wi-Fi): $(O)/net/daynaport.device, dhcpc, httpget
+# (install with AmiTCP/IP 3.0b2: net/install.py <hdf> --id <SCSI ID>)
+net:
+	$(MAKE) -C net O=$(abspath $(O))/net
+.PHONY: net
+
 # bench/agatest: AGA register test (an AmigaDOS load file: copy it to a test disk, run it from a
 # CLI or S:User-Startup); position-independent code in one hunk, no relocations
 agatest: out/agatest
