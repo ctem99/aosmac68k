@@ -171,7 +171,7 @@ video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the vi
 (reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
 lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
-baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
+baud, MIDI Clock, Paula Serial: see "MIDI and the serial ports"). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
 them. Save also writes them to the reserved last block of the AOS31_Payload partition (bootcfg.h),
 which stage 2 reads at every Mac startup. Display Mode takes effect there: stage 2 sets the depth
 through the video driver (cscSetMode); another resolution of the display's mode family (e.g. VGA /
@@ -252,7 +252,9 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
 | Display Mode | Mac Default: the mode the ROM chose from the monitor sense lines |
 | Floppy drives | 2 Drives |
 | Joystick Layer, Layout | Disabled, CD32 |
-| Debug Console, Baud Rate | Enabled, 9600 |
+| Debug Console, Baud Rate | Enabled (Disabled with a MIDI interface on the printer port), 9600 |
+| MIDI Clock | per port the clock stage 2 measured on the TRxC pin (0.5, 1 or 2 MHz), else None |
+| Paula Serial | the printer port when only it has a MIDI interface, else the modem port |
 | Paula | the highest level within the CPU budget (Paula below) |
 
 - State: the automatic mask in HWX[2] (handoff page $F7F900, autocfg.h: one bit per setting, AUTO_*;
@@ -264,10 +266,12 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
   (`[s2] automatic settings <mask>, Paula level <n>`).
 - Measurements (stage 2, capability table [22..24], over 6 Ticks each): CPU index (iterations of a
   3-cycle subq/bne loop, 100 = a 25 MHz 68040), RAM read KB/s (64 KB summed), video RAM KB/s (64 KB
-  read and written back).
-- Settings block version 4 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum.
-  Versions 1-3 stay valid; their settings are manual choices, and the settings added since are
-  Automatic.
+  read and written back); [25..26] the clock on the TRxC pin of the modem and the printer port in kHz
+  (sccclk.h, before the first console text; a port with a MIDI interface gets no console text from
+  stage 2).
+- Settings block version 5 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum
+  (version 4), and [9] bits 16-20, MIDI Clock and Paula Serial (version 5). Versions 1-4 stay valid;
+  their settings are manual choices, and the settings added since are Automatic.
 
 | Helper (bootmenu.c, "aos31mac68k: Automatic") | Use |
 |---|---|
@@ -435,6 +439,105 @@ the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting M
 disk (would need the Mac's SCSI probing and xPRAM startup device written from the Amiga side, then
 a jump back into the Mac ROM), CD32 pad serial protocol (programs clocking the pad themselves).
 
+## MIDI and the serial ports
+
+Mac MIDI interfaces clock the SCC from outside: they drive a clock on HSKi (pin 2), which the Mac
+wires to the channel's CTS and TRxC inputs (Guide to the Macintosh Family Hardware, "Serial I/O
+Ports"). Most drive 1 MHz (x32 = 31250 baud), some 0.5 MHz (x16) or 2 MHz (x64).
+
+- Serial Options ▸ MIDI Clock: Automatic, None, 0.5 MHz, 1 MHz, 2 MHz (gadget 160; HWINFO[48] bits
+  16-17 modem port, 18-19 printer port; a manual choice sets both). Automatic takes, per port, the
+  clock stage 2 measured at the Mac startup (sccclk.h): CTS sampled 4000 times with uneven spacing
+  (fewer than 100 changes: no clock, nothing sent), then 64 characters of all ones sent in monosync
+  mode with the x1 clock from TRxC and 64 with the baud rate generator at 921.6 kHz; the ratio of the
+  RR0 polls while the Tx buffer is full is the ratio of the clocks. TxD stays at mark throughout. A
+  clock within 10 % of 0.5, 1 or 2 MHz counts; anything else is None. Log line:
+  `[s2] TRxC clock: modem port <kHz> kHz (<n> CTS changes), printer port ...`.
+- serial.device MIDI mode: io_Baud 31250 (within 2.5 %) on a port with a MIDI Clock takes receive and
+  transmit clock from TRxC (WR11 $28, baud rate generator off) in the clock mode that divides it to
+  31250 (WR4 x16, x32 or x64). Without a clock 31250 is refused (SerErr_BaudMismatch): the baud rate
+  generator cannot make 31250 within 2.5 % from 3.6864 MHz.
+- Serial Options ▸ Paula Serial: Automatic, Modem Port, Printer Port (gadget 161; HWINFO[48] bit 20):
+  the SCC channel behind Paula's serial registers ("Paula's serial port" below).
+- The debug console (printer port) sends text a MIDI interface would pass to the MIDI devices: with
+  a MIDI interface measured on the printer port, Debug Console Automatic resolves to Disabled.
+
+### Paula's serial port
+
+Programs that drive the Amiga serial port themselves (MIDI sequencers, terminal programs, exec's
+RawPutChar) find Paula's serial registers on the SCC channel that Serial Options ▸ Paula Serial names
+(cart/devices/serial.c, "Paula's serial port"; chip.c custom_write):
+
+- The first SERPER or SERDAT write takes the channel while serial.device has that unit closed; while
+  serial.device has it open the writes are dropped (counted in the diagnostic table), and
+  serial.device's first open takes the channel back.
+- SERPER: 3546895 / (period + 1) baud (PAL colour clock), made by the baud rate generator (nearest
+  rate, at most 57600); 31250 within 3 % (periods 109-115, PAL and NTSC values) on a port with a MIDI
+  Clock comes from the TRxC clock, as in serial.device's MIDI mode. 8 data bits and 1 stop bit:
+  SERDAT's low 8 bits go out (a 7-bit frame then has bit 7 set, a second stop bit); LONG sends 8 bits.
+- SERDAT clears SERDATR TBE and TSRE; the SCC's Tx interrupt sets TBE in SERDATR and INTREQ (level 1)
+  when the Tx buffer is empty again, as Paula does when the character moves to its shift register.
+  TSRE follows RR1 "all sent".
+- Received characters wait in a queue of 64 (Paula holds one): SERDATR shows the first with RBF and
+  INTREQ RBF (level 5); clearing INTREQ RBF loads the next one. OVRUN comes with the character after
+  a loss (SCC overrun or a full queue). RXD reads low while the SCC sees a break.
+- ADKCON UARTBRK sends a break (WR5 bit 4).
+- TBE and RBF are dispatched by the SCC interrupt itself when the interrupted code is below their
+  level, else by the next VIA tick.
+- The debug console shares the printer port: Paula Serial on Printer Port with Debug Console Enabled
+  mixes the two.
+
+### CAMD driver
+
+`make macmidi` builds out/macmidi, a CAMD driver (amiga/macmidi.c) for MIDI interfaces on the Mac
+serial ports, on top of serial.device's MIDI mode. `python3 -I amiga/midi_install.py <hdf>` puts it on
+a Workbench volume image as DEVS:Midi/macmidi together with LIBS:camd.library 40.5 (Aminet
+mus/midi/camd40; CAMD_LHA = the archive). camd.library loads it when it is first opened; programs
+link to the clusters macmidi.out.<n> and macmidi.in.<n>:
+
+| Port | Interface |
+|---|---|
+| 0 | modem port, bytes as they are |
+| 1 | printer port, bytes as they are (serial.device unit 1: Debug Console Disabled) |
+| 2-9 | MIDI Timepiece on the modem port, its MIDI ports 1-8 |
+| 10 | MIDI Timepiece on the modem port: output to all its ports; input from its other sources |
+| 11-18, 19 | the same on the printer port |
+
+- A serial port runs either one plain interface or a MIDI Timepiece; opening the other kind while one
+  is open fails. Opening a port without a MIDI Clock for its serial port fails (31250 refused).
+- MIDI Timepiece addressing as in Linux sound/drivers/mtpav.c: $F5 n selects port n for the bytes that
+  follow, in both directions; a data byte after a port change gets the port's last status byte
+  again; real-time bytes go to the current input port. The first open sends $F5 p $FE for p = 0-7
+  (the interface's smart routing mode).
+- One exec task per serial port in use (priority 20) keeps a read on serial.device and writes what
+  ActivateXmit announces; camd.library's transmit and receive functions are called inside
+  Disable()/Enable(), as from an interrupt.
+
+### Other serial uses
+
+Modem port = serial.device unit 0; printer port = unit 1 with Debug Console Disabled (Serial Options).
+Bit rates 110-57600; 7-wire handshake: HSKo (DTR) out, HSKi (CTS) in, GPi (DCD) as carrier detect.
+
+- AmiTCP/IP over SLIP (a dialled modem, or a null-modem cable to another computer):
+  `python3 -I net/slip_install.py <hdf> --local <IP> --peer <IP> [--baud N] [--unit N] [--7wire] [--dns IP]`
+  installs AmiTCP/IP 3.0b2 (Aminet comm/net/AmiTCP-bin-30b2.lha) with the archive's rhslip.device
+  (`--cslip`: rhcslip.device, header compression), ENVARC:Sana2/rhslip0.config and AmiTCP:bin/startslip,
+  started from S:User-Startup. rhslip.device does not dial: the modem gets its dial command first
+  (`Echo >SER: "ATDT<number>"` at the line's rate, or a terminal program), then startslip takes the
+  line. 7WIRE for a hardware-handshake modem cable above 9600 baud; CD makes the driver follow the
+  carrier on GPi. PPP: a SANA-II PPP driver (Aminet comm/net/PPP1_45, ppp.device) takes serial.device
+  and the unit the same way and replaces slip0 in startslip; not verified here (the host side of a
+  test would need a PPP peer).
+- Null-modem file transfer: C-Kermit 5A for the Amiga (Aminet comm/misc/C-Kermit-5A,
+  kermit/bin/ckiker.exe as C:kermit; serial.device unit 0, shared): `kermit -i -b 9600 -s <file>` and
+  `kermit -i -b 9600 -r` against Kermit on the other computer (`-i`: binary; without it line ends are
+  converted).
+- Printing: `python3 -I amiga/printer_prefs.py <hdf> --driver ImagewriterII --unit 1` copies Workbench
+  3.1's ImagewriterII driver from Storage/Printers to DEVS:Printers and writes ENVARC:Sys/printer.prefs
+  (serial port, the unit in the PUNT chunk, which the Printer preferences editor of 3.1 does not show);
+  printer.device then prints through serial.device at its default rate (Serial Options ▸ Baud Rate;
+  9600 for an ImageWriter II). An ImageWriter on the printer port needs Debug Console Disabled.
+
 ## Floppy drives
 
 There is no floppy hardware; DF0:-DF3: are disk images of 880 KB (ADF, 901120 bytes) in RAM
@@ -533,7 +636,8 @@ table", at address 0 as on a 68000.
 - Slots of the cartridge: access fault (2) and trace (9) for the custom-chip and CIA write trap, the
   error vectors 3-8, 10, 11, 14 and 24 (an exception is reported on the console while the Amiga table
   still holds exec's handler for it, then goes on to the Amiga table's handler), and the Mac interrupt
-  levels: 5 (sound chip), 6 (VIA1 tick) and, on the real Mac, 1-4. Every other slot jumps to the same
+  levels: 4 (SCC: serial.device's receive interrupt), 5 (sound chip), 6 (VIA1 tick) and, on the real
+  Mac, 1-3. Every other slot jumps to the same
   slot of the Amiga table, with the exception frame unchanged.
 - Amiga interrupt level n: while the Amiga table holds exec's handler at $60 + 4n, the interrupt goes
   through exec's IntVects; when a program put its own handler there, that handler is entered as the
@@ -706,7 +810,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --hdf <hdf> --mem 8 --only wb_rom   # every qemu run with that many MB of RAM (default 64)
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest; the release test also
+tests/run.py builds everything (make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -717,7 +821,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
 | menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Memory Options..., 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
 | sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
-| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS |
+| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS; a quarter of the characters or more taken by the receive interrupt (the rest by the VIA tick), fewer interrupts than twice the characters |
 | joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
 | multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
@@ -731,13 +835,19 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip, no sound chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Automatic (Disabled) chosen, the Paula levels but Disabled ghosted, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
-| auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
+| auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A; with $3000, MIDI Clock and Paula Serial, which a version 4 block does not hold); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 | profiles | Mac ROM | Joystick Options Layer Enabled, Use; Profiles...: Save As "game" and "gamex", Delete profile 2, Rename profile 1 to "games"; Optimal Settings, Boot: layer off; a new qemu run on the same disk with key 1 held through the countdown: profile 1 in effect without the menu, layer on |
 | paula | Mac ROM | one boot per Paula level (settings block written by the test): bench/paulatest with the WAV capture; Disabled silent on the left, Minimum/Standard/Maximum at 554.2 Hz (2 %) with the high-frequency ratio falling from level to level; each level's CPU cost from the cartridge log |
 | fpu | Mac ROM | stage 2: FRESTORE of a null frame, then FSAVE: a null frame ("[s2] FPU reset state: FSAVE frame 00000000"), as on a 68040 |
 | traps | -kernel | bench/traptest: VBR 0, then "move.w $DFF006,$3FC.w" (a custom-page read, trapped on VBR 0, and a write into page 0, trapped again): the IPL after it is the one before it (0); then BPLCON0 with LACE: VPOSR LOF takes both values; Workbench, no [alert]/[exc] |
 | cpu | -kernel | bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a format error (entered through vector 14: qemu's RTE takes any format), vectors written at VBR (TRAP #15, level 4), every check ok, no [alert]/[exc] |
 | cpumenu | Mac ROM | Early Startup Control, CPU Options...: 68000 (CPU Caches and 68000 Compatibility follow on Automatic), Use, Boot: the settings line, AttnFlags $8000 set by the cartridge, and "cputest INFO REBOOT" on Workbench reports AttnFlags with no CPU or FPU bit and CacheControl with no cache on, then ColdReboot; with the mouse button held the menu opens again: CPU Automatic (68040), Use, Boot: the CPU equipped with Copyback, AttnFlags of a 68040 and both caches on |
+| midi | Mac ROM | stage 2 measures no TRxC clock on qemu's SCC; Serial Options shows MIDI Clock Automatic (None) and Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save, Boot; after the ColdReboot serial.device has the clock for both ports and sertest_host.py scenario midi passes (31250 accepted, 30000 refused, 2048 bytes each way and MIDI messages at 31250: qemu ignores the clock source, so the data path at the nominal rate); the saved block is version 5 and the next Mac startup hands the setting over |
+| paulaser | Mac ROM | bench/paulaser (Paula's serial registers on the modem port) against bench/paulaser_host.py, with a version 5 settings block that sets MIDI Clock 1 MHz: polled SERDAT/SERDATR at 9600, 1024 bytes in through the RBF interrupt (CRC-32) and echoed through the TBE interrupt, ADKCON UARTBRK on WR5, SERPER 112 in MIDI mode with a MIDI stream echoed, 100 bytes into the 64-character queue (the rest lost, OVRUN) |
+| camd | Mac ROM | amiga/midi_install.py (camd.library 40.5, DEVS:Midi/macmidi), MIDI Clock 1 MHz in a version 5 settings block; bench/camdtest against bench/camdtest_host.py: plain interface (note on, note off and SysEx out, a note on in), MIDI Timepiece (smart routing mode at the first open; $F5 port selection with the status byte again after a change; input from ports 1 and 3 into separate links, a timing clock included) |
+| print | Mac ROM | amiga/printer_prefs.py (ImagewriterII, serial port, unit 0); `Copy S:print.txt PRT:` with ANSI sequences: the host receives the driver's initialisation (ESC c ESC l0 ESC A), underline (ESC X / ESC Y), bold (ESC ! / ESC ") and the text |
+| xfer | Mac ROM | C-Kermit 5A on the Amiga: 6 KB to the host (bench/kermit_rx.py; the host's C-Kermit 9.0.302 refuses received files on macOS) and 6 KB from the host's C-Kermit over a raw TCP socket; both files equal |
+| slip | Mac ROM | net/slip_install.py --test (AmiTCP/IP 3.0b2, rhslip.device, unit 0 at 38400): ping -c 3 to the far end played by bench/slip_peer.py; 3 of 3 answered in SYS:slip-ping.txt |
 
 qemu: 11.1.2 with tests/qemu-m68k-fsave.patch (test fpu). Stock qemu writes an idle FSAVE frame in the
 FPU reset state; exec then stores the FPU registers at every task switch of every task, and the ROM
@@ -943,7 +1053,9 @@ The same image on qemu with the real ROM:
 
 Runs are in runs/ (drive.py layout).
 
-Serial: cart/devices/serial.c is serial.device (unit 0 = modem port; unit 1 = printer port when the
+Serial: cart/devices/serial.c is serial.device (receive through the SCC interrupt, Mac level 4: the
+FIFOs are drained at once, and by every VIA tick as a fallback; the renderer draws at IPL 3 so the
+interrupt gets through, and a long blit drains the FIFOs every 32 lines; unit 0 = modem port; unit 1 = printer port when the
 debug console is off; the HWINFO[48] boot-selector word is described there). Test: `make sertest`,
 copy out/sertest to the Workbench disk and run it, then on the host
 `python3 bench/sertest_host.py tcp:127.0.0.1:PORT` (qemu: `-chardev socket,id=sa,host=127.0.0.1,port=PORT,server=on,wait=off

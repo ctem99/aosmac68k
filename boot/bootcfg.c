@@ -44,7 +44,7 @@ void cfg_hwinfo(const struct cfg *c, int src, u32 *hw)
 		| ((c->layout & 3) << 12) | ((u32)src << 16);
 	hw[18] = c->mem == MEM_CHIP ? 0 : c->mem == MEM_8MB ? 0x00800000 : c->mem == MEM_MAX ? 0xFFFFFFFF : c->mem;
 	hw[19] = keys_long(c, 0); hw[20] = keys_long(c, 1); hw[21] = keys_long(c, 2) | 0xFF;
-	hw[48] = c->ser & 0xFF03;
+	hw[48] = c->ser & CFG_SER;
 	hw[41] = c->disp;
 	hw[17] |= (((c->mach >> 4) & 7) << 20) | ((c->mach & 0xF) << 24);   /* CPU Caches: HWX[6] (stage2.c) */
 	hw[17] |= ((c->mach >> 13) & 7) << 29;          /* chip RAM size (memmap.h mm_chip_bytes) */
@@ -69,7 +69,7 @@ static u32 sum(int n) { u32 s = 0; int i; for (i = 0; i < n; i++) s += blk[i]; r
 
 int cfg_mark(u32 scsi_id, u32 lba, u32 disp_try)
 {
-	if (!lba || blk_io(scsi_id, lba, 0) || blk[0] != CFG_MAGIC || blk[1] < 2 || blk[1] > 4 || blk[13] != ~sum(13)) return -1;
+	if (!lba || blk_io(scsi_id, lba, 0) || blk[0] != CFG_MAGIC || blk[1] < 2 || blk[1] > CFG_VERSION || blk[13] != ~sum(13)) return -1;
 	if (blk[1] >= 3 && blk[15] != ~sum(15)) return -1;
 	blk[12] = disp_try;
 	blk[13] = ~sum(13);
@@ -82,12 +82,12 @@ int cfg_load(u32 scsi_id, u32 lba, struct cfg *c)
 	int i;
 	if (!lba) return 0;
 	if (blk_io(scsi_id, lba, 0)) return -1;
-	if (blk[0] != CFG_MAGIC || blk[1] < 1 || blk[1] > 4 || blk[10] != ~sum(10)) return 0;
+	if (blk[0] != CFG_MAGIC || blk[1] < 1 || blk[1] > CFG_VERSION || blk[10] != ~sum(10)) return 0;
 	if (blk[1] >= 2 && blk[13] != ~sum(13)) return 0;
 	if (blk[1] >= 3 && blk[15] != ~sum(15)) return 0;
-	if (blk[1] == 4 && blk[50] != ~(blk[48] + blk[49])) return 0;
+	if (blk[1] >= 4 && blk[50] != ~(blk[48] + blk[49])) return 0;
 	if (blk[2] < CS_OCS || blk[2] > CS_AGA || (blk[3] > MEM_CHIP && (blk[3] & 0xFFF)) || blk[5] > 2 || (blk[9] & 3) > 1 || ((blk[9] >> 8) & 0xFF) > 11) return 0;
-	c->chipset = blk[2]; c->mem = blk[3]; c->flags = blk[4] & (CFG_NOP96 | CFG_JOYON); c->layout = blk[5]; c->ser = blk[9] & 0xFF03;
+	c->chipset = blk[2]; c->mem = blk[3]; c->flags = blk[4] & (CFG_NOP96 | CFG_JOYON); c->layout = blk[5]; c->ser = blk[9] & (blk[1] >= 5 ? CFG_SER : 0xFF03);
 	for (i = 0; i < 12; i++) c->keys[i] = (u8)(blk[6 + i / 4] >> (24 - 8 * (i % 4)));
 	c->keys[11] = 0xFF;
 	if (blk[1] >= 2) { c->disp = blk[11]; c->disp_try = blk[12]; }
@@ -95,7 +95,8 @@ int cfg_load(u32 scsi_id, u32 lba, struct cfg *c)
 		c->mach = (blk[14] & 0x77F) | (((blk[14] >> 13) & 7) < 6 ? blk[14] & 0xE000 : 0);
 	c->autom = AUTO_PAULA | AUTO_CPU | AUTO_CHIPRAM | AUTO_P96MEM;   /* versions 1-3: manual choices; Paula, CPU and the RAM layout came later */
 	c->paula = PAULA_MINIMUM;
-	if (blk[1] == 4 && blk[54] == ~blk[53]) c->memx = blk[53] & 0x107;   /* memmap.h: HWX[7] */
-	if (blk[1] == 4) { c->autom = blk[48]; c->paula = blk[49] < PAULA_LEVELS ? blk[49] : PAULA_MINIMUM; }
+	if (blk[1] >= 4 && blk[54] == ~blk[53]) c->memx = blk[53] & 0x107;   /* memmap.h: HWX[7] */
+	if (blk[1] >= 4) { c->autom = blk[48]; c->paula = blk[49] < PAULA_LEVELS ? blk[49] : PAULA_MINIMUM; }
+	if (blk[1] < 5) c->autom |= AUTO_MIDICLK | AUTO_PAULASER;      /* settings added in version 5 */
 	return 1;
 }

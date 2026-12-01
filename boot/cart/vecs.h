@@ -76,6 +76,7 @@ int  vbr_low_fix(void);
 void vbr_low_enter(void);
 extern volatile u32 *vbr_low_w;
 void custom_rmode(int on);                       /* chip.c: custom-page reads trapped too (VBR 0) */
+int  vecs_disp(int ipl, int bit);                /* vecs.c: INTREQ bit set up for cart.S l6_disp from another interrupt, or -1 */
 void beam_live(void);                            /* vecs.c: VPOSR/VHPOSR cells from the VIA clock now */
 
 /* 68000 compatibility and CPU Options (m68k.c) */

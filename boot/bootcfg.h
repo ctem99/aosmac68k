@@ -30,8 +30,11 @@
  *   [48] serial (read by serial.device; [48..55] are reserved for serial): bits 0-1 debug console
  *        (0 = default: on, printer port B on the real-Mac path; 1 = off, the printer port is free for
  *        serial.device unit 1), bits 8-15 default baud index (0 9600, 1 110, 2 300, 3 600, 4 1200,
- *        5 2400, 6 4800, 7 14400, 8 19200, 9 28800, 10 38400, 11 57600; others 9600), other bits 0
- *        (cart/devices/serial.c);
+ *        5 2400, 6 4800, 7 14400, 8 19200, 9 28800, 10 38400, 11 57600; others 9600), bits 16-17 MIDI
+ *        Clock of the modem port and bits 18-19 of the printer port (0 None, 1 0.5 MHz, 2 1 MHz,
+ *        3 2 MHz: the clock a MIDI interface drives on the TRxC pin; serial.device takes 31250 baud
+ *        from it, sccclk.h), bit 20 Paula's serial port (0 modem port, SCC A; 1 printer port, SCC B:
+ *        the SCC channel behind SERDAT, SERDATR and SERPER), other bits 0 (cart/devices/serial.c);
  *   [63] used by the cartridge (cart_state, ColdReboot).
  * Settings block: one 512-byte block of the AOS31_Payload partition that mkimage.py reserves (its
  * last block; LBA in the stage 2 header at +32). Longs: [0] 'AOSC', [1] version 1, [2] chip set
@@ -42,16 +45,24 @@
  * last restarted the Mac for (0 = none; a second restart for the same mode is not tried) and
  * [13] ~(sum of [0..12]); version 3 adds [14] machine settings (bits 4-6 floppy drives, as HWINFO[17]
  * bits 20-22; bits 0-3 CPU Options as HWINFO[17] bits 24-27, bits 8-10 CPU Caches as HWX[6]; bits 13-15
- * chip RAM size, as HWINFO[17] bits 29-31; other bits 0) and [15] ~(sum of [0..14]); a text tag at byte 64; from byte 256 the
+ * chip RAM size, as HWINFO[17] bits 29-31; other bits 0) and [15] ~(sum of [0..14]); version 4 adds [48]
+ * the automatic mask and [49] the Paula level (autocfg.h) with [50] ~([48] + [49]); version 5 has the
+ * layout of version 4 and [9] bits 16-20 (MIDI Clock, Paula's serial port; in versions 1-4 they are 0
+ * and the two settings are Automatic); a text tag at byte 64; from byte 256 the
  * Early Startup Control's file picker search choices ('PICK', cart/bootmenu/bootmenu.c PickRecord;
  * their own sum; also kept in the handoff page at $F7F700); from version 4 also [51] the profile it
  * was set from (Set As Default: 0 Automatic, 1-8 a profile; $FF none) and [52] ~[51]; [53] the
  * RAM layout's word as HWX[7] (bits 0-2 Picasso96 memory, bit 8 24-bit addressing; memmap.h) and [54]
  * ~[53].
  * Profiles: 8 blocks before the module table, profile n (1-8) at the settings block's LBA - 2 - n,
- * each a settings block of version 4 with the profile's name at byte 128 (NUL-terminated, at most 31
+ * each a settings block of version 4 or 5 with the profile's name at byte 128 (NUL-terminated, at most 31
  * characters); a block without 'AOSC' is an empty slot. Anything else in that block (an image built before
- * the block existed: zeros) means "not saved". */
+ * the block existed: zeros) means "not saved".
+ * One version sequence, every older version still read: 1 (base), 2 (Display Mode), 3 (machine word
+ * [14]), 4 (automatic mask, Paula level, profile number; the RAM layout's word [53]/[54], valid only
+ * when [54] = ~[53]), 5 (MIDI Clock and Paula's serial port in [9]; written by the Early Startup
+ * Control, CFG_VERSION). The automatic mask's bits keep their meaning in every version (autocfg.h);
+ * settings a version does not hold are Automatic when it is read (cfg_load). */
 #ifndef BOOTCFG_H
 #define BOOTCFG_H
 enum { CS_DEFAULT, CS_OCS, CS_ECS, CS_AGA };
@@ -59,6 +70,8 @@ enum { MEM_MAX, MEM_8MB, MEM_CHIP };
 #define CFG_NOP96  1
 #define CFG_JOYON  2
 #define CFG_MAGIC  0x414F5343          /* 'AOSC' */
+#define CFG_VERSION 5
+#define CFG_SER    0x1FFF03            /* the serial bits kept (HWINFO[48], block [9]) */
 #define SRC_DEFAULT 0
 #define SRC_SAVED   1
 #define SRC_MENU    2           /* Early Startup Control (set by the cartridge fork) */

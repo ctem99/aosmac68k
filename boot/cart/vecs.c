@@ -480,6 +480,36 @@ static int fv_seen;
 static volatile u8 in_render, render_due;
 static u16 render_wait;
 
+/* Amiga levels (HRM): 0-2 -> 1, 3 -> 2, 4-6 -> 3, 7-10 -> 4, 11-12 -> 5, 13 (EXTER) -> 6, run at 5
+ * here so the VIA tick (IPL 6) can always nest; alev: the level of the Amiga vector table's slot */
+static const u8 lev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5 };
+static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
+/* disp_sr, disp_vec, disp_prog for INTREQ bit b: the handler of its level in the Amiga vector table
+ * (vbr.c), exec's (IntVects, cart.S) or a program's own (entered as an autovector); b, or -1 */
+static int disp_set(int b)
+{
+	u32 slot = 24u + alev[b], h = vbr_get((int)slot);
+	static u32 said[8];
+	disp_sr = (u16)(0x2000 | (lev[b] << 8));
+	disp_vec = (u16)(slot * 4);
+	disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
+	if (h & 1) return -1;                      /* no handler a CPU could enter */
+	if (disp_prog && said[alev[b]] != h) {
+		said[alev[b]] = h;
+		m68k_patch_handler(h);
+		puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
+	}
+	return b;
+}
+/* INTREQ bit b into the Amiga side from another interrupt (serial.device's SCC interrupt, IPL 7, cart.S
+ * l6_disp): pending and enabled, its level above the interrupted ipl, not inside a tick (a tick
+ * dispatches at its end, and a redraw takes none) */
+int vecs_disp(int ipl, int b)
+{
+	if (in_tick || !(intena & 0x4000) || !((intreq & intena) >> b & 1) || lev[b] <= ipl) return -1;
+	return disp_set(b);
+}
+
 static int vecs_service1(int ipl, u32 pc, u32 fv);
 /* VPOSR LOF (bit 15): Agnus toggles it at each frame while BPLCON0 LACE (bit 2) is set (HRM
  * "Interlaced mode"). A program on VBR 0 with an interlaced display gets the alternating fields; one
@@ -591,13 +621,14 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		 * or one frame (80 ticks) later at the latest. */
 		if (render_due && !in_render &&
 		    ((ipl < 3 && !((intreq & intena & 0x0020) && (intena & 0x4000))) || ++render_wait > 80)) {
-			/* Draw at IPL 5, not 6: VIA1 ticks and ADB bytes (IPL 6) nest during a long redraw, so
-			 * time and input keep going; in_render stops a nested tick from rendering. No Amiga
-			 * interrupt is dispatched meanwhile (dispatch needs a level above the interrupted IPL 5). */
+			/* Draw at IPL 3, not 6: VIA1 ticks and ADB bytes (IPL 6), the sound chip (5) and the SCC
+			 * receive interrupt (4) nest during a long redraw, so time, input and serial input keep
+			 * going; in_render stops a nested tick from rendering. No Amiga interrupt is dispatched
+			 * meanwhile (vecs_service1 and serial.device's interrupt check in_render). */
 			u16 t0 = t2_now();
 			render_due = 0;
 			in_render = 1;
-			__asm__ volatile ("move.w #0x2500,%%sr" ::: "memory", "cc");
+			__asm__ volatile ("move.w #0x2300,%%sr" ::: "memory", "cc");
 			vecs_render();
 			__asm__ volatile ("move.w #0x2600,%%sr" ::: "memory", "cc");
 			in_render = 0;
@@ -646,11 +677,8 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	if (pend_a) intreq |= 0x0008;
 	if (pend_b) intreq |= 0x2000;
 	CW(0x01E) = intreq;
-	if (!(intena & 0x4000)) return -1;
+	if (!(intena & 0x4000) || in_render) return -1;     /* nested in a redraw (IPL 3): after it */
 	{
-		/* Amiga levels (HRM): 0-2 -> 1, 3 -> 2, 4-6 -> 3, 7-10 -> 4, 11-12 -> 5, 13 (EXTER) -> 6, run at 5
-		 * here so the VIA tick (IPL 6) can always nest. Deliver the highest level above the IPL. */
-		static const u8 lev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5 };
 		static const u8 order[14] = { 13, 12, 11, 10, 9, 8, 7, 5, 6, 4, 3, 2, 1, 0 };
 		static int last_bit = -1;
 		static u32 same_c;
@@ -675,25 +703,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 				if (b == 3 && pend_a && deliv_a < 255) deliv_a++;
 				if (b == 13 && pend_b && deliv_b < 255) deliv_b++;
 				if (b == 5) vbl_pend = 0;
-				disp_sr = (u16)(0x2000 | (lev[b] << 8));
-				{
-					/* the handler of the Amiga level in the Amiga vector table (vbr.c): exec's
-					 * (IntVects, cart.S), or a program's own (entered as an autovector) */
-					static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
-					u32 slot = 24u + alev[b], h = vbr_get((int)slot);
-					disp_vec = (u16)(slot * 4);
-					disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
-					if (h & 1) return -1;              /* no handler a CPU could enter */
-					{
-						static u32 said[8];
-						if (disp_prog && said[alev[b]] != h) {
-							said[alev[b]] = h;
-							m68k_patch_handler(h);
-							puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
-						}
-					}
-				}
-				return b;
+				return disp_set(b);
 			}
 		}
 	}
@@ -998,7 +1008,7 @@ void vecs_early(void)
 }
 
 /* ---- diagnostics: exceptions, Alert(), Mac interrupts, heartbeat ---- */
-extern void exc_hook(void), alert_hook(void), macirq_hook(void), l5_handler(void), super_flush(void), super_vbr(u32 v);
+extern void exc_hook(void), alert_hook(void), macirq_hook(void), scc_irq(void), l5_handler(void), super_flush(void), super_vbr(u32 v);
 extern u32 alert_orig, super_orig, super_probe_c;
 extern void super_hook(void);
 static u32 exc_count, macirq_count[8];
@@ -1068,6 +1078,17 @@ void macirq_report(u32 fv)
 	if (lvl == 4) { volatile u8 *c = (volatile u8 *)(scc + 2); *c = 9; *c = 0; *c = 0; *c = 0x38; }  /* MIE off, reset IUS */
 }
 
+/* Mac level 4, the SCC (cart.S scc_irq, IPL 7; ipl = the interrupted code's): serial.device's receive
+ * interrupt; without it, silenced as the other Mac levels. Returns an INTREQ bit to dispatch, or -1. */
+extern int macser_irq(int ipl) __attribute__((weak));
+int scc_service(int ipl)
+{
+	if (macirq_count[4]++ == 0) puts_("[vecs] Mac interrupt at level 4 (first; SCC)\n");
+	if (macser_irq) return macser_irq(ipl);
+	{ volatile u8 *c = (volatile u8 *)(scc + 2); *c = 9; *c = 0; *c = 0; *c = 0x38; }  /* MIE off, reset IUS */
+	return -1;
+}
+
 static void heartbeat(u32 pc, u32 ipl)
 {
 	u32 eb = *(volatile u32 *)4, i;
@@ -1106,7 +1127,8 @@ static void install_diag(void)
 	vbr_init();
 	for (i = 0; i < sizeof vecs; i++) vbr_set(vecs[i], (u32)exc_hook);
 	if (have_hw)                     /* levels 2-4 are Mac devices here; Amiga levels come from l6_handler */
-		for (i = 26; i <= 28; i++) vbr_set((int)i, (u32)macirq_hook);
+		for (i = 26; i <= 27; i++) vbr_set((int)i, (u32)macirq_hook);
+	vbr_set(28, (u32)scc_irq);       /* level 4: the SCC (both boot paths; serial.device) */
 	vbr_set(29, (u32)l5_handler);    /* level 5: the sound chip (both boot paths) */
 	if (eb && ram_addr(eb) && *(volatile u16 *)(eb - 108) == 0x4EF9) {   /* Alert LVO -108: JMP abs.l */
 		alert_orig = *(volatile u32 *)(eb - 106);

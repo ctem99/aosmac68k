@@ -21,11 +21,13 @@
 #define AUTO_PAULA     0x0200        /* the highest level within the CPU budget (auto_paula) */
 #define AUTO_CHIPRAM   0x0400        /* 2 MB: HWINFO[17] bits 29-31 = 0 (memmap.h mm_chip_bytes) */
 #define AUTO_P96MEM    0x0800        /* the video RAM only: HWX[7] bits 0-2 = 0 (memmap.h mm_p96_bytes) */
+#define AUTO_MIDICLK   0x1000        /* per port the clock measured at the Mac startup (caps.h CAPS_EXTCLK), else None */
+#define AUTO_PAULASER  0x2000        /* the printer port when only it has a MIDI clock, else the modem port */
 #define AUTO_CPU       0x00FF0000    /* CPU Options: */
 #define AUTO_CPUSEL    0x00010000    /*   CPU: the CPU equipped (HWINFO[17] bits 24-26 = 0; 24-bit addressing off) */
 #define AUTO_CACHES    0x00020000    /*   CPU Caches: the CPU's default (auto_cpu_caches) */
 #define AUTO_COMPAT    0x00040000    /*   68000 Compatibility: Enabled */
-#define AUTO_ALL       (0x0FFF | AUTO_CPU)
+#define AUTO_ALL       (0x3FFF | AUTO_CPU)
 
 /* HWX: handoff page $F7F900, 64 longs, handed over by stage 2 with the capability table:
  * [0] 'AOSX', [1] version 1, [2] automatic mask, [3] Paula level (PAULA_*), [4] profile in use
@@ -75,6 +77,16 @@ static __attribute__((unused)) unsigned int auto_paula(const volatile unsigned i
 	while (l > PAULA_MINIMUM && paula_cost[l] * 100 / idx > 200) l--;
 	return l;
 }
+/* MIDI Clock (HWINFO[48] bits 16-17 modem port, 18-19 printer port): 0 None, 1 0.5 MHz, 2 1 MHz,
+ * 3 2 MHz; a measured clock (kHz, sccclk.h) within 10 % of one of them */
+static __attribute__((unused)) unsigned int midi_clk_class(unsigned int khz)
+{
+	return khz >= 450 && khz <= 550 ? 1 : khz >= 900 && khz <= 1100 ? 2 : khz >= 1800 && khz <= 2200 ? 3 : 0;
+}
+static __attribute__((unused, noinline)) unsigned int auto_midi(const volatile unsigned int *c, int port)
+{
+	return caps_ok(c) ? midi_clk_class(c[25 + port]) : 0;
+}
 static __attribute__((unused)) int auto_p96_off(const volatile unsigned int *c)
 {
 	return caps_ok(c) && (!c[11] || (c[7] && c[7] < 0x100000));
@@ -90,7 +102,7 @@ static __attribute__((unused)) void auto_apply(const volatile unsigned int *c, u
 	if (mask & AUTO_FLOPPY)    hw[17] &= ~0x00700000u;
 	if (mask & AUTO_JOYLAYER)  hw[17] &= ~0x200u;
 	if (mask & AUTO_JOYLAYOUT) hw[17] = (hw[17] & ~0x3000u) | 0x2000u;
-	if (mask & AUTO_CONSOLE)   hw[48] &= ~3u;
+	if (mask & AUTO_CONSOLE)   hw[48] = (hw[48] & ~3u) | (auto_midi(c, 1) ? 1u : 0);   /* off: a MIDI interface on the printer port */
 	if (mask & AUTO_BAUD)      hw[48] &= ~0xFF00u;
 	if (mask & AUTO_PAULA)     x[3] = auto_paula(c);
 	if (mask & AUTO_CPUSEL)    { hw[17] &= ~0x07000000u; x[7] &= ~0x100u; }   /* the CPU equipped: no 24-bit addressing */
@@ -98,6 +110,8 @@ static __attribute__((unused)) void auto_apply(const volatile unsigned int *c, u
 	if (mask & AUTO_COMPAT)    hw[17] &= ~0x08000000u;
 	if (mask & AUTO_CHIPRAM)   hw[17] &= ~0xE0000000u;
 	if (mask & AUTO_P96MEM)    x[7] &= ~7u;
+	if (mask & AUTO_MIDICLK)   hw[48] = (hw[48] & ~0xF0000u) | (auto_midi(c, 0) << 16) | (auto_midi(c, 1) << 18);
+	if (mask & AUTO_PAULASER)  hw[48] = (hw[48] & ~0x100000u) | (!auto_midi(c, 0) && auto_midi(c, 1) ? 0x100000u : 0);
 	x[2] = mask;
 }
 

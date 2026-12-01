@@ -22,7 +22,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              the module (module table cleared) with the button held: the log line, DH0 boots
   sound      bench: bench/audtest plays a 998.6 Hz tone for 1.00 s; qemu's WAV output checked for
              pitch (2 %) and duration (15 %)
-  serial     rom: bench/sertest with bench/sertest_host.py over the modem port (TCP), scenario main
+  serial     rom: bench/sertest with bench/sertest_host.py over the modem port (TCP), scenario main;
+             a quarter of the characters or more taken by serial.device's receive interrupt, fewer
+             interrupts than twice the characters
   joystick   bench: bench/joytest; Command-Control-J, then keypad 8/5/4/6 and Space: ReadJoyPort(1)
              shows up, down, left, right and red in turn
   multiview  rom: MultiView with an IFF ILBM picture from S:User-Startup: window with its colours on
@@ -50,6 +52,21 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              held: profile 1 without the menu
   paula      rom: Paula Disabled, Minimum, Standard, Maximum (one boot each): bench/paulatest's segment A
              in qemu's WAV output (silent; 554.2 Hz; the filters' effect) and each level's CPU cost
+  midi       rom: Serial Options: MIDI Clock and Paula Serial Automatic (None, Modem Port); MIDI Clock
+             1 MHz saved; after the ColdReboot bench/sertest_host.py scenario midi (31250 baud through
+             the TRxC clock setting; qemu ignores the clock: the data path at the nominal rate); the
+             version 5 settings block handed over at the next Mac startup
+  paulaser   rom: bench/paulaser drives Paula's serial registers on the modem port (polled, TBE and RBF
+             interrupts, UARTBRK, SERPER 112 as 31250 with a MIDI Clock, the 64-character queue and
+             OVRUN) against bench/paulaser_host.py
+  camd       rom: camd.library 40.5 and the macmidi CAMD driver (amiga/midi_install.py); bench/camdtest
+             against bench/camdtest_host.py: plain interface and MIDI Timepiece ($F5 addressing)
+  print      rom: printer.device with Workbench 3.1's ImagewriterII driver on the modem port: the driver's
+             codes (initialisation, underline, bold) and the text at the host
+  xfer       rom: null-modem file transfer with Kermit both ways (C-Kermit 5A on the Amiga, the host's
+             C-Kermit), the files compared
+  slip       rom: AmiTCP/IP with SLIP on the modem port (net/slip_install.py --test): ping to the far end,
+             played by bench/slip_peer.py
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
@@ -319,12 +336,12 @@ def t_ghost(args, d):
     return 'Serial Options... and Picasso96 Enabled ghosted, the click refused, Disabled applied'
 
 
-def settings_block(img, words):
-    """write a settings block (bootcfg.h, version 4) into the image: words = {index: value}"""
+def settings_block(img, words, version=4):
+    """write a settings block (bootcfg.h, version 4 or 5) into the image: words = {index: value}"""
     start, count = apm_partition(img, b'AOS31_Payload')
     b = [0] * 128
     for k, v in words.items(): b[k] = v & 0xFFFFFFFF
-    b[0], b[1] = 0x414F5343, 4
+    b[0], b[1] = 0x414F5343, version
     b[10] = ~sum(b[:10]) & 0xFFFFFFFF
     b[13] = ~sum(b[:13]) & 0xFFFFFFFF
     b[15] = ~sum(b[:15]) & 0xFFFFFFFF
@@ -337,7 +354,8 @@ def settings_block(img, words):
 def t_auto(args, d):
     """Automatic settings (autocfg.h). A settings block saved "on another machine": every setting manual,
     Picasso96 Enabled, a 512 MB fast RAM limit and a 1024x768 display mode (neither fits qemu's 64 MB
-    Quadra 800), Paula Maximum. Stage 2 takes the two that do not fit back to Automatic (mask $0A).
+    Quadra 800), Paula Maximum. Stage 2 takes the two that do not fit back to Automatic (mask $0A), and
+    the two settings version 5 added (MIDI Clock, Paula Serial) are Automatic in a version 4 block ($3000).
     The menu shows the resolved entries (Automatic (AGA), (Enabled), (Mac Default), (Maximum)); a manual
     choice (Joystick Options, Layer Enabled, Use), then Optimal Settings and Boot: after the ColdReboot
     the joystick layer is off again and every setting is automatic"""
@@ -349,7 +367,7 @@ def t_auto(args, d):
     shot = os.path.join(d, 'p.ppm')
     with Q.Qemu('auto', d, scsi(0, img) + scsi(1, hdf)) as q:
         m = q.wait_log(r'\[s2\] automatic settings ([0-9a-f]{8})', 60)
-        check(m and m.group(1) == '0000000a', 'Not fallen back: memory and display mode (%s)' % (m.group(0) if m else 'no line'))
+        check(m and m.group(1) == '0000300a', 'Not fallen back: memory and display mode (%s)' % (m.group(0) if m else 'no line'))
         check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
@@ -600,8 +618,258 @@ def t_serial(args, d):
         fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
         passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
         check(r.returncode == 0 and passes, 'Not passed: %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
+        # serial.device's receive interrupt (Mac level 4): a good part of the characters taken by it
+        # (the rest by the VIA tick, which runs often under qemu: 45-70 % seen), fewer interrupts than
+        # twice the characters (no interrupt storm)
+        import re
+        m = q.wait_log(r'unit closed: (\d+) characters received, (\d+) by the receive interrupt, (\d+) interrupts', 10)
+        check(m, 'Not logged: serial.device counters at the close')
+        rx, rxi, irqs = (int(v) for v in m.groups())
+        check(rxi * 4 > rx and irqs < 2 * rx, 'Not interrupt driven: %d of %d characters by the interrupt, %d interrupts' % (rxi, rx, irqs))
         no_bad(q)
-    return '%d checks passed' % len(passes)
+    return '%d checks passed, %d of %d characters by the receive interrupt' % (len(passes), rxi, rx)
+
+
+def t_midi(args, d):
+    """MIDI mode of serial.device (cart/devices/serial.c) and its settings. The Mac startup measures no
+    clock on qemu's SCC (stage 2, sccclk.h: no TRxC clock, nothing sent). Early Startup Control, Serial
+    Options: MIDI Clock Automatic (None), Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save,
+    Boot. After the ColdReboot serial.device has the clock for both ports and bench/sertest_host.py
+    scenario midi passes (31250 accepted, transfers and MIDI messages at 31250: qemu ignores the clock
+    source, so this is the data path at the nominal rate). The saved block is version 5 with the clock
+    and the setting manual; the next Mac startup hands it over again"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'sertest'), 'c/sertest')], ['Run >NIL: sertest'])
+    img = boot_copy(d)
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    shot = os.path.join(d, 'p.ppm')
+    with Q.Qemu('midi', d, scsi(0, img, snapshot=False) + scsi(1, hdf), extra_serial=ser) as q:
+        m = q.wait_log(r'\[s2\] TRxC clock: modem port (\d+) kHz \((\d+) CTS changes\), printer port (\d+) kHz', 60)
+        check(m and m.group(1) == '0' and m.group(3) == '0', 'Not measured: TRxC clock (%s)' % (m.group(0) if m else 'no line'))
+        check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
+        q.mouse_button(1)
+        check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
+        q.mouse_button(0); time.sleep(2)
+        n = len(q.log())
+        check(q.click(465, 182, shot), 'Not clicked: Serial Options...')
+        for e in ('Automatic (None)', 'Automatic (Modem Port)', 'Automatic (Enabled)'):
+            check(q.wait_log(r'\[bootmenu\] entry: ' + e.replace('(', '\\(').replace(')', '\\)'), 10, start=n), 'Not shown: ' + e)
+        time.sleep(1)
+        q.screendump(os.path.join(d, 'serial_options.ppm'))
+        for i in range(3):                                   # Automatic -> None -> 0.5 MHz -> 1 MHz
+            check(q.click(300, 295, shot), 'Not clicked: MIDI Clock')
+            time.sleep(0.5)
+        q.screendump(os.path.join(d, 'midi_1mhz.ppm'))
+        check(q.click(319, 355, shot), 'Not clicked: Save (Serial Options)')
+        ms = q.wait_log(r'settings saved to block (\d+)', 20)
+        check(ms, 'Not saved: settings')
+        sblk = int(ms.group(1))
+        time.sleep(1)
+        start = len(q.log())
+        check(q.click(165, 355, shot), 'Not clicked: Boot')
+        m = q.wait_log(r'boot #02', 60, start=start)
+        check(m, 'Not rebooted: no second boot')
+        check(q.wait_log(r'serial\.device 40\.1:[^\n]*MIDI Clock 2/2', 60, start=m.start()), 'Not applied: MIDI Clock 1 MHz (serial.device)')
+        r = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'sertest_host.py'), 'tcp:127.0.0.1:%d' % port, '--scenario', 'midi',
+                                 '--wait', '240', '--log', os.path.join(d, 'host.log')],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+        with open(os.path.join(d, 'host.txt'), 'w') as f: f.write(r.stdout)
+        fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
+        passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
+        check(r.returncode == 0 and passes, 'Not passed: %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
+        check('[dev] serial.device: MIDI mode, TRxC x32' in q.log()[m.start():], 'Not set up: MIDI mode (TRxC x32)')
+        no_bad(q)
+    with open(img, 'rb') as f:
+        f.seek(sblk * 512); b = struct.unpack('>128I', f.read(512))
+    check(b[0] == 0x414F5343 and b[1] == 5 and (b[9] >> 16) & 0x1F == 0x0A and not (b[48] & 0x1000) and (b[48] & 0x2000),
+          'Not saved: version 5 block with MIDI Clock 1 MHz (version %d, [9] %08x, mask %08x)' % (b[1], b[9], b[48]))
+    with Q.Qemu('midi-restart', os.path.join(d, 'restart'), scsi(0, img) + scsi(1, hdf)) as q:
+        m = q.wait_log(r'\[s2\] automatic settings ([0-9a-f]{8})', 60)
+        m2 = q.wait_log(r'serial \[48\] ([0-9a-f]{8})', 30)
+        check(m and m2 and not int(m.group(1), 16) & 0x1000 and int(m2.group(1), 16) & 0x1F0000 == 0x0A0000,
+              'Not handed over: saved MIDI Clock (%s, %s)' % (m.group(0) if m else '-', m2.group(0) if m2 else '-'))
+    os.remove(img)
+    return '%d checks at 31250 passed; MIDI Clock saved (version 5) and handed over at the next Mac startup' % len(passes)
+
+
+def t_paulaser(args, d):
+    """Paula's serial port on the SCC (cart/devices/serial.c): bench/paulaser drives SERPER, SERDAT,
+    SERDATR, the TBE and RBF interrupts and ADKCON UARTBRK on the modem port, against
+    bench/paulaser_host.py; a settings block (version 5) with MIDI Clock 1 MHz on both ports, so
+    SERPER 112 (31388 baud) is taken as 31250 through the TRxC clock (qemu ignores the clock source:
+    the data path at the nominal rate)"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'paulaser'), 'c/paulaser')], ['Run >NIL: paulaser'])
+    img = boot_copy(d)
+    settings_block(img, {2: 3, 3: 0, 5: 2, 6: 0x5B575658, 7: 0x31524C41, 8: 0x23454EFF, 9: 0x000A0000, 48: 0x00FF2FFF, 49: 1}, version=5)
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    with Q.Qemu('paulaser', d, scsi(0, img) + scsi(1, hdf), extra_serial=ser) as q:
+        r = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'paulaser_host.py'), 'tcp:127.0.0.1:%d' % port,
+                                 '--wait', '240', '--log', os.path.join(d, 'host.log')],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+        with open(os.path.join(d, 'host.txt'), 'w') as f: f.write(r.stdout)
+        m = q.wait_log(r'\[paulaser\] done, errors ([0-9a-f]{8})', 60)
+        fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
+        passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
+        check(r.returncode == 0 and passes, 'Not passed (host): %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
+        check(m and m.group(1) == '00000000', 'Not passed (Amiga side): %s' % (m.group(0) if m else 'no "done" line'))
+        check('[dev] Paula serial port: MIDI mode, TRxC x32' in q.log(), 'Not set up: MIDI mode for SERPER 112')
+        no_bad(q)
+    os.remove(img)
+    return '%d host checks, Amiga side without errors; SERPER 112 in MIDI mode' % len(passes)
+
+
+def t_camd(args, d):
+    """the CAMD driver amiga/macmidi.c: camd.library 40.5 (Aminet mus/midi/camd40) and DEVS:Midi/macmidi
+    installed by amiga/midi_install.py; bench/camdtest against bench/camdtest_host.py on the modem
+    port: the plain interface (port 0) and the MIDI Timepiece ports with $F5 addressing both ways; a
+    settings block (version 5) sets MIDI Clock 1 MHz"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'camdtest'), 'c/camdtest')], ['Run >NIL: camdtest'])
+    sh(PY + [os.path.join(BOOT, 'amiga', 'midi_install.py'), hdf])
+    img = boot_copy(d)
+    settings_block(img, {2: 3, 3: 0, 5: 2, 6: 0x5B575658, 7: 0x31524C41, 8: 0x23454EFF, 9: 0x000A0000, 48: 0x00FF2FFF, 49: 1}, version=5)
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    with Q.Qemu('camd', d, scsi(0, img) + scsi(1, hdf), extra_serial=ser) as q:
+        r = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'camdtest_host.py'), 'tcp:127.0.0.1:%d' % port,
+                                 '--wait', '240', '--log', os.path.join(d, 'host.log')],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900)
+        with open(os.path.join(d, 'host.txt'), 'w') as f: f.write(r.stdout)
+        m = q.wait_log(r'\[camdtest\] done, errors ([0-9a-f]{8})', 60)
+        fails = [l for l in r.stdout.split('\n') if l.startswith('FAIL')]
+        passes = [l for l in r.stdout.split('\n') if l.startswith('PASS')]
+        check(r.returncode == 0 and passes, 'Not passed (host): %d check(s) failed, first %r' % (len(fails), fails[:1] or r.stdout[-200:]))
+        check(m and m.group(1) == '00000000', 'Not passed (Amiga side): %s' % (m.group(0) if m else 'no "done" line'))
+        no_bad(q)
+    os.remove(img)
+    return '%d host checks, Amiga side without errors' % len(passes)
+
+
+def t_print(args, d):
+    """printing through printer.device with Workbench 3.1's ImagewriterII driver on the modem port
+    (amiga/printer_prefs.py: the driver from Storage/Printers, printer.prefs with the serial port, unit 0),
+    a text with ANSI sequences copied to PRT:; the bytes at the host hold the driver's translation (aRIN
+    initThisPrinter, underline ESC X / ESC Y, bold ESC ! / ESC "; v40_src/workbench/devs/printer/imagewriter
+    data.c, dospecial.c) and the text"""
+    txt = os.path.join(d, 'print.txt')
+    with open(txt, 'wb') as f:
+        f.write(b'\x1b#1Serial printer test\n\x1b[4mUnderlined\x1b[24m and \x1b[1mBold\x1b[22m\nEnd of the page\n')
+    hdf = prep_hdf(args, d, [(txt, 'S/print.txt')], ['Copy S:print.txt PRT:', 'Wait 2', 'Echo >SER: "PRINTDONE"'])
+    sh(PY + [os.path.join(BOOT, 'amiga', 'printer_prefs.py'), hdf, '--driver', 'ImagewriterII', '--unit', '0'])
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    got = bytearray()
+    with Q.Qemu('print', d, rom_args(hdf), extra_serial=ser) as q:
+        s = None
+        for _ in range(100):
+            try: s = socket.create_connection(('127.0.0.1', port), timeout=2); break
+            except OSError: time.sleep(0.2)
+        check(s, 'Not connected: modem port socket')
+        s.settimeout(1)
+        end = time.time() + 240
+        while time.time() < end and b'PRINTDONE' not in got:
+            try:
+                b = s.recv(4096)
+                if b: got += b
+            except socket.timeout:
+                pass
+        s.close()
+        with open(os.path.join(d, 'printer.bin'), 'wb') as f: f.write(got)
+        check(b'PRINTDONE' in got, 'Not finished: no PRINTDONE after the print')
+        no_bad(q)
+    data = bytes(got[got.find(b'\x1bc'):]) if b'\x1bc' in got else bytes(got)
+    for what, want in (('initialisation (aRIN)', b'\x1bc\x1bl0\x1bA'), ('text', b'Serial printer test'),
+                       ('underline on/off', b'\x1bXUnderlined\x1bY'), ('bold on/off', b'\x1b!Bold\x1b"'),
+                       ('last line', b'End of the page')):
+        check(want in data, 'Not printed: %s (%r)' % (what, data[:120]))
+    return 'ImagewriterII codes and text received (%d bytes)' % len(data)
+
+
+KERMIT_LHA = os.environ.get('KERMIT_LHA', '/Volumes/osport/resources/os/install/amigaos/aminet/C-Kermit-5A.lha')
+
+
+def t_xfer(args, d):
+    """null-modem file transfer with Kermit both ways: C-Kermit 5A for the Amiga (Aminet
+    comm/misc/C-Kermit-5A, kermit/bin/ckiker.exe as C:kermit, serial.device unit 0 shared). 6 KB Amiga ->
+    host into bench/kermit_rx.py (the host's C-Kermit 9.0.302 refuses every received file on macOS:
+    "Write access denied"), 6 KB host -> Amiga sent by the host's C-Kermit over a raw TCP socket; both
+    compared byte for byte (the received file copied to SYS: and read from the volume image)"""
+    import random
+    t = os.path.join(d, 'kermit')
+    os.makedirs(t, exist_ok=True)
+    sh(['lha', 'xqw=' + t, KERMIT_LHA, 'kermit/bin/ckiker.exe'])
+    rnd = random.Random(5)
+    amiga = bytes(rnd.randrange(256) for _ in range(6144)); host = bytes(rnd.randrange(256) for _ in range(6144))
+    pa, ph = os.path.join(d, 'amiga.bin'), os.path.join(d, 'host.bin')
+    with open(pa, 'wb') as f: f.write(amiga)
+    with open(ph, 'wb') as f: f.write(host)
+    hdf = prep_hdf(args, d, [(os.path.join(t, 'kermit', 'bin', 'ckiker.exe'), 'c/kermit'), (pa, 'amiga.bin')],
+                   ['CD RAM:', 'Copy SYS:amiga.bin RAM:', 'Echo >SER: "KERMITREADY"',
+                    'C:kermit <NIL: >NIL: -q -i -b 9600 -s amiga.bin', 'C:kermit <NIL: >NIL: -q -i -b 9600 -r',
+                    'Copy RAM:host.bin SYS:host.bin', 'Wait 3', 'Echo >SER: "XFERDONE"'])
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+
+    def wait_for(word, timeout):
+        s = None
+        for _ in range(100):
+            try: s = socket.create_connection(('127.0.0.1', port), timeout=2); break
+            except OSError: time.sleep(0.2)
+        check(s, 'Not connected: modem port socket')
+        s.settimeout(1); got = b''; end = time.time() + timeout
+        while time.time() < end and word not in got:
+            try: got += s.recv(4096)
+            except socket.timeout: pass
+        s.close()
+        return word in got
+
+    rx = os.path.join(d, 'amiga_rx.bin')
+    if os.path.exists(rx): os.remove(rx)
+    with Q.Qemu('xfer', d, scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False), extra_serial=ser) as q:
+        check(wait_for(b'KERMITREADY', 240), 'Not started: Kermit (no KERMITREADY)')
+        r0 = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'kermit_rx.py'), 'tcp:127.0.0.1:%d' % port, rx, '--wait', '180'],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
+        ksc = os.path.join(d, 'xfer.ksc')
+        with open(ksc, 'w') as f:
+            f.write('set host 127.0.0.1 %d /raw-socket\nset carrier-watch off\nset flow none\nset parity none\n'
+                    'set file type binary\nset retry-limit 40\nsend %s\necho send status \\v(status)\nquit\n' % (port, ph))
+        r = subprocess.run(['kermit', ksc], cwd=d, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600)
+        with open(os.path.join(d, 'kermit.txt'), 'w') as f: f.write(r0.stdout + r.stdout)
+        check(wait_for(b'XFERDONE', 120), 'Not finished: no XFERDONE (host kermit: %s)' % r.stdout.strip()[-200:])
+        time.sleep(5)
+        no_bad(q)
+    check(os.path.exists(rx) and open(rx, 'rb').read() == amiga, 'Not matched: the file from the Amiga')
+    back = os.path.join(d, 'host_back.bin')
+    if os.path.exists(back): os.remove(back)
+    sh([XDF, hdf, 'read', 'host.bin', back])
+    check(open(back, 'rb').read() == host, 'Not matched: the file on the Amiga volume')
+    return '6 KB each way with Kermit, both files equal'
+
+
+def t_slip(args, d):
+    """AmiTCP/IP 3.0b2 with SLIP on the modem port (net/slip_install.py --test: rhslip.device, serial.device
+    unit 0 at 38400, 10.0.2.15 -> 10.0.2.2): ping -c 3 to the far end, which bench/slip_peer.py plays on the
+    TCP socket (ICMP echo replies); the ping report written to SYS:slip-ping.txt"""
+    hdf = prep_hdf(args, d)
+    sh(PY + [os.path.join(BOOT, 'net', 'slip_install.py'), hdf, '--test'])
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    with Q.Qemu('slip', d, scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False), extra_serial=ser) as q:
+        r = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'slip_peer.py'), 'tcp:127.0.0.1:%d' % port, '--peer', '10.0.2.2'],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=400)
+        with open(os.path.join(d, 'peer.txt'), 'w') as f: f.write(r.stdout)
+        time.sleep(10)
+        no_bad(q)
+    st = os.path.join(d, 'slip-start.txt')
+    if os.path.exists(st): os.remove(st)
+    subprocess.run([XDF, hdf, 'read', 'slip-start.txt', st], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    check(r.returncode == 0, 'Not answered: 3 ICMP echo requests (%s; startslip: %r)' % (r.stdout.strip()[-200:], open(st, encoding='latin-1').read()[-300:] if os.path.exists(st) else '-'))
+    rep = os.path.join(d, 'slip-ping.txt')
+    if os.path.exists(rep): os.remove(rep)
+    sh([XDF, hdf, 'read', 'slip-ping.txt', rep])
+    text = open(rep, encoding='latin-1').read()
+    check('3 packets transmitted, 3 packets received' in text, 'Not matched: the ping report (%r)' % text[-200:])
+    return 'ping over SLIP: 3 of 3 answered'
 
 
 def t_joystick(args, d):
@@ -1135,7 +1403,9 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
          ('profiles', 'rom', t_profiles), ('paula', 'rom', t_paula),
          ('fpu', 'rom', t_fpu), ('traps', 'bench', t_traps),
-         ('cpu', 'bench', t_cpu), ('cpumenu', 'rom', t_cpumenu)]
+         ('cpu', 'bench', t_cpu), ('cpumenu', 'rom', t_cpumenu),
+         ('midi', 'rom', t_midi), ('paulaser', 'rom', t_paulaser), ('camd', 'rom', t_camd),
+         ('print', 'rom', t_print), ('xfer', 'rom', t_xfer), ('slip', 'rom', t_slip)]
 
 
 def main():
@@ -1158,8 +1428,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'cputest'],
+        print('build: make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'cputest'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
