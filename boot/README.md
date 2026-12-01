@@ -115,7 +115,12 @@ installer=...)` returns the layout; `mkcd.repack()` makes a volume of a system's
   diskimage.device. The install system is Workbench 3.1 with the drawer Install (the installer, Mac Boot,
   Systems) and the installer in WBStartup (tool type DONOTWAIT). Every partition is the system copied file
   by file (amitools Repacker: names, protection bits, comments and dates) into a volume of its used size
-  plus 1 % and 256 blocks.
+  plus 1 % and 256 blocks, in whole MB.
+- AmigaOS partitions start on a whole MB and have a size in whole MB: macscsi.device mounts every
+  partition with cylinders of the largest power of two up to 2048 blocks that divides its start and size
+  (tracks of up to 32 blocks), and FFS of Kickstart 3.1 takes at most 65535 cylinders (fs/init.asm
+  multiplies the cylinder count with MULU.W: a 640 MB partition with 16-block cylinders has 78096 of them
+  and reads as "Not a DOS disk").
 - `--wb31 <volume image>` takes an installed Workbench 3.1 instead of the ADFs (tests); `--autorun <args>`
   makes the install system run `Install <args>` from S:User-Startup with its output on SER: (tests).
 - `--scan` runs the trace scan (tests/scan.py) on the CD up to the first ClassicWB partition: the

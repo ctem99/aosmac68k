@@ -22,7 +22,8 @@ Layout (byte offsets; the CD has 2048-byte blocks, a drive may also be set to 51
            a copy at block 64 of its block size
   163840   Apple_HFS boot volume (4 MB; boot blocks = stage 1; the report files of mkimage.py)
   ...      AOS31_Payload (stage 2, cartridge, Kickstart, Early Startup Control module, tables), then the
-           AmigaOS partitions; every partition starts on a 2048-byte block, sizes in whole 2048-byte blocks
+           AmigaOS partitions, each starting on a whole MB with a size in whole MB (cylinders of 2048 blocks;
+           FFS of Kickstart 3.1 takes at most 65535 cylinders)
 
 Systems (SYSTEMS): Workbench 3.1 installed from the six ADFs (tools/wb31_hdf_install.py), ClassicWB ADVSP and
 ClassicWB OS 3.9 from volume images of those systems; each gets Picasso96 2.0 with this build's Mac.card
@@ -50,6 +51,7 @@ PY = [sys.executable, '-I']
 DRV_BLOCK = 64                 # ddBlock: 512-byte block 64 and 2048-byte block 64 hold the driver
 HFS_AT = 80                    # 2048-byte block of the HFS boot volume
 MAP_MAX = 15                   # entries of the 2048-byte map (blocks 1-15, below the driver at byte 32768)
+ALIGN = 2048                   # AmigaDOS partitions: start and size in whole MB (cart/scsi.c mount_part1)
 
 # key, partition name (map), title (installer), volume name
 SYSTEMS = {
@@ -80,13 +82,14 @@ def xdf(img, *args):
 
 
 def repack(src, dst, name=None):
-    """dst = the volume of src copied file by file into a volume of the used size plus 1 % and 256 blocks
-    (a multiple of 4 blocks); name relabels it. Returns the blocks of dst."""
+    """dst = the volume of src copied file by file into a volume of the used size plus 1 % and 256 blocks,
+    in whole MB (2048 blocks: cylinders of 2048 blocks for macscsi.device, at most 65535 of them for FFS);
+    name relabels it. Returns the blocks of dst and the blocks in use."""
     from amitools.fs.Repacker import Repacker
     r = Repacker(src)
     if not r.create_in(): raise SystemExit('Not read: %s (no AmigaDOS volume)' % src)
     used = r.in_volume.get_used_blocks()
-    n = (used + used // 100 + 256 + 3) // 4 * 4
+    n = (used + used // 100 + 256 + ALIGN - 1) // ALIGN * ALIGN
     blk = r.create_out_blkdev(dst, options={'size': n * B})
     r.create_out_volume()
     r.repack()
@@ -96,8 +99,8 @@ def repack(src, dst, name=None):
     r.out_volume.close(); r.out_blkdev.close()
     r.in_volume.close(); r.in_blkdev.close()
     size = os.path.getsize(dst)
-    assert size % CDB == 0, 'repacked volume not whole 2048-byte blocks'
-    return size // B
+    assert size % (ALIGN * B) == 0, 'repacked volume not whole MB'
+    return size // B, used
 
 
 def add_tools(img, build, wb31):
@@ -252,25 +255,25 @@ def build_cd(out, build, ks, systems, work, adfs=None, images=None, installer=No
             clone(src, dst)
             add_tools(dst, build, False)
             full[k] = dst
-    parts = []
+    parts, sizes = [], {}
     for k in systems:
         dst = os.path.join(work, k + '.min.hdf')
-        blocks = repack(full[k], dst, SYSTEMS[k][2])
+        blocks, used = repack(full[k], dst, SYSTEMS[k][2])
         parts.append((k, SYSTEMS[k][0], dst, blocks))
+        sizes[k] = used
 
     # partition starts (512-byte blocks, multiples of 4)
     hfs_start = HFS_AT * 4
     pay_start = hfs_start + MK.HFS_BLOCKS
     pay, cart_off, ks_off = MK.payload(bytearray(s2), cart, ksd, alloc)
-    part, lay = MK.payload_part(pay, menu, pay_start, align=4)
+    part, lay = MK.payload_part(pay, menu, pay_start, end_align=ALIGN)
     inst_start = pay_start + lay['blocks']
     # the install system needs the system starts (Systems file) before it is repacked; its size is that of the
     # Workbench 3.1 system plus the drawer Install: it is built, repacked, and the others follow it
-    sizes = {}
     def systems_file(first):
         lines, at = [], first
         for k, pname, path, blocks in parts:
-            used_kb = blocks // 2
+            used_kb = sizes[k] // 2
             lines.append('%d %d %d %s\t%s\n' % (at, blocks, used_kb, SYSTEMS[k][2], SYSTEMS[k][1]))
             at += blocks
         return ''.join(lines)
@@ -280,7 +283,7 @@ def build_cd(out, build, ks, systems, work, adfs=None, images=None, installer=No
     for _ in range(3):
         txt = systems_file(inst_start + inst_blocks)
         inst_full = make_install(wb31, work, installer, macboot, txt, autorun)
-        nb = repack(inst_full, os.path.join(work, 'install.min.hdf'), INSTALL[1])
+        nb, _ = repack(inst_full, os.path.join(work, 'install.min.hdf'), INSTALL[1])
         if nb == inst_blocks: break
         inst_blocks = nb
     else:

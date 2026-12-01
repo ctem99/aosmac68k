@@ -213,15 +213,20 @@ def payload(s2, cart, ks, alloc):
     return p, cart_off, ks_off
 
 
-def payload_part(pay, menu, pay_start, align=2048):
+def payload_part(pay, menu, pay_start, align=2048, end_align=None):
     """payload partition contents from pay_start: payload, menu module, module table, report table and
-    settings block in its last three blocks. Returns (bytearray of the partition, dict of block numbers)."""
+    settings block in its last three blocks; its size a multiple of align blocks, or (end_align) its end on
+    a multiple of end_align blocks. Returns (bytearray of the partition, dict of block numbers)."""
     file_len = len(pay)
     pay_blocks = (file_len + B - 1) // B
     menu_len = len(menu or b'')
     menu = (menu or b'') + b'\0' * (-menu_len % B)
     mod_blocks = len(menu) // B
-    part_blocks = ((pay_blocks + mod_blocks + RESERVED + align - 1) // align) * align
+    need = pay_blocks + mod_blocks + RESERVED
+    if end_align:
+        part_blocks = (pay_start + need + end_align - 1) // end_align * end_align - pay_start
+    else:
+        part_blocks = ((need + align - 1) // align) * align
     cfg = pay_start + part_blocks - 1
     lay = dict(start=pay_start, blocks=part_blocks, pay_blocks=pay_blocks, file_len=file_len, cfg=cfg,
                rpt=cfg - 1, modt=cfg - 2, mod=pay_start + pay_blocks, mod_blocks=mod_blocks)

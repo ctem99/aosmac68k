@@ -730,8 +730,9 @@ extern u8 diag_area[];
 
 static u8 blk[512];
 
-/* Mount blocks [start, start+count) of unit id as DHn. Geometry: 1 surface, bpt blocks per
- * "track" with bpt dividing both start and count, so LowCyl/HighCyl land exactly on the partition. */
+/* Mount blocks [start, start+count) of unit id as DHn. Geometry: cylinders of a power of two blocks that
+ * divides both start and count (tracks of up to 32 blocks), so LowCyl/HighCyl land exactly on the
+ * partition. */
 /* Boot priority: the partitions on the SCSI disk the Mac booted from (loader handoff HWINFO[16] at
  * $F7F000, magic 'AOSH') boot first (0); partitions on other disks stay mounted and bootable at -10
  * (fallback / Early Startup menu). With Cmd-Opt-Shift-Delete the Mac boots the next SCSI disk, and the
@@ -789,21 +790,25 @@ static int mount_part1(int id, u32 start, u32 count, u32 dostype, int n)
 {
 	static u32 pkt[4 + 20];
 	static char dosname[8];
-	u32 exp, dn, cd, bpt = 32, blocks = count, i;
+	u32 exp, dn, cd, cyl = 2048, bpt, blocks = count, i;
 	exp = call(SYSBASE, -552, 0, 0, 0, (u32)"expansion.library", 0);
 	if (!exp) return 0;
-	while (bpt > 1 && ((blocks % bpt) || (start % bpt))) bpt >>= 1;
+	/* blocks per cylinder: the largest power of two up to 2048 that divides start and count; FFS of
+	 * Kickstart 3.1 multiplies the cylinder count with MULU.W (fs/init.asm: (UpperCyl - LowerCyl + 1)
+	 * * secspercyl), so a partition has at most 65535 cylinders (64 GB at 2048 blocks a cylinder) */
+	while (cyl > 1 && ((blocks % cyl) || (start % cyl))) cyl >>= 1;
+	bpt = cyl > 32 ? 32 : cyl;
 	dosname[0] = 'D'; dosname[1] = 'H'; dosname[2] = (char)('0' + n); dosname[3] = 0;
 	for (i = 0; i < 24; i++) pkt[i] = 0;
 	pkt[0] = (u32)dosname; pkt[1] = (u32)devname; pkt[2] = (u32)id; pkt[3] = 0;
 	pkt[4 + 0] = 16;              /* de_TableSize: through de_DosType (BootPoint boot, not BootBlocks) */
 	pkt[4 + 1] = 128;             /* de_SizeBlock (longs) */
-	pkt[4 + 3] = 1;               /* de_Surfaces */
+	pkt[4 + 3] = cyl / bpt;       /* de_Surfaces */
 	pkt[4 + 4] = 1;               /* de_SectorPerBlock */
 	pkt[4 + 5] = bpt;             /* de_BlocksPerTrack */
 	pkt[4 + 6] = 2;               /* de_Reserved */
-	pkt[4 + 9] = start / bpt;     /* de_LowCyl */
-	pkt[4 + 10] = (start + blocks) / bpt - 1;
+	pkt[4 + 9] = start / cyl;     /* de_LowCyl */
+	pkt[4 + 10] = (start + blocks) / cyl - 1;
 	pkt[4 + 11] = 30;             /* de_NumBuffers */
 	pkt[4 + 12] = MEMF_PUBLIC;    /* de_BufMemType */
 	pkt[4 + 13] = 0x00FE00;       /* de_MaxTransfer */
