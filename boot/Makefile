@@ -3,7 +3,9 @@ CC      = m68k-elf-gcc
 LD      = m68k-elf-ld
 OBJCOPY = m68k-elf-objcopy
 CFLAGS  = -mcpu=68040 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wall -Wno-array-bounds
+# driver partition: our driver (macdrv/macdrv.S); DRIVER=$(DONOR) builds the image with the A/UX 3.1 driver
 DONOR   = /Volumes/osport/resources/os/hddump/appleaux/AUX31/AUX31.img
+DRIVER  ?= $(O)/macdrv.bin
 PY      = python3 -I
 # net/chkautoinc.py: every compiled binary is checked for the m68k-elf-gcc 16.2 -O2 auto-increment
 # miscompile ("move.b (a0)+,0(a0,a5.l)"), in its functions only (ELF symbol table)
@@ -33,7 +35,7 @@ AMIGA_PART ?= $(HOME)/Documents/WınUAE/HDF/WB31-CLEAN.hdf
 SINGLE  = $(O)/HD0_512-single.hda
 
 all: $(OUT) $(O)/vecs.elf
-	$(SCAN) $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(OUT)
+	$(SCAN) $(O)/macdrv.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(OUT)
 
 ocs:
 	$(MAKE) O=out/ocs CHIPSET=ocs all
@@ -41,6 +43,12 @@ ocs:
 
 $(O):
 	mkdir -p $(O)
+
+# Mac disk driver of the driver partition (README.md "Disk driver"): position independent, entered at 0
+$(O)/macdrv.bin: macdrv/macdrv.S | $(O)
+	$(CC) $(CFLAGS) -c macdrv/macdrv.S -o $(O)/macdrv.o
+	$(LD) -Ttext=0 -o $(O)/macdrv.elf $(O)/macdrv.o
+	$(OBJCOPY) -O binary $(O)/macdrv.elf $@
 
 $(O)/stage1.bin: stage1.S | $(O)
 	$(CC) $(CFLAGS) -c stage1.S -o $(O)/stage1.o
@@ -161,13 +169,30 @@ $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
 	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
-$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod
+$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py
+	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod
 
 single: $(SINGLE)
 	$(SCAN) $(SINGLE)
-$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod
+$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py
+	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod
+
+# Install CD (mkcd.py, README.md "Install CD"): the boot pieces of this build, Workbench 3.1 from the six ADFs in
+# CD_ADFS, ClassicWB ADVSP and ClassicWB OS 3.9 from the volume images CD_ADVSP and CD_OS39 when given;
+# $(O)/Install.iso, with RELEASE=1 the trace scan up to the first ClassicWB partition. CD_WB31_PRE: the
+# pre-install image of tools/wb31_hdf_prep.py (default: analysis/evidence/wb31_hdf_install/)
+VENVPY   ?= /Volumes/osport/common/venv/bin/python
+CD_ADFS  ?=
+CD_ADVSP ?=
+CD_OS39  ?=
+CD_WB31_PRE ?=
+comma := ,
+CD_SYSTEMS = wb31$(if $(CD_ADVSP),$(comma)advsp)$(if $(CD_OS39),$(comma)os39)
+cd: all p96 shutdown floppy installer
+	$(VENVPY) -I mkcd.py --build $(O) --out $(O)/Install.iso --adfs "$(CD_ADFS)" --systems $(CD_SYSTEMS) \
+	  $(if $(CD_ADVSP),--advsp "$(CD_ADVSP)") $(if $(CD_OS39),--os39 "$(CD_OS39)") \
+	  $(if $(CD_WB31_PRE),--wb31-pre "$(CD_WB31_PRE)") $(if $(filter 1,$(RELEASE)),--scan)
+.PHONY: cd
 
 # Picasso96 board driver for the Mac framebuffer: $(O)/p96/Mac.card (install: p96/install.py <hdf>)
 p96:
@@ -184,8 +209,8 @@ MKREL = $(if $(filter 1,$(RELEASE)),--release)
 release: all p96
 	$(MAKE) scan
 scan:
-	$(PY) tests/scan.py $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(O)/HD00_512.hda $(O)/p96/Mac.card \
-	  $(wildcard $(O)/HD0_512-single.hda) $(SCAN_EXTRA)
+	$(PY) tests/scan.py $(O)/macdrv.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(O)/HD00_512.hda $(O)/p96/Mac.card \
+	  $(wildcard $(O)/HD0_512-single.hda) $(wildcard $(O)/Install) $(SCAN_EXTRA)
 .PHONY: release scan
 
 # Test suite (tests/run.py; README.md "Test suite"): make test TEST_HDF=<Workbench 3.1 + Picasso96 2.0 hdf>
@@ -392,6 +417,16 @@ out/p96swap: bench/p96swap.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/p96swap.elf out/p96swap.bin
 	$(PY) bench/mkhunk.py out/p96swap.bin $@
 .PHONY: p96swap
+# amiga/installer.c: the installer of the install CD (Install, mkcd.py); NDK v40 headers for the structures,
+# one HUNK_CODE with RELOC32 (p96/elf2hunk.py)
+installer: $(O)/Install
+$(O)/Install: amiga/installer.c bench/hwprobe/hwprobe.ld p96/elf2hunk.py | $(O)
+	$(CC) $(CFLAGS) $(BMFLAGS) -fno-auto-inc-dec -c amiga/installer.c -o $(O)/installer.o
+	$(LD) -q -T bench/hwprobe/hwprobe.ld -o $(O)/installer.elf $(O)/installer.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(CHKAI) $(O)/installer.elf
+	$(PY) p96/elf2hunk.py $(O)/installer.elf $@ > /dev/null
+	$(SCAN) $@
+.PHONY: installer
 
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot

@@ -511,6 +511,45 @@ static u32 relocation(u32 base, u32 len)
 	halt("no RAM to move the payload buffer to (it overlaps the block)", S_MAP);
 	return 0;
 }
+#ifdef DRVBENCH
+/* Test build (make S2FLAGS=-DDRVBENCH O=out/drvbench): read speed through the disk driver of the boot drive
+ * (BootDrive $210, its drive queue element in DrvQHdr $308: dQDrive +6, dQRefNum +8, dQDrvSz +12,
+ * dQDrvSz2 +14), into the room after the payload (PROFILE_ROOM of mkimage.py), timed with Ticks ($16A, 60.15 per second): 64 KB requests over the whole partition four
+ * times, then 2048 requests of 512 bytes. _Read parameter block (IOParam): ioVRefNum +22 (drive),
+ * ioRefNum +24, ioBuffer +32, ioReqCount +36, ioPosMode +44 (1 = from the start), ioPosOffset +46. */
+extern long mac_read(void *pb);
+static void drv_bench(u8 *buf)
+{
+	static const u32 req[2] = { 65536, 512 };
+	u8 pb[64];
+	u32 q = LM32(0x30A), drive = LM16(0x210), size = 0, k, n, done, t0, t;
+	s16 ref = 0;
+	long e = 0;
+	for (; q; q = LM32(q))
+		if (LM16(q + 6) == drive) { ref = (s16)LM16(q + 8); size = (LM16(q + 4) ? (u32)LM16(q + 14) << 16 : 0) | LM16(q + 12); break; }
+	puts_("[s2] driver bench: drive "); dec(drive); puts_(" refnum "); dec((u32)(-ref)); puts_(" blocks "); dec(size); puts_("\n");
+	if (!ref || size < 128) return;
+	for (k = 0; k < 2; k++) {
+		u32 total = k ? 2048 * 512 : 4 * (size / 128) * 65536;
+		done = 0; n = 0;
+		t0 = LM32(0x16A);
+		while (done < total) {
+			for (t = 0; t < sizeof pb; t++) pb[t] = 0;
+			*(u16 *)(pb + 22) = (u16)drive; *(s16 *)(pb + 24) = ref;
+			*(u32 *)(pb + 32) = (u32)buf; *(u32 *)(pb + 36) = req[k];
+			*(u16 *)(pb + 44) = 1; *(u32 *)(pb + 46) = (n * req[k]) % ((size / 128) * 65536);
+			e = mac_read(pb);
+			if (e) break;
+			done += req[k]; n++;
+		}
+		t = LM32(0x16A) - t0;
+		puts_("[s2] driver read: "); dec(req[k]); puts_(" bytes a request, "); dec(done >> 10); puts_(" KB in ");
+		dec(t); puts_(" ticks, "); dec(t ? (done >> 10) * 60 / t : 0); puts_(" KB/s");
+		if (e) { puts_(", Not read: error "); dec((u32)(-e)); }
+		puts_("\n");
+	}
+}
+#endif
 
 void stage2_main(u32 base, u32 scsi_id)
 {
@@ -557,6 +596,10 @@ void stage2_main(u32 base, u32 scsi_id)
 	kv("[s2] payload base ", base); puts_(" scsi id "); dec(scsi_id);
 	kv(" alloc ", h->alloc); kv(" cart ", h->cart_len); kv(" ks ", h->ks_len); puts_("\n");
 	kv("[s2] ROM ", rombase); kv(" cksum ", LM32(rombase)); kv(" id ", LM16(rombase + 8)); puts_("  cpuflag "); dec(cpu); puts_("\n");
+	puts_("[s2] Ticks at entry "); dec(LM32(0x16A)); puts_("\n");
+#ifdef DRVBENCH
+	drv_bench((u8 *)((base + h->file_len + 31) & ~15u));
+#endif
 	kv("[s2] lowmem VIA ", via1); kv(" VIA2 ", via2); kv(" SCCRd ", sccrd); kv(" SCCWr ", sccwr); puts_("\n");
 	kv("[s2] MemTop ", LM32(0x108)); kv(" BufPtr ", LM32(0x10C)); kv(" SysZone ", LM32(0x2A6)); kv(" ApplZone ", LM32(0x2AA)); puts_("\n");
 	gestalt_kv("[s2] gestalt mach ", 0x6D616368, &mach);   /* 'mach' */

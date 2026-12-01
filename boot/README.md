@@ -6,8 +6,8 @@ exec (DESIGN.md D3, D4).
 
 | Step | What runs | Source |
 |---|---|---|
-| ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition; when they return, goes on to the next startup device | Mac ROM (SuperMario StartBoot.a) |
-| stage 1 | Boot blocks: NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method); when that fails, stage 2 alone from the invisible file "Loader" of the HFS volume through the boot drive's driver; JSR to stage 2, return to the ROM when it returns | stage1.S |
+| ROM | Loads the driver partition (the disk driver, macdrv/macdrv.S) and runs the boot blocks of the Apple_HFS partition through it; when they return, goes on to the next startup device | Mac ROM (SuperMario StartBoot.a, SCSIBoot.a) |
+| stage 1 | Boot blocks: NewPtr, READ CAPACITY(10) of the boot drive (2048-byte CD blocks served as 512), SCSI READ(10) of the payload (SCSI Manager, EMILE method); when that fails, stage 2 alone from the invisible file "Loader" of the HFS volume through the boot drive's driver; JSR to stage 2, return to the ROM when it returns | stage1.S |
 | gate | 68000 code, first in stage 2: the model (Gestalt or the ROM checksum), CPU, MMU and ROM checksum from low memory, the ROM header and Gestalt. Supported family: 32-bit addressing set (PRAM, restart) when needed, then stage 2 goes on. Any other Mac or emulator: message on the screen, Mac profile when asked, return to the ROM ("Other Macs") | gate.c, stage2.S |
 | stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), memory layout and boot tables (memmap.h), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy into the block, MMU on, jump $F800D2 | stage2.c, stage2.S, memmap.h |
 | trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see "Floppy drives") | cart/floppy/ |
@@ -19,8 +19,9 @@ exec (DESIGN.md D3, D4).
     make            # needs m68k-elf-gcc/binutils and hfsutils (hformat); AGA chip set (Alice/Lisa)
     make ocs        # the same with the OCS chip set: out/ocs/HD00_512.hda, out/ocs/vecs.elf
 
-- The driver partition (blocks 64-95) is copied from the A/UX 3.1 disk in
-  resources/os/hddump/appleaux/AUX31; that is the "Macintosh" Apple_Driver.
+- The driver partition (blocks 64-95) holds out/macdrv.bin, the disk driver ("Disk driver" below), as
+  the "Macintosh" Apple_Driver. `make DRIVER=<disk image>` copies the driver partition of a disk image
+  instead (DONOR = the A/UX 3.1 disk in resources/os/hddump/appleaux/AUX31, the driver of earlier builds).
 - Stage 2 must be position independent. The Makefile links it at two addresses and the two
   binaries must be identical.
 
@@ -68,6 +69,161 @@ device, as with a disk that does not start.
   machine type ($FFFFFFFF without Gestalt), $A80 CPUFlag and the ROM version word.
 - Results per model: tests/models.py ("Test suite") and analysis/machines.md section 6.4.
 
+## Disk driver
+
+macdrv/macdrv.S (out/macdrv.bin, 1052 bytes) is the driver in the driver partition. The Mac ROM loads it
+from the boot disk and from every other disk whose map names it, and the ROM, stage 2's Mac profile and
+Mac OS read and write the disk's Apple_HFS partition through it.
+
+- Entry (SuperMario OS/SCSIMgr/SCSIBoot.a OpenIt, OS/SCSIMgr4pt3/BootItt.c LoadDriver): an old-style
+  "Apple_Driver" named "Macintosh", entered at its first byte with D5 = SCSI ID and A0 = the first
+  Apple_HFS map entry. Its checksum is in the map entry (pmBootSize, pmBootCksum; mkimage.py drv_checksum).
+- Installation: _DrvrInstall at refNum ~(32 + ID), the DCE pointing at the driver in the system heap,
+  opened; the HFS partition added to the drive queue (_AddDrive) with a drive number above every one in
+  use (at least 5), write protected on a CD-ROM drive (INQUIRY peripheral type 5).
+- Block size: READ CAPACITY(10). Drives with 1024-, 2048- or 4096-byte blocks (CD-ROM, magneto-optical)
+  are served in 512-byte blocks: whole blocks straight to the caller's buffer, parts of a block through a
+  bounce buffer (a write reads, changes and writes back the block). The map entry the ROM passes is in the
+  drive's own blocks.
+- Transfers: READ(10)/WRITE(10) of up to 128 logical blocks per command; SCSIRBlind/SCSIWBlind with a
+  transfer instruction block of one scInc per logical block and scLoop, so the SCSI Manager waits for the
+  target at every block boundary. A failing blind transfer switches the drive to SCSIRead/SCSIWrite.
+  CHECK CONDITION: REQUEST SENSE, then the command again (3 attempts).
+- Device Manager calls: Prime (read, write; 512-byte aligned positions and counts), Control killIO,
+  Status drvStsCode; everything else answers controlErr/statusErr.
+
+Measured against the A/UX 3.1 driver (qemu 11.1.2, Quadra 800 ROM, 64 MB; two runs each;
+`make S2FLAGS=-DDRVBENCH O=out/drvbench`: stage 2 reads the HFS partition through the boot drive's
+driver, timed with Ticks):
+
+| | A/UX 3.1 driver | macdrv |
+|---|---|---|
+| Size | 4994 bytes (10 blocks) | 1052 bytes (3 blocks) |
+| Mac startup to stage 2 (Ticks) | 39 | 39 |
+| Reads of 64 KB (16 MB) | 2254-2313 KB/s | 4915-5067 KB/s |
+| Reads of 512 bytes (1 MB) | 1204-1228 KB/s | 1498-1536 KB/s |
+
+macdrv with polled transfers (SCSIRead) reads 2254 KB/s in 64 KB requests and 1059 KB/s in 512-byte
+requests: the A/UX driver's figures match polled transfers. Not measured on a Quadra 800.
+
+## Install CD
+
+mkcd.py builds the install CD (route B of analysis/roadmap_1.0.md, section 4): an image with an Apple
+partition map that a 68040 Mac boots like a Mac OS CD, and one read-only AmigaOS partition per system,
+each sized to its files. It needs amitools (the venv python) and a build of the boot pieces:
+
+    make RELEASE=1 cd CD_ADFS=<drawer of the six ADFs> [CD_ADVSP=<volume image>] [CD_OS39=<volume image>]
+    # = <venv>/python -I mkcd.py --build out/release --out out/release/Install.iso --adfs ... --scan
+
+Python callers (the host tool): `mkcd.build_cd(out, build, ks, systems, work, adfs=..., images={...},
+installer=...)` returns the layout; `mkcd.repack()` makes a volume of a system's used size.
+
+| Offset | Contents |
+|---|---|
+| 0 | driver descriptor map: sbBlkSize 512, one driver at block 64 |
+| 512 | partition map of 512-byte blocks, entries 1-3: map, driver (block 64), Apple_HFS |
+| 2048 | partition map of 2048-byte blocks, entry k at byte 2048 k (up to 15): map, driver (block 64), Apple_HFS, AOS31_Payload, one AOS31_FFS per system |
+| 32768 | the driver at 512-byte block 64 |
+| 131072 | the driver at 2048-byte block 64 |
+| 163840 | Apple_HFS boot volume (4 MB, boot blocks = stage 1), then the payload and the AmigaOS partitions, each on a 2048-byte block |
+
+- The ROM reads ddSize blocks of sbBlkSize bytes from block ddBlock in the drive's own blocks and drops
+  the rest of a larger block (SCSIBoot.a SRead ignores SCSIComplete's phase error, BootItt.c ScRead the
+  data run error), and reads the map at the drive's own block numbers. So a drive with 2048-byte blocks
+  finds the driver at byte 131072 and the map of 2048-byte blocks, a drive set to 512-byte blocks the
+  driver at byte 32768 and the map of 512-byte blocks: CD-ROM drives of any make boot it, as do Apple's.
+- Stage 1 reads the drive's block size with READ CAPACITY(10) and the payload in whole logical blocks;
+  stage 2 reads the settings and report table blocks as 512-byte parts of a logical block (bootcfg.c
+  blk512). On the CD nothing can be saved: Save of the Early Startup Control and the machine reports
+  answer as for a write-protected disk.
+- macscsi.device reads the map of 2048-byte blocks on a CD-ROM drive (on a disk: the drive's own blocks)
+  and mounts every AOS31_FFS partition with 512-byte blocks; requests of 512-byte blocks on a drive with
+  larger blocks go through a bounce buffer (scsi.c rw512). The partitions of the boot CD are mounted first,
+  so DH0:, the install system, boots.
+- Systems: Workbench 3.1 installed from the six ADFs (tools/wb31_hdf_install.py, as on the test volume),
+  ClassicWB ADVSP and ClassicWB OS 3.9 from volume images (volume name System). Each gets Picasso96 2.0
+  with the build's Mac.card, ShutDown and Floppy; Workbench 3.1 also the CD filesystems and
+  diskimage.device. The install system is Workbench 3.1 with the drawer Install (the installer, Mac Boot,
+  Systems) and the installer in WBStartup (tool type DONOTWAIT). Every partition is the system copied file
+  by file (amitools Repacker: names, protection bits, comments and dates) into a volume of its used size
+  plus 1 % and 256 blocks, in whole MB.
+- AmigaOS partitions start on a whole MB and have a size in whole MB: macscsi.device mounts every
+  partition with cylinders of the largest power of two up to 2048 blocks that divides its start and size
+  (tracks of up to 32 blocks), and FFS of Kickstart 3.1 takes at most 65535 cylinders (fs/init.asm
+  multiplies the cylinder count with MULU.W: a 640 MB partition with 16-block cylinders has 78096 of them
+  and reads as "Not a DOS disk").
+- `--wb31 <volume image>` takes an installed Workbench 3.1 instead of the ADFs (tests); `--autorun <args>`
+  makes the install system run `Install <args>` from S:User-Startup with its output on SER: (tests).
+- `--scan` runs the trace scan (tests/scan.py) on the CD up to the first ClassicWB partition: the
+  ClassicWB file trees carry third-party text that the word list matches (Directory Opus, the gcc guides,
+  source code), 6266 hits in the trees of the test build, none in the boot pieces, the install system or
+  Workbench 3.1.
+
+Size (release build, the test inputs):
+
+| Partition | MB |
+|---|---|
+| Maps, driver, HFS boot volume, payload | 5.2 |
+| Install | 10.5 |
+| Workbench 3.1 | 5.2 |
+| ClassicWB ADVSP | 133.2 |
+| ClassicWB OS 3.9 | 640.7 |
+| Total | 794.8 |
+
+A 700 MB disc (703 MiB) holds everything except ClassicWB OS 3.9 (154.1 MB without it). With ClassicWB
+OS 3.9 the image is 758.0 MiB: a CD image on the BlueSCSI (no size limit) or an 800 MB (90 minute) disc.
+
+## Installer
+
+Install (amiga/installer.c, `make installer`; on the CD SYS:Install/Install, started from WBStartup) puts
+the systems of the CD on a disk:
+
+- Window "Install": Disk: the disks of macscsi.device units 0-6 with 512-byte blocks (SCSI ID, INQUIRY
+  name, size); a checkbox per system with Size (MB): and its files; Free:; Status:; Install... (requester
+  "All data on SCSI ID n (name) is to be erased.", Install|Cancel) and Cancel. Default size: twice the
+  files plus 100 MB, in 10 MB steps, for the systems that fit in order.
+- Partitioning: the Mac part (SYS:Install/Mac Boot: driver descriptor map, partition map, driver, HFS
+  boot volume, payload, as mkimage.py builds a boot disk) to blocks 0..; the map grown by one AOS31_FFS
+  entry per system (named after the system), sbBlkCount set to the disk. The partitions start at the first
+  1 MB boundary after the Mac part, each a whole number of MB, all below 4 GB (FFS of Kickstart 3.1 uses
+  32-bit byte offsets). AmigaDOS devices of the disk as it was are inhibited first.
+- Each partition: mounted as INSTn: (MakeDosNode, AddDosNode; the DosEnvec macscsi.device uses at boot),
+  formatted (dos.library Format, FFS, the system's volume name), then
+  `Copy <partition on the CD>: TO INSTn: ALL CLONE QUIET` (names, dates, protection bits, comments).
+  The source partitions are found among the macscsi.device DOS devices by their first block (SYS:Install/
+  Systems).
+- Bootable: the Mac ROM loads the driver and stage 1 from the disk, and the first AmigaDOS partition
+  boots (DH0:). The CD is to be removed (or the disk chosen in the Startup Disk control panel) before the
+  restart; Restart in the last requester calls ColdReboot.
+- Shell: `Install DISK=<SCSI ID> SYSTEMS=<n>[,<n>...] [SIZES=<MB>[,<MB>...]] [RESTART]` (SYSTEMS: lines
+  of SYS:Install/Systems, 1 = the first; output in the Shell, return code 20 on a failure).
+- Failures: `Not installed: <system> (<reason>)` in a requester or the Shell.
+
+Tests in qemu (dev build with all three systems on the CD at SCSI ID 3, an empty disk at ID 0, Install DISK=0
+SYSTEMS=n from S:User-Startup with the default size; then the disk alone; Workbench 3.1 on a 1 GB disk,
+the others on 2 GB):
+
+| System | Partition | Install (from the Mac startup) | The disk alone |
+|---|---|---|---|
+| Workbench 3.1 | 110 MB | 2 min, 5 MB copied | Workbench 3.1 with Picasso96 |
+| ClassicWB ADVSP | 360 MB | 24 min, 133 MB copied | the Scalos desktop with Picasso96 |
+| ClassicWB OS 3.9 | 1330 MB | 84 min, 633 MB copied | the ClassicWB OS 3.9 desktop with Picasso96 |
+
+The copy runs at 100-190 KB/s in qemu: the CD is read with macscsi.device's polled transfers.
+
+### OS 3.9
+
+OS 3.9 itself is installed by its own installer from the OS 3.9 CD, as on an Amiga:
+
+1. Install Workbench 3.1 with Install, on a partition with room for OS 3.9 (Size 300 MB or more).
+2. Start that disk. Put the OS 3.9 CD in the CD-ROM drive (on a BlueSCSI: an image "CD3 <name>.iso"); it
+   mounts as CD0: (cdfs/install.py: macscsi.device unit 7, the first CD-ROM drive).
+3. Start the OS 3.9 installer in the drawer OS-Version3.9 of CD0: and choose the Workbench 3.1 partition
+   as the target.
+4. Restart. Picasso96 2.0 and Mac.card stay in LIBS:Picasso96 and DEVS:Monitors.
+
+Not tested here: no OS 3.9 CD among the inputs.
+
 ## Keyboard and mouse (ADB)
 
 Command = Right Amiga, Option = Alt, F11 = Left Amiga (ADB keyboards send one code for both
@@ -78,8 +234,9 @@ mouse-button change on the console (cart/adb.c).
 
 ## CD-ROM
 
-macscsi.device serves CD-ROM drives (peripheral device type 5) but never mounts them as AmigaDOS
-volumes; a CD filesystem does that.
+macscsi.device serves CD-ROM drives (peripheral device type 5) and mounts only the AOS31_FFS partitions
+of a CD with an Apple partition map (the install CD, "Install CD" above); a CD filesystem mounts other
+discs.
 
 - Units: 0-6 = SCSI IDs; unit 7 = the first CD-ROM drive on the bus (lowest ID). Without a CD-ROM
   drive unit 7 opens as an empty drive, so a mounted CD0: stays empty and silent.
@@ -810,7 +967,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --hdf <hdf> --mem 8 --only wb_rom   # every qemu run with that many MB of RAM (default 64)
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest; the release test also
+tests/run.py builds everything (make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -848,6 +1005,8 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | print | Mac ROM | amiga/printer_prefs.py (ImagewriterII, serial port, unit 0); `Copy S:print.txt PRT:` with ANSI sequences: the host receives the driver's initialisation (ESC c ESC l0 ESC A), underline (ESC X / ESC Y), bold (ESC ! / ESC ") and the text |
 | xfer | Mac ROM | C-Kermit 5A on the Amiga: 6 KB to the host (bench/kermit_rx.py; the host's C-Kermit 9.0.302 refuses received files on macOS) and 6 KB from the host's C-Kermit over a raw TCP socket; both files equal |
 | slip | Mac ROM | net/slip_install.py --test (AmiTCP/IP 3.0b2, rhslip.device, unit 0 at 38400): ping -c 3 to the far end played by bench/slip_peer.py; 3 of 3 answered in SYS:slip-ping.txt |
+| cdinstall | Mac ROM, CD | the install CD (mkcd.py: the test volume as Workbench 3.1 and install system) at SCSI ID 3 with an empty 512 MB disk at ID 0: Install DISK=0 SYSTEMS=1 from S:User-Startup returns 0 (on SER:); the disk alone then boots Workbench (SetSwitch on, DH0 on unit 0), no [alert]/[exc] |
+| cdgui | Mac ROM, CD | the same CD with the installer from WBStartup: its window = tests/ref/cdgui.ppm.gz; Install..., Install in the requester; the last requester = tests/ref/cdgui_done.ppm.gz; the disk alone boots Workbench |
 
 qemu: 11.1.2 with tests/qemu-m68k-fsave.patch (test fpu). Stock qemu writes an idle FSAVE frame in the
 FPU reset state; exec then stores the FPU registers at every task switch of every task, and the ROM

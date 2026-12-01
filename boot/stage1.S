@@ -130,6 +130,27 @@ start:
 	move.l	p_lba(%pc), %d3
 	move.l	p_blocks(%pc), %d4
 	move.l	%a4, %a3
+	/* logical block size of the boot drive: READ CAPACITY(10) (8 bytes at +4: block length); a2 =
+	 * log2(block length / 512), 0 when the command fails. A CD-ROM has 2048-byte blocks: p_lba and the
+	 * chunks are multiples of 4 blocks of 512 bytes (mkimage.py, mkcd.py). */
+	suba.l	%a2, %a2
+	lea	cdb(%pc), %a0
+	move.b	#0x25, (%a0)
+	lea	tib(%pc), %a0
+	move.l	%a3, 2(%a0)
+	moveq	#8, %d0
+	move.l	%d0, 6(%a0)
+	bsr	cmd
+	bne.s	2f
+	move.l	4(%a3), %d0
+1:	cmp.l	#512, %d0
+	bls.s	2f
+	lsr.l	#1, %d0
+	addq.l	#1, %a2
+	cmp.w	#3, %a2
+	blo.s	1b
+2:	lea	cdb(%pc), %a0
+	move.b	#0x28, (%a0)
 rd_loop:
 	tst.l	%d4
 	beq	rd_done
@@ -137,26 +158,47 @@ rd_loop:
 	cmp.l	#CHUNK, %d5
 	bls.s	1f
 	moveq	#CHUNK, %d5
-1:	lea	cdb(%pc), %a0
-	move.l	%d3, 2(%a0)
-	move.b	%d5, 8(%a0)		/* transfer length (<= 64): low byte */
+1:	move.l	%a2, %d2
+	lea	cdb(%pc), %a0
+	move.l	%d3, %d0
+	lsr.l	%d2, %d0
+	move.l	%d0, 2(%a0)		/* LBA in logical blocks */
+	moveq	#1, %d1
+	lsl.l	%d2, %d1
+	subq.l	#1, %d1
+	add.l	%d5, %d1
+	lsr.l	%d2, %d1		/* logical blocks, rounded up */
+	move.b	%d1, 8(%a0)		/* transfer length (<= 64): low byte */
 	clr.b	7(%a0)
 	lea	tib(%pc), %a0
 	move.l	%a3, 2(%a0)
+	lsl.l	%d2, %d1
+	moveq	#9, %d0
+	lsl.l	%d0, %d1
+	move.l	%d1, 6(%a0)		/* bytes */
+	bsr	cmd
+	bne	e_cmd
+	add.l	%d5, %d3
+	sub.l	%d5, %d4
 	move.l	%d5, %d0
 	moveq	#9, %d1
-	lsl.l	%d1, %d0		/* bytes = blocks * 512 */
-	move.l	%d0, 6(%a0)
+	lsl.l	%d1, %d0
+	add.l	%d0, %a3
+	bra.s	rd_loop
 
-	clr.w	-(%sp)
+/* cmd: SCSIGet, SCSISelect(d6), SCSICmd(cdb, 10), SCSIRead(tib), SCSIComplete(300 ticks). Returns d7 = 0
+ * (Z set) or the error 102 SCSIGet, 103 SCSISelect, 104 command/read, 105 status. */
+cmd:	clr.w	-(%sp)
 	SCSIDISP 1			/* SCSIGet */
+	moveq	#102, %d7
 	tst.w	%d0
-	bne	e_get
+	bne.s	9f
 	clr.w	-(%sp)
 	move.w	%d6, -(%sp)
 	SCSIDISP 2			/* SCSISelect(id) */
+	moveq	#103, %d7
 	tst.w	%d0
-	bne	e_sel
+	bne.s	9f
 	clr.w	-(%sp)
 	pea	cdb(%pc)
 	move.w	#10, -(%sp)
@@ -172,34 +214,25 @@ rd_loop:
 	pea	msg(%pc)
 	move.l	#300, -(%sp)
 	SCSIDISP 4			/* SCSIComplete(stat, msg, 300 ticks) */
-	tst.w	%d7
-	bne	e_rw
-	tst.w	%d0
-	bne	e_rw
-	move.w	stat(%pc), %d0
+	or.w	%d0, %d7
+	beq.s	5f
+	moveq	#104, %d7
+	bra.s	9f
+5:	move.w	stat(%pc), %d0
 	and.w	#0x1E, %d0		/* status byte: GOOD = 0 */
-	bne	e_stat
+	beq.s	9f
+	moveq	#105, %d7
+9:	tst.l	%d7
+	rts
 
-	add.l	%d5, %d3
-	sub.l	%d5, %d4
-	move.l	%d5, %d0
-	moveq	#9, %d1
-	lsl.l	%d1, %d0
-	add.l	%d0, %a3
-	bra	rd_loop
 rd_done:
 	cmp.l	#0x414F5342, 4(%a4)	/* 'AOSB' */
 	bne.s	e_magic
 	moveq	#0, %d1
+	moveq	#0, %d2
 	bra.s	go
 
-e_get:	moveq	#102, %d2
-	bra.s	fallback
-e_sel:	moveq	#103, %d2
-	bra.s	fallback
-e_rw:	moveq	#104, %d2
-	bra.s	fallback
-e_stat:	moveq	#105, %d2
+e_cmd:	move.l	%d7, %d2		/* 102-105 from cmd */
 	bra.s	fallback
 e_magic: moveq	#106, %d2
 fallback:

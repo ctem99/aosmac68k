@@ -564,18 +564,27 @@ static const char pn_txt[] = "\x0FMac profile.txt", pn_bin[] = "\x0FMac profile.
 /* P held now: KeyMap bit $23 (ADB key code of P; byte k >> 3, bit k & 7) */
 int key_p(void) { return (LM8(0x174 + (0x23 >> 3)) >> (0x23 & 7)) & 1; }
 
-/* report table flags (report.h): the block before the settings block; 0 when absent */
+/* report table flags (report.h): the block before the settings block; 0 when absent. 68000 code (the
+ * gate calls it on every Mac): its own READ CAPACITY(10) and READ(10), not bootcfg.c's. A drive with
+ * larger logical blocks (a CD-ROM: 2048 bytes) is read a whole logical block at a time, and the
+ * 512 bytes are taken from it. */
 u32 rpt_flags(u32 scsi_id, u32 cfg_lba)
 {
-	static u32 b[128];
+	static u32 b[512];
 	u8 cdb[10] AL;
-	u32 i, s = 0, lba = cfg_lba - 1;
+	u32 i, s = 0, lba = cfg_lba - 1, shift = 0, *r;
 	if (!cfg_lba) return 0;
 	for (i = 0; i < 10; i++) cdb[i] = 0;
-	cdb[0] = 0x28; cdb[2] = (u8)(lba >> 24); cdb[3] = (u8)(lba >> 16); cdb[4] = (u8)(lba >> 8); cdb[5] = (u8)lba; cdb[8] = 1;
-	if (scsi_io(scsi_id, cdb, 10, b, 512, 0) || b[0] != RPT_MAGIC) return 0;
-	for (i = 0; i < 127; i++) s += b[i];
-	return b[127] == ~s ? b[3] : 0;
+	cdb[0] = 0x25;                                     /* READ CAPACITY(10): block length at +4 */
+	if (!scsi_io(scsi_id, cdb, 10, b, 8, 0))
+		for (i = b[1]; i > 512 && shift < 2; i >>= 1) shift++;
+	cdb[0] = 0x28; cdb[2] = (u8)((lba >> shift) >> 24); cdb[3] = (u8)((lba >> shift) >> 16);
+	cdb[4] = (u8)((lba >> shift) >> 8); cdb[5] = (u8)(lba >> shift); cdb[8] = 1;
+	if (scsi_io(scsi_id, cdb, 10, b, 512u << shift, 0)) return 0;
+	r = b + (lba & ((1u << shift) - 1)) * 128;
+	if (r[0] != RPT_MAGIC) return 0;
+	for (i = 0; i < 127; i++) s += r[i];
+	return r[127] == ~s ? r[3] : 0;
 }
 
 static void unmount(long mounted)
