@@ -1,5 +1,9 @@
 /* aos31mac68k stage 2 entry + takeover (position independent; loaded anywhere by stage 1).
- * Header layout is read by stage1.S (magic at +4) and filled by mkimage.py. */
+ * Header layout is read by stage1.S (magic at +4) and filled by mkimage.py.
+ * Entered with JSR from the boot blocks: a0 = base, d0 = SCSI ID, d1 = 1 when only stage 2 was read,
+ * d2 = stage 1's error then. gate.c (68000 code) decides first; s2_exit returns to the boot blocks,
+ * which return to the ROM (the Mac then starts from its next startup device). Until gate() has
+ * found a 68040, only 68000 instructions run here. */
 	.section .text.entry, "ax"
 	.globl	_start
 _start:
@@ -12,11 +16,26 @@ hdr_ks_off:	.long	0		/* +20 offset of the 512K Kickstart */
 hdr_ks_len:	.long	0		/* +24 */
 hdr_file_len:	.long	0		/* +28 payload file bytes */
 hdr_cfg_lba:	.long	0		/* +32 absolute LBA of the boot settings block (bootcfg.h), 0 = none */
-1:	move.l	%d0, -(%sp)		/* SCSI ID */
+hdr_s2_len:	.long	0		/* +36 bytes of the stage 2 file part (the copy on the HFS volume) */
+hdr_alloc2:	.long	0		/* +40 bytes stage 1 allocates when only stage 2 is read */
+1:	lea	s2_sp(%pc), %a1
+	move.l	%sp, (%a1)		/* the return address into the boot blocks is at (sp) */
+	move.l	%d2, -(%sp)		/* stage 1's error when only stage 2 was read */
+	move.l	%d1, -(%sp)		/* 1: only stage 2 was read */
+	move.l	%d0, -(%sp)		/* SCSI ID */
 	pea	_start(%pc)		/* base */
-	bsr.l	stage2_main
-	addq.l	#8, %sp
-2:	bra.s	2b
+	bsr.w	gate
+	tst.l	%d0
+	bne.s	s2_exit
+	bsr.l	stage2_main		/* (base, SCSI ID): returns only through s2_exit or the takeover */
+
+/* void s2_exit(void): back to the boot blocks, with the stack they called stage 2 with */
+	.globl	s2_exit
+s2_exit:
+	move.l	s2_sp(%pc), %sp
+	rts
+	.align	2
+s2_sp:	.long	0
 
 	.text
 /* u32 ptest_r(u32 addr): 68040 PTESTR with DFC = 5 (supervisor data); returns MMUSR */
@@ -140,6 +159,14 @@ mac_file:
 2:	ext.l	%d0
 	movem.l	(%sp)+, %d2/%a2
 	rts
+	.globl	mac_read
+mac_read:		/* long mac_read(void *pb): _Read A002 (Device Manager, synchronous); ioResult */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %a0
+	.short	0xA002
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
 	.globl	mac_initfs
 mac_initfs:		/* long mac_initfs(u32 fcbs): _InitFS A06C (trashes a2, Boot1.a InitializeFileSystem) */
 	movem.l	%d2/%a2, -(%sp)
@@ -174,6 +201,56 @@ mac_getindadb:		/* long mac_getindadb(u32 index, void *ADBDataBlock): _GetIndADB
 	ext.l	%d0
 	movem.l	(%sp)+, %d2/%a2
 	rts
+/* long trap_impl(u32 trap): 1 when the trap's address differs from _Unimplemented's ($A89F).
+ * _GetOSTrapAddress A346 / _GetToolTrapAddress A746 (Traps.a; bit 11 of the trap word: Toolbox trap) */
+	.globl	trap_impl
+trap_impl:
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	btst	#11, %d0
+	bne.s	1f
+	and.w	#0x00FF, %d0
+	.short	0xA346
+	bra.s	2f
+1:	and.w	#0x03FF, %d0
+	.short	0xA746
+2:	move.l	%a0, %a2
+	move.w	#0x009F, %d0
+	.short	0xA746
+	moveq	#0, %d0
+	cmp.l	%a0, %a2
+	beq.s	3f
+	moveq	#1, %d0
+3:	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_stripaddr
+mac_stripaddr:		/* u32 mac_stripaddr(u32 a): _StripAddress A055 */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	.short	0xA055
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_writexpram
+mac_writexpram:		/* long mac_writexpram(u32 count << 16 | start, void *buf): _WriteXPRam A052 */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	move.l	16(%sp), %a0
+	.short	0xA052
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_swapmmu
+mac_swapmmu:		/* u32 mac_swapmmu(u32 mode): _SwapMMUMode A05D, d0.b 0 = 24-bit, 1 = 32-bit; the previous mode */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	.short	0xA05D
+	and.l	#0xFF, %d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_restart32
+mac_restart32:		/* restart after the PRAM switch to 32-bit addressing: ROMBase+$90 (EMILE first/32bitmode.i) */
+	move.l	0x2AE, %a0
+	jmp	0x90(%a0)
 	.globl	mac_hidecursor
 mac_hidecursor:
 	movem.l	%d2/%a2, -(%sp)
@@ -267,10 +344,15 @@ scsi_io:
 	movem.l	(%sp)+, %d2-%d7/%a2-%a4
 	rts
 
-/* void takeover(struct handoff *h) - never returns.
- * handoff: +0 cart src, +4 cart len, +8 ks src, +12 ks len, +16 hwinfo src (256 bytes), +20 stack top,
- * +24 capability table and HWX src (512 bytes, caps.h, autocfg.h).
- * All sources must be identity mapped (checked by stage2_main with PTESTR before calling). */
+/* void takeover(u32 *handoff) - never returns. All addresses physical (stage2_main checked that the
+ * payload buffer is identity mapped). handoff: +0 cartridge image, +4 its length, +8 Kickstart image,
+ * +12 its length, +16 handoff page image (4 KB), +20 stack top, +24 block address, +28 boot tables
+ * image (16 KB), +32 distance to move the payload buffer by (0: stays), +36 payload buffer, +40 its
+ * length, +44 boot tables' root (memmap.h). */
+	.equ	BLK_TAB,   0x53000		/* memmap.h MM_BOOT_TAB - MM_BLOCK */
+	.equ	BLK_HAND,  0x7F000		/* MM_HANDOFF - MM_BLOCK */
+	.equ	BLK_STUB,  0x7FF00		/* MM_STUB - MM_BLOCK */
+	.equ	BLK_KS,    0x80000		/* MM_KS - MM_BLOCK */
 	.globl	takeover
 takeover:
 	move.l	4(%sp), %a2
@@ -287,43 +369,82 @@ takeover:
 	movec	%d0, %dtt1
 	pflusha
 	movec	%d0, %vbr
-	move.l	20(%a2), %sp
-	/* zero $A00000-$FFFFFF: CIA/custom/Gayle/RTC/autoconfig cells, cart space, ROM space */
-	move.l	#0x00A00000, %a0
-	move.l	#0x01000000, %a1
+	move.l	32(%a2), %d7		/* the payload buffer overlaps the block: copy it clear of both */
+	beq.s	2f
+	move.l	36(%a2), %a0
+	lea	(%a0, %d7.l), %a1
+	move.l	40(%a2), %d1
+1:	move.l	(%a0)+, (%a1)+
+	subq.l	#4, %d1
+	bgt.s	1b
+	add.l	%d7, %a2
+	lea	2f(%pc), %a0
+	jmp	(%a0, %d7.l)		/* on in the copy */
+2:	move.l	20(%a2), %sp
+	add.l	%d7, %sp
+	move.l	24(%a2), %a3		/* the block: zeroed, then filled */
+	move.l	%a3, %a0
+	move.l	#0x00100000 / 4, %d1
 	moveq	#0, %d0
-1:	move.l	%d0, (%a0)+
-	cmp.l	%a1, %a0
-	blo.s	1b
-	/* cart -> $F00000 */
-	move.l	0(%a2), %a0
+3:	move.l	%d0, (%a0)+
+	subq.l	#1, %d1
+	bne.s	3b
+	move.l	0(%a2), %a0		/* cartridge -> block + 0 */
+	add.l	%d7, %a0
+	move.l	%a3, %a1
 	move.l	4(%a2), %d1
-	move.l	#0x00F00000, %a1
-2:	move.l	(%a0)+, (%a1)+
-	subq.l	#4, %d1
-	bgt.s	2b
-	/* Kickstart -> $F80000 */
-	move.l	8(%a2), %a0
-	move.l	12(%a2), %d1
-	move.l	#0x00F80000, %a1
-3:	move.l	(%a0)+, (%a1)+
-	subq.l	#4, %d1
-	bgt.s	3b
-	/* hwinfo -> $F7F000 */
-	move.l	16(%a2), %a0
-	move.l	#0x00F7F000, %a1
-	move.w	#63, %d1
 4:	move.l	(%a0)+, (%a1)+
-	dbra	%d1, 4b
-	/* capability table and HWX -> $F7F800-$F7F9FF (caps.h CAPS_ADDR, autocfg.h HWX_OFF) */
-	move.l	24(%a2), %a0
-	move.l	#0x00F7F800, %a1
-	move.w	#127, %d1
+	subq.l	#4, %d1
+	bgt.s	4b
+	move.l	8(%a2), %a0		/* Kickstart -> block + $80000 */
+	add.l	%d7, %a0
+	lea	BLK_KS(%a3), %a1
+	move.l	12(%a2), %d1
+5:	move.l	(%a0)+, (%a1)+
+	subq.l	#4, %d1
+	bgt.s	5b
+	move.l	28(%a2), %a0		/* boot tables -> block + $53000 */
+	add.l	%d7, %a0
+	lea	BLK_TAB(%a3), %a1
+	move.w	#0x4000 / 4 - 1, %d1
+6:	move.l	(%a0)+, (%a1)+
+	dbra	%d1, 6b
+	move.l	16(%a2), %a0		/* handoff page -> block + $7F000 */
+	add.l	%d7, %a0
+	lea	BLK_HAND(%a3), %a1
+	move.w	#0x1000 / 4 - 1, %d1
 7:	move.l	(%a0)+, (%a1)+
 	dbra	%d1, 7b
-	/* low memory: no stale ExecBase at 4 (exec would try a warm start) */
-	move.l	#0x400, %a0
-5:	clr.l	-(%a0)
+	lea	mmu_switch(%pc), %a0	/* the switch -> block + $7FF00 */
+	lea	BLK_STUB(%a3), %a1
+	move.w	#(mmu_switch_end - mmu_switch) / 2 - 1, %d1
+8:	move.w	(%a0)+, (%a1)+
+	dbra	%d1, 8b
+	move.l	44(%a2), %d2
+	move.l	#0x403FC040, %d3	/* memmap.h MM_TT0, MM_TT1 */
+	move.l	#0x807FC040, %d4
+	move.l	#0x8000, %d5		/* TC: E, 4 KB pages */
+	lea	BLK_STUB(%a3), %a0
+	jmp	(%a0)
+
+/* Runs from the handoff page at its physical address; the boot tables map that page at the same
+ * logical address too (memmap.h alias), so the instructions after TC go on there (M68040 UM 3.1:
+ * enabling translation from code whose logical and physical addresses agree). d2 root table,
+ * d3/d4 TT registers, d5 TC. */
+mmu_switch:
+	movec	%d2, %urp
+	movec	%d2, %srp
+	movec	%d3, %itt0
+	movec	%d3, %dtt0
+	movec	%d4, %itt1
+	movec	%d4, %dtt1
+	pflusha
+	movec	%d5, %tc
+	pflusha
+	nop
+	move.l	#0x400, %a0		/* low memory: no stale ExecBase at 4 (exec would try a warm start) */
+9:	clr.l	-(%a0)
 	cmp.l	#0, %a0
-	bne.s	5b
+	bne.s	9b
 	jmp	0x00F800D2		/* exec ColdStart (coldstart.asm: must be $xx00D2) */
+mmu_switch_end:

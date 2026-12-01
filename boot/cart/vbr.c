@@ -11,8 +11,8 @@
  *  - vbr_tab: the CPU's table. Slots of the cartridge (vecs.c install_diag, chip.c mmu_enable,
  *    vecs_init): access fault (2) and trace (9) for the write trap, the diagnostics hook on the
  *    error vectors (3-8, 10, 11, 14, 24; it reports an exception only when the Amiga table still
- *    holds exec's handler for it, then goes on to that slot), the Mac interrupt levels (5, 6
- *    and, on the real Mac, 1-4). Every other slot is a stub that jumps to the same slot of the Amiga
+ *    holds exec's handler for it, then goes on to that slot), the Mac interrupt levels (4, the
+ *    SCC; 5; 6; and, on the real Mac, 1-3). Every other slot is a stub that jumps to the same slot of the Amiga
  *    table, with the exception frame as the CPU made it.
  *  - Amiga interrupt level n (vecs_service, cart.S l6_handler): while the Amiga table holds at
  *    $60 + 4n the handler it had at start (exec's), the interrupt goes into exec's IntVects as

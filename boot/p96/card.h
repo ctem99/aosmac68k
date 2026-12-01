@@ -112,4 +112,5 @@ struct BoardInfo {
  * FindCard finds no card and Workbench uses the chip set display */
 #define RTGINFO ((volatile u32 *)0x00F7F100)
 #define RTG_MAGIC 0x52544749
-enum { RI_MAGIC, RI_FB, RI_ROW, RI_W, RI_H, RI_DEPTH, RI_ACTIVE, RI_CLUTMODE, RI_PUTS, RI_HEX, RI_VRAMEND };
+enum { RI_MAGIC, RI_FB, RI_ROW, RI_W, RI_H, RI_DEPTH, RI_ACTIVE, RI_CLUTMODE, RI_PUTS, RI_HEX, RI_VRAMEND,
+       RI_P96MEM, RI_P96SIZE, RI_SHOWN, RI_SHOWNSIZE };   /* [11..14]: board memory in RAM (cart/vecs.c) */

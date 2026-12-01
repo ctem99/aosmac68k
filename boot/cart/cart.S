@@ -142,6 +142,10 @@ l6_handler:
 	move.l	(%sp), %sp
 	tst.l	%d0
 	bmi.w	.Ldone
+/* dispatch of INTREQ bit d0 into the Amiga level (disp_sr, disp_vec, disp_prog set): the saved
+ * d0-d1/a0-a1 on top of the interrupt frame; also entered from scc_irq */
+	.globl	l6_disp
+l6_disp:
 	move.w	%d0, disp_bit
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	tst.l	disp_prog
@@ -255,18 +259,6 @@ vbr_common:
 
 /* Privileged helpers for code exec runs in user mode (resident init runs in the exec task, user mode):
  * exec Supervisor() (LVO -30) runs a5 in supervisor mode, d0-d7/a0-a4 pass through, ends with RTE. */
-	.globl	super_dtt1
-super_dtt1:			/* void super_dtt1(u32 value) */
-	move.l	4(%sp), %d0
-	movem.l	%a5-%a6, -(%sp)
-	move.l	4.w, %a6
-	lea	1f(%pc), %a5
-	jsr	-30(%a6)
-	movem.l	(%sp)+, %a5-%a6
-	rts
-1:	movec	%d0, %dtt1
-	cpusha	%bc
-	rte
 	.globl	super_vbr
 super_vbr:			/* void super_vbr(u32 table) */
 	move.l	4(%sp), %d0
@@ -290,22 +282,24 @@ super_flush:			/* void super_flush(void): push and invalidate both caches */
 	rte
 
 /* 68040 MMU on (through Supervisor, since resident init runs in user mode):
- * void mmu_on(u32 root, u32 tt0, u32 tt1): URP=SRP=root, DTT0=ITT0=tt0, DTT1=ITT1=tt1, TC=$8000 (E, 4K) */
+ * void mmu_on(u32 srp, u32 urp, u32 tt0, u32 tt1): SRP=srp, URP=urp, DTT0=ITT0=tt0, DTT1=ITT1=tt1,
+ * TC=$8000 (E, 4K) */
 	.globl	mmu_on
 mmu_on:
-	movem.l	%d2-%d3/%a5-%a6, -(%sp)
-	move.l	20(%sp), %d0
-	move.l	24(%sp), %d2
-	move.l	28(%sp), %d3
+	movem.l	%d2-%d4/%a5-%a6, -(%sp)
+	move.l	24(%sp), %d0
+	move.l	28(%sp), %d4
+	move.l	32(%sp), %d2
+	move.l	36(%sp), %d3
 	move.l	4.w, %a6
 	lea	1f(%pc), %a5
 	jsr	-30(%a6)
-	movem.l	(%sp)+, %d2-%d3/%a5-%a6
+	movem.l	(%sp)+, %d2-%d4/%a5-%a6
 	rts
 1:	ori.w	#0x0700, %sr
 	cpusha	%bc
 	pflusha
-	movec	%d0, %urp
+	movec	%d4, %urp
 	movec	%d0, %srp
 	movec	%d2, %dtt0
 	movec	%d2, %itt0
@@ -317,10 +311,35 @@ mmu_on:
 	cpusha	%bc		/* push, not only invalidate: DE may already be on (exec CacheControl) */
 	nop
 	movec	%cacr, %d0	/* data cache on (DE, bit 31) besides the instruction cache (IE, bit 15): */
-	or.l	#0x80008000, %d0	/* exec's TypeOfCPU leaves DE off (exceptions.asm 545-549), RAM */
-	movec	%d0, %cacr	/* pages are copyback (chip.c mmu_enable) */
+	and.l	mmu_cacr_and, %d0	/* exec's TypeOfCPU leaves DE off (exceptions.asm 545-549); RAM */
+	or.l	mmu_cacr_or, %d0	/* pages copyback or write-through, caches as CPU Caches says */
+	movec	%d0, %cacr	/* (chip.c mmu_enable) */
 	nop
 	rte
+
+/* void mmu_boot(u32 root): translation on the boot tables (../memmap.h: no write protection), the TT
+ * registers as memmap.h MM_TT0/MM_TT1. Supervisor mode, IPL 7 (vecs_early). Both table sets map the
+ * block alike, and the -kernel bench's first start (MMU off) has the block at its own address, so
+ * the code here runs on. */
+	.globl	mmu_boot
+mmu_boot:
+	move.l	4(%sp), %d0
+	cpusha	%bc
+	nop
+	pflusha
+	movec	%d0, %urp
+	movec	%d0, %srp
+	move.l	#0x403FC040, %d1
+	movec	%d1, %itt0
+	movec	%d1, %dtt0
+	move.l	#0x807FC040, %d1
+	movec	%d1, %itt1
+	movec	%d1, %dtt1
+	move.l	#0x8000, %d1
+	movec	%d1, %tc
+	pflusha
+	nop
+	rts
 
 /* exec GoAway (MagicResetCode, exceptions.asm 893-899: RESET, JMP to ColdStart), redirected here by
  * vecs.c patch_goaway. IPL 7 first (the Mac's interrupt sources survive RESET), then the data cache
@@ -328,9 +347,10 @@ mmu_on:
  * clears CACR and runs CINVA without a push, so with copyback pages a dirty line, a stacked return
  * address included, would be lost. ColdReboot has pushed already (CacheControl(0,-1), exceptions.asm
  * 880-883); CrashReset (Alert dead end) reaches GoAway without it (exceptions.asm 877). RESET and
- * JMP share a longword, as in MagicResetCode. The MMU goes off before RESET (identity map, so the
- * code here runs on): exec's ColdStart writes the vectors at address 0 before the cartridge's early
- * hook, and page 0 is write protected (chip.c, vbr.c vbr_guard_low). */
+ * JMP share a longword, as in MagicResetCode. The boot tables (../memmap.h, root in the layout
+ * record at $F7FC18) replace the full tables before RESET: exec's ColdStart puts its stack in page 0
+ * (TEMP_SUP_STACK) before the cartridge's early hook, and page 0 is write protected in the full
+ * tables (chip.c, vbr.c vbr_guard_low). Both map the block alike, so the code here runs on. */
 	.globl	goaway
 	.balignw 4, 0x4E71
 goaway:
@@ -341,7 +361,11 @@ goaway:
 	moveq	#0, %d0
 	movec	%d0, %cacr
 	nop
-	movec	%d0, %tc
+	jsr	cpu_rom_reset	/* exec's AttnFlags reads as Kickstart has them (m68k.c, CPU Options); */
+				/* on the full tables, which map the stack wherever it is */
+	move.l	0x00F7FC18, %d0		/* struct mm_rec boot_root */
+	movec	%d0, %urp
+	movec	%d0, %srp
 	pflusha
 	nop
 	movea.l	0x00F80004, %a0
@@ -478,21 +502,35 @@ boot_name: .asciz "macscsi.device"
 dos_name:  .asciz "dos.library"
 	.even
 
-/* Exception reporter: print, then continue into the handler exec installed (exc_report returns it). */
+/* Exception reporter and 68000 compatibility (vecs.c exc_report, m68k.c): exc_report returns the
+ * handler to continue in, or 0: carried out, resume at the frame; 1: resume at m68k_sp (a finished
+ * 68000 RTE). m68k_regs holds d0-d7/a0-a6 of the program for the emulation, which may change them. */
 	.globl	exc_hook
 exc_hook:
 	subq.l	#4, %sp
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
 	movem.l	%d0-%d7/%a0-%a7, crash_regs	/* registers at the exception (crash.c) */
 	move.l	%sp, %a1
+	movem.l	%d0-%d7/%a0-%a6, m68k_regs
+	move.l	12(%a1), m68k_regs + 36		/* a1 of the program, from its slot */
 	ISTACK	%a1
 	pea	20(%a1)
 	jsr	exc_report
 	addq.l	#4, %sp
 	move.l	(%sp), %sp
+	tst.l	%d0
+	beq.s	2f
+	cmp.l	#1, %d0
+	beq.s	3f
 	move.l	%d0, 16(%sp)
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	rts
+2:	lea	20(%sp), %sp
+	movem.l	m68k_regs, %d0-%d7/%a0-%a6
+	rte
+3:	move.l	m68k_sp, %sp
+	movem.l	m68k_regs, %d0-%d7/%a0-%a6
+	rte
 
 /* Illegal instruction (vector 4): a MOVEC to or from VBR whose control register vbr.c set to $FFF
  * (WHDLoad's, on the virtual VBR 0) is carried out by vbr_movec on the program's registers d0-d7/a0-a6;
@@ -535,6 +573,14 @@ alert_hook:
 	move.l	alert_orig, -(%sp)
 	rts
 
+/* exec CacheControl() (LVO -648) hook (m68k.c cpu_apply): cache bits the CPU Caches setting leaves
+ * off are not switched on (d0 cacheBits & cc_allow; the mask d1 still clears them) */
+	.globl	cc_hook
+cc_hook:
+	and.l	cc_allow, %d0
+	move.l	cc_orig, -(%sp)
+	rts
+
 /* exec Supervisor() (LVO -30) hook. 68040.library 37.30 probes the MMU with a supervisor routine
  * starting "movec dtt1,d1; and.b #$9f,d1" (4E7A 1007 C23C 009F): it sets DTT1 copyback and returns
  * nonzero when an MMU exists, after which the library installs its own Amiga-only page tables and
@@ -561,6 +607,28 @@ l5_handler:
 	ISTACK	%a1
 	jsr	l5_service
 	move.l	(%sp), %sp
+	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	rte
+
+/* Mac level 4 (GLUE A/UX mapping: the SCC): vecs.c scc_service (serial.device's receive interrupt) at
+ * IPL 7. Its result is an INTREQ bit to dispatch into the Amiga level, as l6_handler does (l6_disp,
+ * still at IPL 7, so no tick changes disp_* before the handler is entered), or -1. */
+	.globl	scc_irq
+scc_irq:
+	move.w	#0x2700, %sr
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)
+	move.l	%sp, %a1
+	ISTACK	%a1
+	moveq	#0, %d0
+	move.w	16(%a1), %d0
+	lsr.w	#8, %d0
+	and.l	#7, %d0				/* IPL of the interrupted code */
+	move.l	%d0, -(%sp)
+	jsr	scc_service
+	addq.l	#4, %sp
+	move.l	(%sp), %sp
+	tst.l	%d0
+	bpl.w	l6_disp
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	rte
 

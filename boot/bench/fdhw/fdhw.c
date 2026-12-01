@@ -71,12 +71,21 @@ static u32 ex(void *sys, int off, u32 d0, u32 d1, u32 a0, u32 a1)
 	return lvocall(sys, off, r);
 }
 
-/* the beam's line, V8 from VPOSR bit 0 and V7-V0 from VHPOSR: 0-311 in a PAL frame (HRM "Beam position") */
-static u32 beam_line(void) { u32 l = CUSTL(0x004); return ((l >> 8) & 0x1FF); }   /* one read: V8 and V7-V0 together */
-static void wait_lines(u32 n)                       /* line counter (moves every VIA tick), across the frame end */
+/* the beam's line, 0-311: V8 in VPOSR bit 0, V7-V0 in VHPOSR bits 8-15; read until two readings
+ * agree (the VIA tick moves both cells) */
+static u32 vline(void)
 {
-	u32 seen = 0, last = beam_line();
-	while (seen < n) { u32 v = beam_line(); if (v != last) { seen += v > last ? v - last : v + 312 - last; last = v; } }
+	u16 a, h, b, h2;
+	do { a = CUST(0x004); h = CUST(0x006); b = CUST(0x004); h2 = CUST(0x006); } while (((a ^ b) & 1) || ((h ^ h2) & 0xFF00));
+	return ((u32)(a & 1) << 8) | (h >> 8);
+}
+/* n lines of 64 us (moves every VIA tick). Counting VHPOSR's high byte alone took the step back
+ * from line 311 to 0 as 201 lines: 4000 "lines" were about 2440, 156 ms, less than the 200 ms
+ * revolution the index check waits for. */
+static void wait_lines(u32 n)
+{
+	u32 seen = 0, last = vline();
+	while (seen < n) { u32 v = vline(); if (v != last) { seen += v > last ? v - last : v + 312 - last; last = v; } }
 }
 static void step(int out)
 {

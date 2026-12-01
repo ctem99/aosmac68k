@@ -15,6 +15,9 @@ extern volatile u8 *ciaa_p, *ciab_p;
 void cia_write(int b, u32 reg, u8 v);
 
 extern u16 intena, intreq, dmacon;
+/* chip RAM address mask of the custom chips' DMA pointers: $1FFFFE (2 MB, Agnus/Alice's 21 bits), or
+ * the end of a larger chip RAM minus 2 (memmap.h; vecs.c vecs_init) */
+extern u32 chip_mask;
 extern u32 blits_c, wfaults_c, cmfaults_c, trfaults_c, bigblits_c, ciafaults_c, rdfaults_c, lowfaults_c;
 void custom_write(u32 off, u16 v);
 extern int chip_set, chip_aga, chip_ecs;   /* chip set presented: 0 OCS, 1 ECS, 2 AGA (chip.c) */
@@ -41,7 +44,7 @@ void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2);
 extern volatile u32 dr_lo[], dr_hi[];
 extern volatile int dr_n;
 void chip_init(void);
-int mmu_enable(u32 *ck, int n);
+int mmu_enable(void);
 /* Paula's audio channels (paula.c) */
 extern u16 adkcon;
 void audio_tick(u32 via_clocks);                 /* VIA tick: manual-mode words, DMA timing before the mixer runs */
@@ -78,7 +81,20 @@ extern u8 vbr_virt0;                             /* vbr.c: a program runs on the
 extern volatile u32 *vbr_os;
 int vbr_whd_enter(u32 anchor);                   /* vbr.c: WHDLoad's MOVEC VBR rerouted, VBR 0 virtual */
 int vbr_whd_patch(u32 anchor);
+int  vecs_disp(int ipl, int bit);                /* vecs.c: INTREQ bit set up for cart.S l6_disp from another interrupt, or -1 */
 void beam_live(void);                            /* vecs.c: VPOSR/VHPOSR cells from the VIA clock now */
+
+/* 68000 compatibility and CPU Options (m68k.c) */
+int  m68k_compat(u32 frame, u32 vec);
+void m68k_patch_handler(u32 h);
+void cpu_settings(u32 hwinfo17);
+void cpu_apply(u32 execbase);
+void cpu_rom_restore(void);
+u32  m68k_handler(int n);
+extern int cache_mode, cpu_sel, m68k_on;   /* CPU Caches 0-4 (chip.c), CPU 0-6, 68000 Compatibility */
+extern u32 cpu_attn_real, cc_allow, cc_orig;
+extern const u8 cpu_cache_default[7];
+void cc_hook(void);
 
 #define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2; must match cart/link.ld */
 /* Debug console (vecs.c). RELEASE: each call reduces to the evaluation of its arguments, so no log

@@ -10,6 +10,12 @@
 #include "vecs.h"
 #include "../autocfg.h"
 #include "diag.h"
+#include "../memmap.h"
+#define MREC ((struct mm_rec *)MM_REC_ADDR)
+extern u32 mmu_mapped[];              /* chip.c */
+extern int mmu_a24;                   /* chip.c: 24-bit addressing in user mode */
+void rtg_shadow(int full);            /* chip.c */
+extern void mmu_boot(u32 root);       /* cart.S */
 extern struct dx_tab dx_tab;
 void crash_exc(u32 frame, u32 vec), crash_alert(u32 num, u32 caller), crash_tick(void);   /* crash.c */
 static void dx_fill(void);
@@ -67,16 +73,18 @@ static void ck_add(u32 s, u32 len)
 	for (j = ck_n; j > i; j--) { ck[2 * j] = ck[2 * j - 2]; ck[2 * j + 1] = ck[2 * j - 1]; }
 	ck[2 * i] = s; ck[2 * i + 1] = e - s; ck_n++;
 }
-/* a lies in memory the diagnostics may read: the low 16 MB or a mapped RAM chunk */
+/* a lies in memory the diagnostics may read: the low 16 MB (every page there is mapped, memmap.h)
+ * or fast RAM the full tables map */
 static int ram_addr(u32 a)
 {
-	int i;
-	if (a < 0x01000000) return 1;
-	for (i = 0; i < ck_n; i++) if (a - ck[2 * i] < ck[2 * i + 1]) return 1;
+	u32 i;
+	if (a < MM_LOW16) return 1;
+	for (i = 0; i < MREC->n; i++) if (a - MREC->x[i].log < mmu_mapped[i]) return 1;
 	return 0;
 }
 int vecs_ram_addr(u32 a) { return ram_addr(a); }          /* crash.c, diagrun.c */
 static u32 renders;
+u32 chip_mask = 0x001FFFFEu;
 volatile u32 frames_c, ticks_c;
 
 /* Real-Mac handoff block written by the boot loader (boot/stage2.c) at $F7F000, in cart space that
@@ -190,7 +198,7 @@ static u32 be32(const u8 *p) { return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((
 
 static void bootinfo(void)
 {
-	const u8 *p = (const u8 *)0x01000000;
+	const u8 *p = (const u8 *)MM_BOOTINFO;          /* vecs_early's copy (qemu's at $1000000 is fast RAM now) */
 	int n;
 	for (n = 0; n < 64; n++) {
 		u16 tag = (u16)((p[0] << 8) | p[1]), size = (u16)((p[2] << 8) | p[3]);
@@ -426,21 +434,23 @@ static u32 via_elapsed(void)
  * on VBR 0 when a program reads the custom page (chip.c acc_fault_c), possibly with interrupts
  * masked for longer than a tick. The tick's own state is left as it is. */
 /* Copper writes to INTREQ ($09C; HRM "Copper": the copper writes registers $80 and up, and a MOVE
- * to INTREQ is how a copper list raises COPER or signals a program). The display model runs the list
+ * to INTREQ is how a copper list raises COPER or signals a program), and to INTENA ($09A) and
+ * DMACON ($096), which programs switch from their list at a line. The display model runs the list
  * once per frame (copper_run); these moves take effect when the beam reaches their line: in the tick
  * as the line count passes them (ci_apply), and on VBR 0 when a program reads the custom page with
  * interrupts masked (beam_live). WHDLoad restores the display through a copper list that ends with
  * MOVE $8004,INTREQ and waits for that bit at IPL 7. */
 #define MAXCI 16
-static u16 ci_line[MAXCI], ci_val[MAXCI];
+static u16 ci_line[MAXCI], ci_val[MAXCI], ci_reg[MAXCI];
 static int ci_n, ci_next;
 static u32 ci_lc = 1;                 /* COP1LC of the list the moves come from (1: none parsed) */
 static void ci_apply(u32 v)
 {
 	int any = 0;
 	if (!((dmacon & 0x0280) == 0x0280)) return;  /* DMAEN + COPEN */
-	while (ci_next < ci_n && ci_line[ci_next] <= v) {
-		u16 w = ci_val[ci_next++];
+	while (ci_next < ci_n && ci_line[ci_next] <= v && (dmacon & 0x0280) == 0x0280) {
+		u16 w = ci_val[ci_next], r = ci_reg[ci_next++];
+		if (r != 0x09C) { custom_write(r, w); continue; }      /* INTENA, DMACON: as a CPU write */
 		intreq = (w & 0x8000) ? (u16)(intreq | (w & 0x7FFF)) : (u16)(intreq & ~w);
 		any = 1;
 	}
@@ -469,6 +479,38 @@ static void heartbeat(u32 pc, u32 ipl);
 static int fv_seen;
 static volatile u8 in_render, render_due;
 static u16 render_wait;
+
+/* Amiga levels (HRM): 0-2 -> 1, 3 -> 2, 4-6 -> 3, 7-10 -> 4, 11-12 -> 5, 13 (EXTER) -> 6, run at 5
+ * here so the VIA tick (IPL 6) can always nest; alev: the level of the Amiga vector table's slot */
+static const u8 lev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5 };
+static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
+/* disp_sr, disp_vec, disp_prog for INTREQ bit b: the handler of its level in the Amiga vector table
+ * (vbr.c), exec's (IntVects, cart.S) or a program's own (entered as an autovector); b, or -1 */
+static int disp_set(int b)
+{
+	u32 slot = 24u + alev[b], h = vbr_get((int)slot);
+	static u32 said[8];
+	static u8 said_n;                          /* a program that switches handlers all the time: 16 lines */
+	disp_sr = (u16)(0x2000 | (lev[b] << 8));
+	disp_vec = (u16)(slot * 4);
+	disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
+	if (h & 1) return -1;                      /* no handler a CPU could enter */
+	if (disp_prog && said[alev[b]] != h) {
+		said[alev[b]] = h;
+		m68k_patch_handler(h);
+		if (said_n < 16) said_n++; else return b;
+		puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
+	}
+	return b;
+}
+/* INTREQ bit b into the Amiga side from another interrupt (serial.device's SCC interrupt, IPL 7, cart.S
+ * l6_disp): pending and enabled, its level above the interrupted ipl, not inside a tick (a tick
+ * dispatches at its end, and a redraw takes none) */
+int vecs_disp(int ipl, int b)
+{
+	if (in_tick || !(intena & 0x4000) || !((intreq & intena) >> b & 1) || lev[b] <= ipl) return -1;
+	return disp_set(b);
+}
 
 static int vecs_service1(int ipl, u32 pc, u32 fv);
 /* VPOSR LOF (bit 15): Agnus toggles it at each frame while BPLCON0 LACE (bit 2) is set (HRM
@@ -563,7 +605,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 
 		vpos_c += lines;
 		while (vpos_c >= 312) {
-			ci_apply(311);                             /* the rest of the frame's copper INTREQ moves */
+			ci_apply(311);                             /* the rest of the frame's copper moves */
 			ci_next = 0;
 			vpos_c -= 312;
 			frames_c++;
@@ -582,13 +624,14 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		 * or one frame (80 ticks) later at the latest. */
 		if (render_due && !in_render &&
 		    ((ipl < 3 && !((intreq & intena & 0x0020) && (intena & 0x4000))) || ++render_wait > 80)) {
-			/* Draw at IPL 5, not 6: VIA1 ticks and ADB bytes (IPL 6) nest during a long redraw, so
-			 * time and input keep going; in_render stops a nested tick from rendering. No Amiga
-			 * interrupt is dispatched meanwhile (dispatch needs a level above the interrupted IPL 5). */
+			/* Draw at IPL 3, not 6: VIA1 ticks and ADB bytes (IPL 6), the sound chip (5) and the SCC
+			 * receive interrupt (4) nest during a long redraw, so time, input and serial input keep
+			 * going; in_render stops a nested tick from rendering. No Amiga interrupt is dispatched
+			 * meanwhile (vecs_service1 and serial.device's interrupt check in_render). */
 			u16 t0 = t2_now();
 			render_due = 0;
 			in_render = 1;
-			__asm__ volatile ("move.w #0x2500,%%sr" ::: "memory", "cc");
+			__asm__ volatile ("move.w #0x2300,%%sr" ::: "memory", "cc");
 			vecs_render();
 			__asm__ volatile ("move.w #0x2600,%%sr" ::: "memory", "cc");
 			in_render = 0;
@@ -637,11 +680,8 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	if (pend_a) intreq |= 0x0008;
 	if (pend_b) intreq |= 0x2000;
 	CW(0x01E) = intreq;
-	if (!(intena & 0x4000)) return -1;
+	if (!(intena & 0x4000) || in_render) return -1;     /* nested in a redraw (IPL 3): after it */
 	{
-		/* Amiga levels (HRM): 0-2 -> 1, 3 -> 2, 4-6 -> 3, 7-10 -> 4, 11-12 -> 5, 13 (EXTER) -> 6, run at 5
-		 * here so the VIA tick (IPL 6) can always nest. Deliver the highest level above the IPL. */
-		static const u8 lev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5 };
 		static const u8 order[14] = { 13, 12, 11, 10, 9, 8, 7, 5, 6, 4, 3, 2, 1, 0 };
 		static int last_bit = -1;
 		static u32 same_c;
@@ -666,26 +706,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 				if (b == 3 && pend_a && deliv_a < 255) deliv_a++;
 				if (b == 13 && pend_b && deliv_b < 255) deliv_b++;
 				if (b == 5) vbl_pend = 0;
-				disp_sr = (u16)(0x2000 | (lev[b] << 8));
-				{
-					/* the handler of the Amiga level in the Amiga vector table (vbr.c): exec's
-					 * (IntVects, cart.S), or a program's own (entered as an autovector) */
-					static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
-					u32 slot = 24u + alev[b], h = vbr_get((int)slot);
-					disp_vec = (u16)(slot * 4);
-					disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
-					if (h & 1) return -1;              /* no handler a CPU could enter */
-					{
-						static u32 said[8];
-						static u8 said_n;              /* a program that switches handlers all the time: 16 lines */
-						if (disp_prog && said[alev[b]] != h && said_n < 16) {
-							said[alev[b]] = h;
-							said_n++;
-							puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
-						}
-					}
-				}
-				return b;
+				return disp_set(b);
 			}
 		}
 	}
@@ -814,12 +835,122 @@ static void cart_state(void)
 	cart_restart = 1;
 }
 
+/* qemu -kernel bench, first start: qemu loaded the block at $F00000 and runs with the MMU off. The
+ * bootinfo goes into the handoff page (its RAM at $1000000 becomes fast RAM), the layout keeps the
+ * block where it is (memmap.h MMP_FIXED), and the boot tables at $F53000 map it at its own address. */
+static void kernel_layout(void)
+{
+	struct mm_par par;
+	struct mm_tab t;
+	u32 c[16], i;
+	int n = 0;
+	const u8 *p = (const u8 *)MM_BOOTINFO;
+	for (i = 0; i < 128; i++) {                     /* through a register: chkautoinc.py, memmap.h mm_slot */
+		u32 v = ((volatile u32 *)0x01000000)[i];
+		__asm__ volatile("" : "+d"(v));
+		((volatile u32 *)MM_BOOTINFO)[i] = v;
+	}
+	for (i = 0; i < 64 && p < (const u8 *)MM_BOOTINFO + 512; i++) {
+		u16 tag = (u16)((p[0] << 8) | p[1]), size = (u16)((p[2] << 8) | p[3]);
+		if (tag == 0 || size < 4) break;
+		if (tag == 0x0005 && n < 8) { c[2 * n] = be32(p + 4); c[2 * n + 1] = be32(p + 8); n++; }   /* BI_MEMCHUNK */
+		p += size;
+	}
+	par.chip = 0x00200000u; par.place = MMP_FIXED; par.arg = MM_BLOCK; par.rlo = 0; par.rhi = 0xFFFFFFFFu;
+	par.fb_lo = par.fb_hi = 0; par.p96 = 0;
+	if (mm_layout(MREC, c, n, &par)) { puts_("[vecs] no memory layout for this RAM\n"); return; }
+	for (i = MM_CUSTOM_CELLS; i < MM_BOOT_TAB; i += 4) *(volatile u32 *)i = 0;
+	MREC->boot_root = MM_BOOT_TAB;
+	mm_tab_init(&t, MM_BOOT_TAB, MM_BOOT_TAB, MM_FULL_TAB - MM_BOOT_TAB);
+	if (mm_build(&t, MREC, 0, 0, MM_CB)) { MREC->magic = 0; puts_("[vecs] boot tables do not fit\n"); return; }
+	mmu_boot(MM_BOOT_TAB);
+}
+
+/* A ColdReboot after the chip RAM size or the Picasso96 memory changed (Memory Options, HWINFO[17]
+ * bits 29-31, HWX[7] bits 0-2): the same
+ * RAM laid out again around the block where it is (memmap.h MMP_FIXED). The new boot tables are
+ * first built in the full tables' area, which nothing uses before resident init, and switched to;
+ * then in their own area, and switched to again: the tables in use are never written. Fast RAM moves,
+ * so floppy images kept across the ColdReboot are not kept (they come back from their SCSI disks). */
+/* the RAM layout's word of HWX (memmap.h MM_HWX7; 0 without HWX: the -kernel bench) */
+static u32 hwx7(void) { return *MM_HWX_MAGIC == 0x414F5358 ? *MM_HWX7 : 0; }
+static struct mm_rec relaid;
+static void relayout(u32 chip, u32 p96)
+{
+	struct mm_rec *r = MREC;
+	struct mm_par par;
+	struct mm_tab t;
+	u32 i;
+	if (p96) p96 += HWINFO[1] >= 4 && HWINFO[43] > HWINFO[3] ? HWINFO[43] - HWINFO[3] : MM_BLOCK_SIZE;   /* with the video RAM's share */
+	if (chip == r->chip && p96 == r->p96) return;
+	par.chip = chip; par.p96 = p96; par.place = MMP_FIXED; par.arg = r->block; par.rlo = r->rlo; par.rhi = r->rhi;
+	par.fb_lo = r->fb_lo; par.fb_hi = r->fb_hi;
+	if (mm_layout(&relaid, r->ck, (int)r->nck, &par)) { puts_("[vecs] chip RAM size does not fit this RAM: layout kept\n"); return; }
+	relaid.boot_root = MM_BPHYS(&relaid, MM_FULL_TAB);
+	mm_tab_init(&t, MM_FULL_TAB, relaid.boot_root, MM_TAB_END - MM_FULL_TAB);
+	if (mm_build(&t, &relaid, 0, 0, MM_CB)) return;
+	mmu_boot(relaid.boot_root);
+	relaid.boot_root = MM_BPHYS(&relaid, MM_BOOT_TAB);
+	mm_tab_init(&t, MM_BOOT_TAB, relaid.boot_root, MM_FULL_TAB - MM_BOOT_TAB);
+	mm_build(&t, &relaid, 0, 0, MM_CB);
+	for (i = 0; i < sizeof relaid / 4; i++) {        /* through a register: chkautoinc.py */
+		u32 v = ((u32 *)&relaid)[i];
+		__asm__ volatile("" : "+d"(v));
+		((volatile u32 *)r)[i] = v;
+	}
+	mmu_boot(r->boot_root);
+	*(volatile u32 *)0x00F7F400 = 0;                 /* floppy/drive.c FDINFO: no kept images */
+	if (!r->p96 && *MM_HWX_MAGIC == 0x414F5358) *MM_HWX7 &= ~MM_X7_P96;   /* no Picasso96 memory laid out: the setting with it */
+	puts_("[vecs] chip RAM "); dec_(chip >> 10); puts_(" KB, Picasso96 memory "); dec_(relaid.p96 >> 10); puts_(" KB: memory laid out again\n");
+}
+
+/* exec's cold start sizes chip RAM up to LOC_MEM_UPPER, 2 MB (coldstart.asm 862-879: a 16 KB step,
+ * "cmp.l #LOC_MEM_UPPER,a3"); above 2 MB the bound becomes the layout's chip RAM size. Below 2 MB the
+ * mirror ends the sizing (memmap.h). Found again patched at a ColdReboot. */
+static int patch_locmem(u32 chip)
+{
+	volatile u16 *p;
+	u32 top = chip > 0x00200000u ? chip : 0x00200000u;
+	for (p = (volatile u16 *)MM_KS; p < (volatile u16 *)(MM_KS + 0x2000); p++)
+		if (p[0] == 0x47EB && p[1] == 0x4000 && p[2] == 0xB7FC && p[3] >= 0x0020 && p[3] <= 0x0080 && p[4] == 0) {
+			p[3] = (u16)(top >> 16);
+			return 1;
+		}
+	return 0;
+}
+
+/* exec's TypeOfCPU sets DTT0 = $0000C040, DTT1 = ITT0 = ITT1 = $00FFC000 on a 68040 ("effectively
+ * turns off the MMU": exceptions.asm 518-530), which would leave the block at $F00000 and every
+ * other mapping of memmap.h behind: the four MOVECs become NOPs, so the TT registers stay as the
+ * boot tables set them. Runs before TypeOfCPU (the cartridge hook precedes it in ColdStart,
+ * coldstart.asm 437 and 845). The words are found again patched at a ColdReboot. 1 = done. */
+static int patch_ttregs(void)
+{
+	static const u16 pat[14] = { 0x223C, 0x0000, 0xC040, 0x4E7B, 0x1006, 0x223C, 0x00FF, 0xC000,
+	                             0x4E7B, 0x1007, 0x4E7B, 0x1004, 0x4E7B, 0x1005 };
+	volatile u16 *p;
+	int i;
+	for (p = (volatile u16 *)MM_KS; p < (volatile u16 *)(MM_KS + 0x80000 - 28); p++) {
+		for (i = 0; i < 14; i++) {
+			if (p[i] == pat[i]) continue;
+			if (pat[i] == 0x4E7B && p[i] == 0x4E71 && p[i + 1] == 0x4E71) { i++; continue; }
+			break;
+		}
+		if (i < 14) continue;
+		for (i = 0; i < 14; i++) if (pat[i] == 0x4E7B) { p[i] = 0x4E71; p[i + 1] = 0x4E71; i++; }
+		return 1;
+	}
+	return 0;
+}
+
 void vecs_early(void)
 {
-	/* MMU off and VBR 0 before anything else: cart_state rewrites the cartridge's data, whose
-	 * private vector table page (vbr.c) is write protected while the MMU is on */
-	__asm__ volatile("cpusha %%bc\n\tmoveq #0, %%d0\n\tmovec %%d0, %%tc\n\tpflusha\n\tmovec %%d0, %%vbr"
-	                 ::: "d0", "memory");
+	/* the boot tables (memmap.h) and VBR 0 before anything else: cart_state rewrites the cartridge's
+	 * data, whose private vector table page (vbr.c) is write protected under the full tables. At a
+	 * cold start from the loader they are on already; the -kernel bench's first start runs with the
+	 * MMU off (kernel_layout, below). */
+	if (MREC->magic == MM_MAGIC) mmu_boot(MREC->boot_root);
+	__asm__ volatile("cpusha %%bc\n\tmoveq #0, %%d0\n\tmovec %%d0, %%vbr" ::: "d0", "memory");
 	cart_state();
 	if (HWINFO[0] == HW_MAGIC) {     /* real Mac: the loader set up the SCC (9600 8N1, both ports) */
 		have_hw = 1;
@@ -835,14 +966,16 @@ void vecs_early(void)
 	}
 	{
 		int n;
-		/* Start exec the way a cold boot does: MMU off (custom-chip writes are trapped only from
-		 * vecs_init's mmu_on), VBR 0. ColdReboot's RESET instruction leaves both as they were: the MMU
-		 * on, so exec's first INTENA/DMACON writes fault through vector 2 before exec has set any
-		 * vector, and the VBR on a RAM copy of the table (startup moves it there, with 68040.library's
-		 * FPU handlers). After a crash that wrote over low memory or that RAM, each such fault went
+		/* Start exec the way a cold boot does: on the boot tables (no write protection: custom-chip
+		 * writes are trapped only from vecs_init's mmu_enable), VBR 0 (above). ColdReboot's RESET
+		 * instruction leaves the MMU and VBR as they were; with the full tables exec's first
+		 * INTENA/DMACON writes would fault through vector 2 before exec has set any vector, and the
+		 * VBR would point at a RAM copy of the table (startup moves it there, with 68040.library's FPU
+		 * handlers). After a crash that wrote over low memory or that RAM, each such fault went
 		 * through garbage: a reboot loop, or a double fault that halts the CPU. */
-		__asm__ volatile("cpusha %%bc\n\tmoveq #0, %%d0\n\tmovec %%d0, %%tc\n\tpflusha\n\tmovec %%d0, %%vbr"
-		                 ::: "d0", "memory");
+		if (MREC->magic != MM_MAGIC) kernel_layout();
+		else if (have_hw) relayout(mm_chip_bytes(HWINFO[17] >> MM_CHIP_SHIFT), mm_p96_bytes(hwx7() & MM_X7_P96));
+		if (!patch_locmem(MREC->chip)) puts_("[vecs] chip RAM sizing not found\n");
 		/* and the VIAs quiet, as the loader hands them over: else the cartridge's VIA1 tick (level 6)
 		 * keeps interrupting exec's own level-6 handler, which cannot clear it, before vecs_init */
 		{
@@ -859,11 +992,16 @@ void vecs_early(void)
 			(void)ASC[0x804];
 		}
 		if (romdev_patch) romdev_patch();
+		cpu_rom_restore();       /* CPU Options: exec's AttnFlags reads as Kickstart has them (m68k.c) */
 		if (patch_goaway()) puts_("[vecs] ColdReboot/CrashReset: IPL 7, data cache pushed and off before RESET\n");
-		if (have_hw && HWINFO[1] >= 3) {
-			u32 lim = HWINFO[18];
+		if (!patch_ttregs()) puts_("[vecs] TypeOfCPU's TT register setup not found\n");
+		{
+			/* exec sizes no more of $C00000 than the layout put RAM behind (memmap.h), nor more than
+			 * the boot settings' fast RAM limit */
+			u32 lim = have_hw && HWINFO[1] >= 3 ? HWINFO[18] : 0xFFFFFFFFu;
+			if (lim > MREC->ext) lim = MREC->ext;
 			if (!patch_extmem(lim)) puts_("[vecs] $C00000 memory sizing not found: the fast RAM limit cannot cover it\n");
-			else if (lim == 0) puts_("[vecs] Chip Only: exec's $C00000 memory sizing skipped\n");
+			else if (lim == 0) puts_("[vecs] no $C00000 memory: exec's sizing skipped\n");
 			else if (lim < EXT_HI - EXT_LO) { puts_("[vecs] exec's $C00000 memory sizing up to $"); hex(EXT_LO + lim / EXT_BLOCK * EXT_BLOCK, 8); puts_("\n"); }
 		}
 		ks_checksum();
@@ -873,7 +1011,7 @@ void vecs_early(void)
 }
 
 /* ---- diagnostics: exceptions, Alert(), Mac interrupts, heartbeat ---- */
-extern void exc_hook(void), movec_hook(void), alert_hook(void), macirq_hook(void), l5_handler(void), super_flush(void), super_dtt1(u32 v), super_vbr(u32 v);
+extern void exc_hook(void), movec_hook(void), alert_hook(void), macirq_hook(void), scc_irq(void), l5_handler(void), super_flush(void), super_vbr(u32 v);
 extern u32 alert_orig, super_orig, super_probe_c;
 extern void super_hook(void);
 static u32 exc_count, macirq_count[8];
@@ -893,10 +1031,14 @@ u32 exc_report(u32 frame)
 {
 	u16 sr = *(volatile u16 *)frame, fv = *(volatile u16 *)(frame + 6);
 	u32 pc = *(volatile u32 *)(frame + 2), v = (fv & 0xfff) >> 2;
+	{
+		int c = m68k_compat(frame, v);                 /* 68000 compatibility (m68k.c) */
+		if (c >= 0) return (u32)c;
+	}
 	/* exec Supervisor() raises a privilege violation on purpose at "ori.w #$2000,sr" (007C 2000) */
 	if (v == 8 && ram_addr(pc) && *(volatile u32 *)pc == 0x007C2000) return vbr_get(8);
 	/* reported while the Amiga table holds exec's handler: a program's own handler expects it */
-	if (vbr_get((int)(v & 255)) == vbr_exec_tab[v & 255] && exc_count++ < 32) {
+	if (m68k_handler((int)(v & 255)) == vbr_exec_tab[v & 255] && exc_count++ < 32) {
 		u32 eb = *(volatile u32 *)4;
 		puts_("[exc] vector "); hex(v, 2); puts_(" sr "); hex(sr, 4); puts_(" pc "); hex(pc, 8);
 		puts_(" fmt "); hex(fv >> 12, 1);
@@ -904,8 +1046,8 @@ u32 exc_report(u32 frame)
 		if (eb && ram_addr(eb)) { puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114)); }
 		puts_("\n");
 	}
-	if (vbr_get((int)(v & 255)) == vbr_exec_tab[v & 255]) crash_exc(frame, v);   /* crash.c: the crash report */
-	return vbr_get((int)(v & 255));
+	if (m68k_handler((int)(v & 255)) == vbr_exec_tab[v & 255]) crash_exc(frame, v);   /* crash.c: the crash report */
+	return m68k_handler((int)(v & 255));               /* the Amiga table's, or a 68000 program's at 0 (m68k.c) */
 }
 
 void alert_report(u32 num, u32 caller)
@@ -937,6 +1079,17 @@ void macirq_report(u32 fv)
 	if (lvl == 2) { volatile u8 *v2 = (volatile u8 *)HWINFO[10]; v2[0x1C00] = 0x7f; v2[0x1A00] = 0x7f; }
 	if (lvl == 3) sonic_quiet();
 	if (lvl == 4) { volatile u8 *c = (volatile u8 *)(scc + 2); *c = 9; *c = 0; *c = 0; *c = 0x38; }  /* MIE off, reset IUS */
+}
+
+/* Mac level 4, the SCC (cart.S scc_irq, IPL 7; ipl = the interrupted code's): serial.device's receive
+ * interrupt; without it, silenced as the other Mac levels. Returns an INTREQ bit to dispatch, or -1. */
+extern int macser_irq(int ipl) __attribute__((weak));
+int scc_service(int ipl)
+{
+	if (macirq_count[4]++ == 0) puts_("[vecs] Mac interrupt at level 4 (first; SCC)\n");
+	if (macser_irq) return macser_irq(ipl);
+	{ volatile u8 *c = (volatile u8 *)(scc + 2); *c = 9; *c = 0; *c = 0; *c = 0x38; }  /* MIE off, reset IUS */
+	return -1;
 }
 
 static void heartbeat(u32 pc, u32 ipl)
@@ -978,7 +1131,8 @@ static void install_diag(void)
 	for (i = 0; i < sizeof vecs; i++) vbr_set(vecs[i], (u32)exc_hook);
 	vbr_set(4, (u32)movec_hook);     /* illegal instruction: the rerouted MOVEC VBR first (vbr.c vbr_movec) */
 	if (have_hw)                     /* levels 2-4 are Mac devices here; Amiga levels come from l6_handler */
-		for (i = 26; i <= 28; i++) vbr_set((int)i, (u32)macirq_hook);
+		for (i = 26; i <= 27; i++) vbr_set((int)i, (u32)macirq_hook);
+	vbr_set(28, (u32)scc_irq);       /* level 4: the SCC (both boot paths; serial.device) */
 	vbr_set(29, (u32)l5_handler);    /* level 5: the sound chip (both boot paths) */
 	if (eb && ram_addr(eb) && *(volatile u16 *)(eb - 108) == 0x4EF9) {   /* Alert LVO -108: JMP abs.l */
 		alert_orig = *(volatile u32 *)(eb - 106);
@@ -988,6 +1142,7 @@ static void install_diag(void)
 		super_orig = *(volatile u32 *)(eb - 28);
 		*(volatile u32 *)(eb - 28) = (u32)super_hook;
 	}
+	if (eb && ram_addr(eb)) cpu_apply(eb);   /* CPU Options: AttnFlags, CacheControl (m68k.c) */
 	super_flush();
 	super_vbr((u32)vbr_tab);
 }
@@ -995,12 +1150,12 @@ static void install_diag(void)
 
 /* ---- fast RAM ----
  * A real Amiga gets memory beyond chip RAM from autoconfig boards; the Mac has none, so exec only
- * finds the 2 MB chip RAM at 0 (and Mac RAM at $C00000 as "slow" RAM). Every RAM chunk (ck[], mapped
- * by mmu_enable) minus the reserved ranges goes on exec's list as MEMF_FAST|MEMF_PUBLIC, priority 0
- * (above chip -10), one AddMemList (LVO -618: d0 size, d1 attributes, d2 pri, a0 base, a1 name) per
- * contiguous range. Reserved: chip RAM $0-$1FFFFF, $A00000-$FFFFFF (loader-zeroed: CIA cells, slow
- * RAM, custom page, autoconfig space, cartridge, MMU tables, handoff, Kickstart image), the
- * framebuffer if it is in RAM, and every MemHeader exec already has (header through mh_Upper). */
+ * finds the chip RAM at 0 (and the layout's $C00000 memory as "slow" RAM). Every fast RAM range of
+ * the layout (memmap.h, as far as the full tables map it: chip.c mmu_mapped) minus the reserved
+ * ranges goes on exec's list as MEMF_FAST|MEMF_PUBLIC, priority 0 (above chip -10), one AddMemList
+ * (LVO -618: d0 size, d1 attributes, d2 pri, a0 base, a1 name) per contiguous range. Reserved: every
+ * MemHeader exec already has (header through mh_Upper) and the floppy images kept across a
+ * ColdReboot. */
 #ifdef RELEASE
 static const char fast_name[] = "Fast Memory";
 #else
@@ -1010,10 +1165,14 @@ static const char fast_name[] = "aos31mac68k fast memory";
 static u32 res_lo[MAXRES], res_hi[MAXRES];
 static int res_n;
 static void res_add(u32 lo, u32 hi) { if (hi > lo && res_n < MAXRES) { res_lo[res_n] = lo; res_hi[res_n] = hi; res_n++; } }
-static int ram_mapped(u32 lo, u32 hi)            /* [lo, hi) lies in one mapped RAM chunk */
+/* contiguous logical fast RAM ranges (merged extents of the layout, as mapped) */
+#define MAXFR 8
+static u32 fr_lo[MAXFR], fr_hi[MAXFR];
+static int fr_n;
+static int ram_mapped(u32 lo, u32 hi)            /* [lo, hi) lies in one mapped fast RAM range */
 {
 	int i;
-	for (i = 0; i < ck_n; i++) if (lo >= ck[2 * i] && hi <= ck[2 * i] + ck[2 * i + 1] && hi > lo) return 1;
+	for (i = 0; i < fr_n; i++) if (lo >= fr_lo[i] && hi <= fr_hi[i] && hi > lo) return 1;
 	return 0;
 }
 #ifndef RELEASE
@@ -1031,14 +1190,18 @@ static void add_mem(u32 lo, u32 size)
 }
 /* Memory figures for the Early Startup Control's Memory Options page (cart/bootmenu/bootmenu.c reads
  * them in the same layout): the RAM ranges the Mac reported and the part of each the MMU maps, the
- * framebuffer if it lies in RAM, and every range fast RAM may take (lo, hi) with the bytes added from
- * lo under the boot settings' limit; entry 0 is exec's $C00000 memory. */
+ * framebuffer if it lies in RAM, every range fast RAM may take (lo, hi; logical) with the bytes added
+ * from lo under the boot settings' limit (entry 0 is exec's $C00000 memory), and the parts of the
+ * physical RAM by address (part_lo, part_hi, part_kind MI_*). */
 #define MI_MAX 16
+#define MI_PARTS 32
+enum { MI_CHIP = 1, MI_FAST, MI_NOTUSED, MI_EXTENSION, MI_MMU, MI_HANDOFF, MI_KICKSTART, MI_FB, MI_NOTMAPPED, MI_P96 };
 struct mem_info {
 	u32 ram_n, ram_lo[MAXCK], ram_sz[MAXCK], ram_map[MAXCK];
 	u32 fb_lo, fb_hi;
 	u32 n, lo[MI_MAX], hi[MI_MAX], used[MI_MAX];
 	u32 fast_max, fast_used;
+	u32 part_n, part_lo[MI_PARTS], part_hi[MI_PARTS], part_kind[MI_PARTS];
 };
 struct mem_info mem_info;
 static void mi_add(u32 lo, u32 hi, u32 used)
@@ -1048,55 +1211,89 @@ static void mi_add(u32 lo, u32 hi, u32 used)
 	m->fast_max += hi - lo;
 	m->fast_used += used;
 }
-static int in_chunk(u32 lo, u32 hi)
+static void mi_part(u32 lo, u32 hi, u32 kind)
 {
-	int i;
-	for (i = 0; i < ck_n; i++) if (lo >= ck[2 * i] && hi - ck[2 * i] <= ck[2 * i + 1]) return 1;
-	return 0;
+	struct mem_info *m = &mem_info;
+	if (hi > lo && m->part_n < MI_PARTS) { m->part_lo[m->part_n] = lo; m->part_hi[m->part_n] = hi; m->part_kind[m->part_n] = kind; m->part_n++; }
+}
+/* logical [lo, hi) of fast RAM: its physical pieces as parts of kind k */
+static void mi_phys(u32 lo, u32 hi, u32 k)
+{
+	u32 i;
+	for (i = 0; i < MREC->n; i++) {
+		const struct mm_ext *x = &MREC->x[i];
+		u32 s = x->log, e = x->log + mmu_mapped[i];
+		if ((x->kind != MMX_FAST && x->kind != MMX_EXT) || e <= lo || s >= hi) continue;
+		if (s < lo) s = lo;
+		if (e > hi) e = hi;
+		mi_part(x->phys + (s - x->log), x->phys + (e - x->log), k);
+	}
+}
+/* the physical parts that are not chip, block, frame buffer or fast RAM: RAM the layout leaves alone
+ * (outside the region, or past the table room) */
+static void mi_unmapped(void)
+{
+	struct mem_info *m = &mem_info;
+	u32 c, n = m->part_n, i, a, e;
+	for (c = 0; c < m->ram_n; c++) {
+		a = m->ram_lo[c]; e = a + m->ram_sz[c];
+		while (a < e) {
+			u32 next = e;
+			int in = 0;
+			for (i = 0; i < n; i++) {
+				if (a >= m->part_lo[i] && a < m->part_hi[i]) { a = m->part_hi[i]; in = 1; break; }
+				if (m->part_lo[i] > a && m->part_lo[i] < next) next = m->part_lo[i];
+			}
+			if (in) continue;
+			mi_part(a, next, MI_NOTMAPPED);
+			a = next;
+		}
+	}
 }
 static void add_fast_ram(void)
 {
-	u32 eb = *(volatile u32 *)4, n, total = 0, have = 0, ext, a;
-	int i, k, ranges = 0;
+	const struct mm_rec *r = MREC;
+	u32 eb = *(volatile u32 *)4, n, total = 0, ext, a, i, b = r->block;
+	int k, ranges = 0;
 	ext = *(volatile u32 *)(eb + 0x4E);              /* MaxExtMem: end of exec's own $C00000 memory, 0 = none */
 	ext = ext > EXT_LO ? ext - EXT_LO : 0;
 	total = ext;                                     /* the boot settings' limit counts it (patch_extmem) */
-	mem_info.n = 0; mem_info.fast_max = 0; mem_info.fast_used = 0;
-	/* the blocks of $C00000-$DBFFFF that are RAM: what sizeExtMem takes with no limit */
-	for (a = EXT_LO; a < EXT_HI && in_chunk(a, a + EXT_BLOCK); a += EXT_BLOCK) ;
-	if (a > EXT_LO || ext) mi_add(EXT_LO, a > EXT_LO + ext ? a : EXT_LO + ext, ext);
-	res_n = 0;
-	res_add(0, 0x00200000);
-	res_add(0x00A00000, 0x01000000);
-	mem_info.fb_lo = mem_info.fb_hi = 0;
-	if (fb && fb < 0x40000000) {
-		res_add(fb, fb + fbrow * fbh);
-		if (ram_addr(fb)) { mem_info.fb_lo = fb; mem_info.fb_hi = fb + fbrow * fbh; }
+	mem_info.n = 0; mem_info.fast_max = 0; mem_info.fast_used = 0; mem_info.part_n = 0;
+	if (r->ext || ext) mi_add(EXT_LO, EXT_LO + (r->ext > ext ? r->ext : ext), ext);
+	/* the logical fast RAM ranges: extents merged where their logical addresses meet */
+	fr_n = 0;
+	for (i = 0; i < r->n; i++) {
+		const struct mm_ext *x = &r->x[i];
+		if (x->kind != MMX_FAST || !mmu_mapped[i]) continue;
+		if (fr_n && fr_hi[fr_n - 1] == x->log) fr_hi[fr_n - 1] += mmu_mapped[i];
+		else if (fr_n < MAXFR) { fr_lo[fr_n] = x->log; fr_hi[fr_n] = x->log + mmu_mapped[i]; fr_n++; }
 	}
+	res_n = 0;
 	for (n = *(volatile u32 *)(eb + 322); n && *(volatile u32 *)n; n = *(volatile u32 *)n) {   /* MemList */
 		u32 lo = *(volatile u32 *)(n + 20), hi = *(volatile u32 *)(n + 24);                /* mh_Lower, mh_Upper */
 		res_add(n < lo ? n : lo, hi);
 	}
 	if (fd_reserve) fd_reserve(ram_mapped, res_add);      /* floppy images kept across a ColdReboot */
-	for (i = 0; i < ck_n; i++) {
-		u32 e = ck[2 * i] + ck[2 * i + 1];
-		a = ck[2 * i];
-		have += ck[2 * i + 1];
+	for (k = 0; k < fr_n; k++) {
+		u32 e = fr_hi[k];
+		a = fr_lo[k];
 		while (a < e) {
 			u32 end = e, lo, hi, take;
-			int in = 0;
-			for (k = 0; k < res_n; k++) {
-				if (a >= res_lo[k] && a < res_hi[k]) { a = res_hi[k]; in = 1; break; }
-				if (res_lo[k] > a && res_lo[k] < end) end = res_lo[k];
+			int in = 0, j;
+			for (j = 0; j < res_n; j++) {
+				if (a >= res_lo[j] && a < res_hi[j]) { a = res_hi[j]; in = 1; break; }
+				if (res_lo[j] > a && res_lo[j] < end) end = res_lo[j];
 			}
 			if (in) continue;
 			lo = (a + 15) & ~15u; hi = end & ~15u;
 			if (hi > lo && hi - lo >= 0x1000) {
 				take = hi - lo;
-				if (total >= fast_limit) take = 0;
+				if (total >= fast_limit || (mmu_a24 && lo >= MM_LOW16)) take = 0;   /* 24-bit: user mode cannot reach it */
 				else if (take > fast_limit - total) take = (fast_limit - total) & ~0xFFFu;   /* boot settings cap */
 				if (take < 0x1000) take = 0;
 				mi_add(lo, hi, take);
+				mi_phys(lo, lo + take, MI_FAST);
+				mi_phys(lo + take, hi, MI_NOTUSED);
 				if (take) {
 					add_mem(lo, take);
 					puts_("[vecs] fast RAM $"); hex(lo, 8); puts_("-$"); hex(lo + take - 1, 8); puts_(" ("); dec_(take >> 10); puts_(" KB)\n");
@@ -1106,8 +1303,31 @@ static void add_fast_ram(void)
 			a = end;
 		}
 	}
-	puts_("[vecs] RAM summary: "); dec_((u32)ck_n); puts_(" chunk(s), "); dec_(have >> 20); puts_(" MB mapped (RAM size ");
-	dec_(ram_size >> 20); puts_(" MB); "); dec_((u32)ranges); puts_(" fast range(s) added, fast RAM total ");
+	/* the physical parts: chip RAM, the block, the frame buffer, exec's $C00000 memory */
+	for (i = 0; i < r->n; i++)
+		if (r->x[i].kind == MMX_CHIP) mi_part(r->x[i].phys, r->x[i].phys + r->x[i].len, MI_CHIP);
+		else if (r->x[i].kind == MMX_FB) mi_part(r->x[i].phys, r->x[i].phys + r->x[i].len, MI_FB);
+		else if (r->x[i].kind == MMX_P96) mi_part(r->x[i].phys, r->x[i].phys + mmu_mapped[i], MI_P96);
+	mi_part(b, MM_BPHYS(r, MM_BOOT_TAB), MI_EXTENSION);
+	mi_part(MM_BPHYS(r, MM_BOOT_TAB), MM_BPHYS(r, MM_HANDOFF), MI_MMU);
+	mi_part(MM_BPHYS(r, MM_HANDOFF), MM_BPHYS(r, MM_KS), MI_HANDOFF);
+	mi_part(MM_BPHYS(r, MM_KS), b + MM_BLOCK_SIZE, MI_KICKSTART);
+	mi_phys(EXT_LO, EXT_LO + ext, MI_FAST);
+	mi_phys(EXT_LO + ext, EXT_HI, MI_NOTUSED);
+	mi_unmapped();
+	for (i = 0; i < mem_info.ram_n; i++) {           /* bytes of each RAM range the tables map */
+		u32 lo = mem_info.ram_lo[i], hi = lo + mem_info.ram_sz[i], j, m = 0;
+		for (j = 0; j < mem_info.part_n; j++) {
+			u32 s = mem_info.part_lo[j], e = mem_info.part_hi[j];
+			if (mem_info.part_kind[j] == MI_NOTMAPPED) continue;
+			if (s < lo) s = lo;
+			if (e > hi) e = hi;
+			if (e > s) m += e - s;
+		}
+		mem_info.ram_map[i] = m;
+	}
+	puts_("[vecs] RAM summary: "); dec_((u32)ck_n); puts_(" range(s), "); dec_(ram_size >> 20); puts_(" MB; block at $");
+	hex(b, 8); puts_(", chip RAM "); dec_(r->chip >> 10); puts_(" KB (exec: "); dec_(*(volatile u32 *)(eb + 0x3E) >> 10); puts_(" KB); "); dec_((u32)ranges); puts_(" fast range(s) added, fast RAM total ");
 	dec_(total >> 10); puts_(" KB");
 	if (ext) { puts_(" (with exec's $C00000 memory, "); dec_(ext >> 10); puts_(" KB)"); }
 	if (fast_limit != 0xFFFFFFFF) { puts_(" (boot settings: at most "); dec_(fast_limit >> 10); puts_(" KB)"); }
@@ -1128,6 +1348,7 @@ static void boot_settings(void)
 	if (!have_hw || HWINFO[1] < 3) return;
 	if (f & 3) chip_select((int)(f & 3) - 1);
 	fast_limit = HWINFO[18];
+	mmu_a24 = (hwx7() & MM_A24) != 0;
 	rtg_off = (f >> 8) & 1;
 	for (i = 0; i < JOY_N; i++) joy_keys[i] = (u8)(HWINFO[19 + i / 4] >> (24 - 8 * (i % 4)));
 	joy_layout = (u8)((f >> 12) & 3);
@@ -1148,6 +1369,7 @@ static void boot_settings(void)
 		if (x[0] == HWX_MAGIC && x[3] < PAULA_LEVELS) paula_level = (u8)x[3];
 		puts_(", Paula "); puts_(pl_name[paula_level & 3]); puts_("\n");
 	}
+	cpu_settings(f);
 }
 
 void vecs_init(void)
@@ -1165,9 +1387,6 @@ void vecs_init(void)
 	} else {
 		bootinfo();
 	}
-	/* exec sets DTT1 = $00FFC000 (cached, write-through, everything: exceptions.asm 538); make the
-	 * Mac I/O space above 16 MB non-cached serialized (CM=10, bits 6-5) like DTT0. */
-	super_dtt1(0x00FFC040);            /* resident init runs in user mode: go through Supervisor() */
 	puts_("[vecs] resident init: fb "); hex(fb, 8); puts_(" "); hex(fbw, 4); puts_("x"); hex(fbh, 4);
 	puts_(" depth "); hex(fbdepth, 2); puts_(" row "); hex(fbrow, 4); puts_(" scc "); hex(scc, 8); puts_("\n");
 	/* 8-bit built-in video (DAFB: qemu q800, Quadra 700/800/900/950, Centris/Quadra 610/650 by Gestalt
@@ -1189,6 +1408,12 @@ void vecs_init(void)
 	RTGINFO[8] = (u32)puts_; RTGINFO[9] = (u32)hex;
 #endif
 	RTGINFO[10] = have_hw && HWINFO[1] >= 4 ? HWINFO[43] : 0;
+	/* Picasso96 board memory in system RAM (memmap.h MM_P96_WIN; not with 24-bit addressing, whose
+	 * user mode cannot reach it): [11] its address, [12] its size; Mac.card then sets [13] to the
+	 * bitmap in front and [14] to its bytes, which chip.c rtg_shadow copies into the video RAM */
+	RTGINFO[11] = MREC->p96 && !mmu_a24 ? MM_P96_WIN : 0;
+	RTGINFO[12] = RTGINFO[11] ? MREC->p96 : 0;
+	RTGINFO[13] = 0; RTGINFO[14] = 0;
 	dx_fill();
 	RTGINFO[DX_SLOT] = (u32)&dx_tab;      /* diagnostic table (diag.h) */
 	RTGINFO[0] = rtg_off ? 0 : RTG_MAGIC;   /* boot settings "P96 off": Mac.card's FindCard finds no card */
@@ -1206,12 +1431,12 @@ void vecs_init(void)
 	CW(0x07C) = chip_aga ? 0x00F8 : chip_ecs ? 0xFFFC : 0x0009;     /* ECS Denise 8373: $FC (WinUAE DENISEID) */
 	if (chip_aga) { CW(0x106) = 0x0C00; CW(0x10C) = 0x0011; }
 	chip_init();
-	mem_info.ram_n = (u32)ck_n;      /* the ranges as reported, before mmu_enable may shorten the list */
+	mem_info.ram_n = (u32)ck_n;      /* the physical RAM ranges as reported */
 	for (i = 0; i < (u32)ck_n; i++) { mem_info.ram_lo[i] = ck[2 * i]; mem_info.ram_sz[i] = ck[2 * i + 1]; }
-	ck_n = mmu_enable(ck, ck_n);   /* custom page read-only from here; writes trap into custom_write() */
-	for (i = 0; i < mem_info.ram_n; i++) mem_info.ram_map[i] = i < (u32)ck_n ? ck[2 * i + 1] : 0;
+	if (MREC->chip > 0x00200000u) chip_mask = MREC->chip - 2;
+	mmu_enable();                  /* full tables: custom page read-only from here; writes trap into custom_write() */
 	puts_("[vecs] MMU on: custom-chip writes trapped (D2), blitter emulated\n");
-	add_fast_ram();                /* RAM chunks are mapped now */
+	add_fast_ram();                /* fast RAM is mapped now */
 	joy_hook();                    /* joystick layer: lowlevel.library ReadJoyPort (adb.c) */
 	vbr_set(30, (u32)l6_handler);            /* level-6 autovector (VIA1 in GLUE A/UX mode) */
 	if (have_hw) vbr_set(25, (u32)l6_handler);   /* level 1: VIA1 if GLUE stayed in classic mode */
@@ -1330,13 +1555,13 @@ static u32 cop_c2;
 
 static u32 copper_run(void)
 {
-	u32 pc = CRL(0x080) & 0x001FFFFE, c1 = pc, c2 = CRL(0x084) & 0x001FFFFE, n = 0, steps = 0;
+	u32 pc = CRL(0x080) & chip_mask, c1 = pc, c2 = CRL(0x084) & chip_mask, n = 0, steps = 0;
 	u16 line = 0;
 	int hi = 0;
 	/* the same list as before keeps the frame's progress (its earlier moves were applied already) */
 	if (ci_lc != CRL(0x080)) ci_next = 0;
 	ci_n = 0; ci_lc = CRL(0x080);
-	while (steps++ < 8192 && n < MAXEV && pc && pc < 0x00200000) {
+	while (steps++ < 8192 && n < MAXEV && pc && pc <= chip_mask) {
 		u16 a = *(volatile u16 *)pc, b = *(volatile u16 *)(pc + 2);
 		pc += 4;
 		if (!(a & 1)) {
@@ -1347,7 +1572,7 @@ static u32 copper_run(void)
 			if (reg == 0x082) c1 = (c1 & 0xFFFF0000) | b;
 			if (reg == 0x084) c2 = (c2 & 0xFFFF) | ((u32)b << 16);
 			if (reg == 0x086) c2 = (c2 & 0xFFFF0000) | b;
-			if (reg == 0x09C && ci_n < MAXCI) { ci_line[ci_n] = line; ci_val[ci_n] = b; ci_n++; }
+			if ((reg == 0x09C || reg == 0x09A || reg == 0x096) && ci_n < MAXCI) { ci_line[ci_n] = line; ci_val[ci_n] = b; ci_reg[ci_n] = reg; ci_n++; }
 			ev[n].line = line; ev[n].reg = reg; ev[n].val = b; n++;
 		} else if (!(b & 1)) {
 			u16 v = (u16)((a >> 8) & 0xFF), L;
@@ -1529,7 +1754,7 @@ static int short_field(u32 cop1, u32 cop2)
 	l = *(volatile u32 *)(v + 8);                       /* SHFCprList */
 	if (!l || !ram_addr(l)) return 0;
 	l = *(volatile u32 *)(l + 4);                       /* ->start */
-	return l && ((cop2 & 0x001FFFFE) == (l & 0x001FFFFE) || (cop1 & 0x001FFFFE) == (l & 0x001FFFFE));
+	return l && ((cop2 & chip_mask) == (l & chip_mask) || (cop1 & chip_mask) == (l & chip_mask));
 }
 
 static int nplanes(u16 c0)                       /* BPLCON0 BPU; AGA: BPU3 (bit 4) alone = 8 planes */
@@ -1659,7 +1884,7 @@ void vecs_render(void)
 	 * when it is switched back out, force one full redraw (background fill and CLUT included). */
 	{
 		static u32 rtg_was;
-		if (RTGINFO[6]) { rtg_was = 1; return; }
+		if (RTGINFO[6]) { rtg_shadow(!rtg_was); rtg_was = 1; return; }
 		if (rtg_was) { rtg_was = 0; last_sig = 0; lastbg = 0xffffffff; clut_valid = 0; }   /* new signature -> full redraw */
 	}
 
@@ -1888,7 +2113,7 @@ void vecs_render(void)
 		if (lsig != spr_lsig[y]) { draw = 1; spr_lsig[y] = lsig; }
 		if (!draw)
 			for (p = 0; p < (u32)planes && !draw; p++) {
-				u32 a = pt[p] & 0x001FFFFE, b = a + (u32)words * 2, k;
+				u32 a = pt[p] & chip_mask, b = a + (u32)words * 2, k;
 				if (ys == 2) { u32 bpr = (u32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2; if (shf) a -= bpr; else b += bpr; }
 				for (k = 0; k < (u32)nd; k++) if (a < dhi[k] && b > dlo[k]) { draw = 1; break; }
 			}
@@ -1932,7 +2157,7 @@ void vecs_render(void)
 					for (p = 0; p < (u32)planes; p++) {
 						s32 bpr = (s32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2;
 						s32 off = nh == 1 ? 0 : shf ? (half ? 0 : -bpr) : (half ? bpr : 0);
-						base[p] = (pt[p] + (u32)off) & 0x001FFFFE;
+						base[p] = (pt[p] + (u32)off) & chip_mask;
 					}
 					if (skip2 == skip || planes < 2) c2p_line(raw32, base, 0, 1, planes, n8, x32);
 					else {

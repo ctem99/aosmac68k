@@ -150,15 +150,15 @@ static void mmu(void)
 	pg = tc & 0x4000 ? 8192 : 4096;
 	np = tc & 0x4000 ? 32 : 64;
 	for (ri = 0; ri < 128; ri++) {
-		u32 rd = safe_rd(urp + ri * 4, 4);
+		u32 rd = safe_rd(TAB_LOG(urp) + ri * 4, 4);
 		if (safe_fault) { notdone(S_NOT_READ, S_MM_O, T(S_R_FAULT)); return; }
 		if (!(rd & 2)) continue;
 		for (pi = 0; pi < 128; pi++) {
-			u32 pd = safe_rd((rd & 0xFFFFFE00) + pi * 4, 4);
+			u32 pd = safe_rd(TAB_LOG(rd & 0xFFFFFE00) + pi * 4, 4);
 			if (!(pd & 2)) continue;
 			for (gi = 0; gi < np; gi++) {
-				u32 la = (ri << 25) | (pi << 18) | (gi * pg), d = safe_rd((pd & (pg == 4096 ? 0xFFFFFF00 : 0xFFFFFF80)) + gi * 4, 4), attr, ind = 0;
-				if ((d & 3) == 2) { d = safe_rd(d & 0xFFFFFFFC, 4); ind = 1; }
+				u32 la = (ri << 25) | (pi << 18) | (gi * pg), d = safe_rd(TAB_LOG(pd & (pg == 4096 ? 0xFFFFFF00 : 0xFFFFFF80)) + gi * 4, 4), attr, ind = 0;
+				if ((d & 3) == 2) { d = safe_rd(TAB_LOG(d & 0xFFFFFFFC), 4); ind = 1; }
 				if (!(d & 1)) continue;
 				attr = ((d >> 5) & 3) | (((d | rd | pd) & 4) ? 4 : 0) | (d & 0x80 ? 8 : 0) | (ind ? 16 : 0) | ((d & ~(pg - 1)) != la ? 32 : 0);
 				nres++; if (attr & 4) nwp++; if (attr & 32) nal++;

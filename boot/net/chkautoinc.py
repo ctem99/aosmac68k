@@ -21,7 +21,9 @@ BRT = re.compile(r'(?:b[a-z]+|db[a-z]+|jmp|jsr|lea|pea)\s.*?\b([0-9a-f]+) <')
 
 
 def objdump(elf, start=None, stop=None):
-    cmd = ['m68k-elf-objdump', '-d', elf]
+    # decoded as 68040 code: the instruction set of every binary checked here, and a superset of the 68000
+    # code of the loader's gate (an ELF that links 68000 objects first would otherwise be read as 68000)
+    cmd = ['m68k-elf-objdump', '-d', '-m', 'm68k:68040', elf]
     if start is not None: cmd += ['--start-address=0x%x' % start, '--stop-address=0x%x' % stop]
     return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
 

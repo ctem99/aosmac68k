@@ -4,16 +4,22 @@
 Layout (absolute blocks):
   0        DDM (from the donor disk, sbBlkCount updated)
   1..63    partition map: Apple_partition_map, Apple_Driver (donor), Apple_HFS, payload
-  64..95   driver partition, copied verbatim from the donor (A/UX 3.1 disk: "Macintosh" Apple_Driver)
-  96..     Apple_HFS "aos31mac68k" (hformat'ed, boot blocks = stage1.bin)
+  64..95   driver partition "Macintosh" (Apple_Driver): macdrv/macdrv.S, or the driver of a donor disk
+  96..     Apple_HFS "aos31mac68k" (hformat'ed, boot blocks = stage1.bin; the invisible file "Loader" is a
+           copy of stage 2 alone, read by stage 1 through the boot drive's driver when the SCSI Manager
+           read of the payload fails)
   ...      "aos31mac68k payload" (stage2 + cartridge + Kickstart), read by stage 1 with SCSI READ(10);
            then the Early Startup Control module (--menu); its last eleven blocks are 8 profile blocks
            (zero = empty; written by the Early Startup Control's Profiles page), the module table,
            the report table and the boot settings block (bootcfg.h; zero = nothing saved), written
            only by "Save" in the Early Startup Control (cart/bootmenu/)
 
-usage: mkimage.py donor.img stage1.bin stage2.bin cart.bin ks.rom alloc_bytes out.hda [amiga_partition.hdf] [--release]
+usage: mkimage.py driver stage1.bin stage2.bin cart.bin ks.rom alloc_bytes out.hda [amiga_partition.hdf] [--release]
                   [--menu bootmenu.mod]
+
+driver: the driver binary (out/macdrv.bin); or a disk image with a driver descriptor map whose driver
+partition starts at block 64 (a donor disk, e.g. the A/UX 3.1 disk), copied with its map entry.
+Python: build_image() and the helpers below take the same inputs (mkcd.py uses them).
 
 --menu: the Early Startup Control module (cart/bootmenu/bm_calls.h), an AmigaDOS load file. It goes
 into the payload partition after the part stage 1 loads; the module table block (BMOD_TABLE = 2 blocks
@@ -34,78 +40,73 @@ import os, struct, subprocess, sys, tempfile
 
 B = 512
 HFS_START, HFS_BLOCKS = 96, 8192          # 4 MB HFS partition
-release = '--release' in sys.argv
-argv = list(sys.argv)
-menu = None
-if '--menu' in argv:
-    i = argv.index('--menu')
-    menu = open(argv[i + 1], 'rb').read()
-    del argv[i:i + 2]
-argv = [a for a in argv if a not in ('--release', '--profile-always')]
-donor, s1p, s2p, cartp, ksp, alloc_s, out = argv[1:8]
-amiga = argv[8] if len(argv) > 8 and argv[8] else None
-HFS_NAME, PAY_NAME = (b'AmigaOS', b'AmigaOS Boot') if release else (b'aos31mac68k', b'aos31mac68k payload')
-alloc = int(alloc_s, 0)
-
-def rd(p): return open(p, 'rb').read()
-dn = open(donor, 'rb')
-head = bytearray(dn.read(HFS_START * B))
-dn.close()
-assert head[0:2] == b'ER', 'donor has no DDM'
-s1, s2, cart, ks = bytearray(rd(s1p)), bytearray(rd(s2p)), rd(cartp), rd(ksp)
-assert len(s1) == 1024 and s1[0:2] == b'LK', 'stage1 must be 1024 bytes of boot blocks'
-assert len(ks) == 0x80000, 'Kickstart must be 512K'
-assert s2[4:8] == b'AOSB', 'stage2 header magic'
-
-def pad4(b): return b + b'\0' * (-len(b) % 4)
-# The buffer starts with stage 2; its bss runs from the end of its file part to _alloc_end (alloc).
-# Cartridge and Kickstart go after the bss, so stage 2's variables never overlap them.
-cart_off = (alloc + 15) & ~15
-assert len(s2) <= cart_off
-payload = bytearray(cart_off)
-payload[:len(s2)] = s2
-payload += pad4(cart)
-ks_off = len(payload)
-payload += ks
-file_len = len(payload)
+DRV_START, DRV_BLOCKS = 64, 32            # driver partition
 PROFILE_ROOM = 0x18000      # after the payload: buffers of the Mac profile (s2prof.c), part of stage 1's allocation
-struct.pack_into('>IIIIII', payload, 8, file_len + 16 + PROFILE_ROOM, cart_off, len(cart), ks_off, len(ks), file_len)
-
-
-pay_blocks = (file_len + B - 1) // B
-menu_len = len(menu or b'')
-menu = (menu or b'') + b'\0' * (-menu_len % B)
-mod_blocks = len(menu) // B
 RESERVED = 11               # 8 profiles, module table, report table, boot settings
-pay_part = ((pay_blocks + mod_blocks + RESERVED + 2047) // 2048) * 2048
-PAY_START = HFS_START + HFS_BLOCKS
-CFG_LBA = PAY_START + pay_part - 1
-RPT_LBA = CFG_LBA - 1
-MOD_TABLE_LBA = CFG_LBA - 2
-MOD_LBA = PAY_START + pay_blocks
-modt = bytearray(B)
-if menu:
-    assert menu[:4] == struct.pack('>I', 0x3F3), 'menu module: not an AmigaDOS load file'
-    struct.pack_into('>6I', modt, 0, 0x424D4F44, 1, MOD_LBA, mod_blocks, menu_len,
-                     ~sum(struct.unpack('>%dI' % (len(menu) // 4), menu)) & 0xFFFFFFFF)
-    struct.pack_into('>I', modt, 508, ~sum(struct.unpack('>127I', modt[:508])) & 0xFFFFFFFF)
-struct.pack_into('>I', payload, 32, CFG_LBA)
-total = PAY_START + pay_part
-AMI_START = AMI_BLOCKS = 0
-if amiga:
-    asz = os.path.getsize(amiga)
-    assert asz % B == 0, 'Amiga partition image must be whole 512-byte blocks'
-    with open(amiga, 'rb') as f:
-        assert f.read(3) == b'DOS', 'Amiga partition image must start with an AmigaDOS boot block'
-    AMI_START = (total + 2047) // 2048 * 2048
-    AMI_BLOCKS = asz // B
-    total = AMI_START + AMI_BLOCKS
 
-# stage 1 parameters
-struct.pack_into('>IIIH', s1, 0x3F0, PAY_START, pay_blocks, file_len + 16, 0)
 
-# HFS volume with the reserved report files (report.h, README.md "Machine reports"). hfsutils keeps
-# its mount state in $HOME/.hcwd: HOME is the temporary directory, so parallel builds do not share it.
+def rd(p):
+    with open(p, 'rb') as f: return f.read()
+
+
+def drv_checksum(data):
+    """the ROM's driver checksum (SCSIBoot.a DoCksum): add each byte, rotate the word left by 1; 0 -> $FFFF"""
+    s = 0
+    for b in data:
+        s = (s + b) & 0xFFFF
+        s = ((s << 1) | (s >> 15)) & 0xFFFF
+    return s or 0xFFFF
+
+
+def pm_entry(start, count, name, typ, status, nparts, data=None):
+    """partition map entry (Inside Macintosh: Devices, "Partition Map Entry")"""
+    e = bytearray(B)
+    e[0:2] = b'PM'
+    struct.pack_into('>III', e, 4, nparts, start, count)
+    e[16:16 + len(name)] = name
+    e[48:48 + len(typ)] = typ
+    struct.pack_into('>III', e, 80, 0, data if data is not None else count, status)
+    return e
+
+
+def driver_entry(drv, nparts, start=DRV_START, count=DRV_BLOCKS):
+    """map entry of the driver partition "Macintosh" (Apple_Driver, the old-style driver the ROM enters with the
+    SCSI ID): boot code at logical block 0, pmBootSize = the driver's length, pmBootCksum, processor 68000.
+    Status $7F: valid, allocated, in use, boot code valid, readable, writable, position independent."""
+    e = pm_entry(start, count, b'Macintosh', b'Apple_Driver', 0x7F, nparts)
+    struct.pack_into('>IIIIIII', e, 92, 0, len(drv), 0, 0, 0, 0, drv_checksum(drv))
+    e[120:125] = b'68000'
+    return e
+
+
+def ddm(total, blk_size=512, dd_block=DRV_START, dd_size=0):
+    """driver descriptor map: sbSig 'ER', sbBlkSize, sbBlkCount, sbDevType 1, sbDevId 1, sbData 0,
+    sbDrvrCount 1, then ddBlock, ddSize, ddType 1 (Mac OS) (SCSI.a sbSig..ddType)"""
+    d = bytearray(B)
+    struct.pack_into('>2sHIHHIH', d, 0, b'ER', blk_size, total, 1, 1, 0, 1)
+    struct.pack_into('>IHH', d, 18, dd_block, dd_size, 1)
+    return d
+
+
+def load_driver(path):
+    """(driver partition contents, its map entry, its DDM template) from the driver binary or a donor disk"""
+    data = rd(path)
+    if data[:2] == b'ER':
+        head = data[:HFS_START * B]
+        drv_entry = None
+        for i in range(1, 64):
+            e = head[i * B:(i + 1) * B]
+            if e[0:2] != b'PM': break
+            typ = e[48:80].split(b'\0')[0]
+            if typ.startswith(b'Apple_Driver') and struct.unpack('>I', e[8:12])[0] == DRV_START:
+                drv_entry = bytearray(e)
+        assert drv_entry is not None, 'donor driver partition entry at block 64 not found'
+        return bytes(head[DRV_START * B:HFS_START * B]), drv_entry, bytearray(head[0:B])
+    assert len(data) <= DRV_BLOCKS * B, 'driver larger than its partition'
+    part = data + bytes(DRV_BLOCKS * B - len(data))
+    return part, driver_entry(data, 0), ddm(0, dd_size=(len(data) + B - 1) // B)
+
+
 def text_file(size, slots, top):
     """Mac text of size bytes: slots equal parts, each spaces after top (first part), ended with CR"""
     part = size // slots
@@ -114,6 +115,7 @@ def text_file(size, slots, top):
         t = (top if k == 0 else '').replace('\n', '\r').encode('ascii')
         out += t + b' ' * (part - 1 - len(t)) + b'\r'
     return bytes(out)
+
 
 REPORTS = [  # (kind, name, bytes, slots, text head or None for a binary file)
     (1, 'Mac profile.txt', 65536, 1, 'Mac profile (level 1: Mac ROM, before AmigaOS starts)\n\n'
@@ -126,6 +128,7 @@ REPORTS = [  # (kind, name, bytes, slots, text head or None for a binary file)
     (6, 'Diagnostics.bin', 65536, 1, None),
     (7, 'Snapshot.txt', 524288, 1, 'Snapshot (level 3: HWProbe under AmigaOS)\n\nNot taken: snapshot (HWProbe SNAPSHOT)\n'),
 ]
+
 
 def hfs_extent(vol, name):
     """(first allocation block, count) of the data fork of a root file whose data fork is one extent.
@@ -164,80 +167,204 @@ def hfs_extent(vol, name):
         n = struct.unpack('>I', nd[0:4])[0]
     raise SystemExit('%s: not found in the catalog' % name)
 
-with tempfile.TemporaryDirectory() as td:
-    hp = os.path.join(td, 'v.hfs')
-    with open(hp, 'wb') as f: f.truncate(HFS_BLOCKS * B)
-    env = dict(os.environ, HOME=td)
-    def hfsu(*a): subprocess.run(list(a), check=True, stdout=subprocess.DEVNULL, env=env)
-    hfsu('hformat', '-l', HFS_NAME.decode(), hp)
-    hfsu('hmount', hp)
-    for kind, name, size, slots, top in REPORTS:
-        lp = os.path.join(td, 'f%d' % kind)
-        with open(lp, 'wb') as f: f.write(text_file(size, slots, top) if top is not None else bytes(size))
-        hfsu('hcopy', '-r', lp, ':' + name)
-        if top is not None: hfsu('hattrib', '-t', 'TEXT', '-c', 'ttxt', ':' + name)
-    hfsu('humount')
-    hfs = bytearray(open(hp, 'rb').read())
-assert hfs[0x400:0x402] == b'BD', 'hformat produced no HFS MDB'
-hfs[0:1024] = s1
-rpt = bytearray(B)
-struct.pack_into('>8I', rpt, 0, 0x52505454, 1, len(REPORTS), 1 if '--profile-always' in sys.argv else 0, HFS_START, HFS_BLOCKS, 0, 0)
-for i, (kind, name, size, slots, top) in enumerate(REPORTS):
-    st, cnt = hfs_extent(hfs, name)
-    assert cnt * B == size, '%s: %d blocks' % (name, cnt)
-    struct.pack_into('>4I', rpt, 32 + 48 * i, HFS_START + st, cnt, slots, kind)
-    rpt[32 + 48 * i + 16:32 + 48 * i + 16 + len(name)] = name.encode('ascii')
-struct.pack_into('>I', rpt, 508, ~sum(struct.unpack('>127I', rpt[:508])) & 0xFFFFFFFF)
 
-# partition map
-ddm = head[0:B]
-drv_entry = None
-for i in range(1, 64):
-    e = head[i * B:(i + 1) * B]
-    if e[0:2] != b'PM': break
-    typ = e[48:80].split(b'\0')[0]
-    if typ.startswith(b'Apple_Driver') and struct.unpack('>I', e[8:12])[0] == 64:
-        drv_entry = bytearray(e)
-assert drv_entry is not None, 'donor driver partition entry at block 64 not found'
+def hfs_volume(s1, name, profile_always=False, hfs_blocks=HFS_BLOCKS, hfs_start=HFS_START, loader=None):
+    """(HFS volume with the reserved report files and the boot blocks s1, report table block) (report.h,
+    README.md "Machine reports"). hfsutils keeps its mount state in $HOME/.hcwd: HOME is the temporary
+    directory, so parallel builds do not share it. Report file blocks are absolute: hfs_start + block.
+    loader: stage 2 alone (whole blocks), stored as the invisible file "Loader" (stage1.S fallback; its
+    extent: hfs_extent(hfs, 'Loader'))."""
+    with tempfile.TemporaryDirectory() as td:
+        hp = os.path.join(td, 'v.hfs')
+        with open(hp, 'wb') as f: f.truncate(hfs_blocks * B)
+        env = dict(os.environ, HOME=td)
+        def hfsu(*a): subprocess.run(list(a), check=True, stdout=subprocess.DEVNULL, env=env)
+        hfsu('hformat', '-l', name.decode(), hp)
+        hfsu('hmount', hp)
+        for kind, fname, size, slots, top in REPORTS:
+            lp = os.path.join(td, 'f%d' % kind)
+            with open(lp, 'wb') as f: f.write(text_file(size, slots, top) if top is not None else bytes(size))
+            hfsu('hcopy', '-r', lp, ':' + fname)
+            if top is not None: hfsu('hattrib', '-t', 'TEXT', '-c', 'ttxt', ':' + fname)
+        if loader is not None:
+            lp = os.path.join(td, 'loader')
+            with open(lp, 'wb') as f: f.write(loader)
+            hfsu('hcopy', '-r', lp, ':Loader')
+            hfsu('hattrib', '+i', ':Loader')
+        hfsu('humount')
+        hfs = bytearray(rd(hp))
+    assert hfs[0x400:0x402] == b'BD', 'hformat produced no HFS MDB'
+    hfs[0:1024] = s1
+    rpt = bytearray(B)
+    struct.pack_into('>8I', rpt, 0, 0x52505454, 1, len(REPORTS), 1 if profile_always else 0, hfs_start, hfs_blocks, 0, 0)
+    for i, (kind, fname, size, slots, top) in enumerate(REPORTS):
+        st, cnt = hfs_extent(hfs, fname)
+        assert cnt * B == size, '%s: %d blocks' % (fname, cnt)
+        struct.pack_into('>4I', rpt, 32 + 48 * i, hfs_start + st, cnt, slots, kind)
+        rpt[32 + 48 * i + 16:32 + 48 * i + 16 + len(fname)] = fname.encode('ascii')
+    struct.pack_into('>I', rpt, 508, ~sum(struct.unpack('>127I', rpt[:508])) & 0xFFFFFFFF)
+    return hfs, rpt
 
-def entry(start, count, name, typ, status, nparts, data=None):
-    e = bytearray(B)
-    e[0:2] = b'PM'
-    struct.pack_into('>III', e, 4, nparts, start, count)
-    e[16:16 + len(name)] = name
-    e[48:48 + len(typ)] = typ
-    struct.pack_into('>III', e, 80, 0, data if data is not None else count, status)
-    return e
 
-N = 5 if amiga else 4
-m = bytearray(63 * B)
-m[0:B] = entry(1, 63, b'Apple', b'Apple_partition_map', 0x37, N)
-struct.pack_into('>I', drv_entry, 4, N)
-m[B:2 * B] = drv_entry
-m[2 * B:3 * B] = entry(HFS_START, HFS_BLOCKS, HFS_NAME, b'Apple_HFS', 0xB7, N)
-m[3 * B:4 * B] = entry(PAY_START, pay_part, PAY_NAME, b'AOS31_Payload', 0x33, N)
-if amiga:
-    m[4 * B:5 * B] = entry(AMI_START, AMI_BLOCKS, b'WB31', b'AOS31_FFS', 0x33, N)
-struct.pack_into('>I', ddm, 4, total)
+def payload(s2, cart, ks, alloc):
+    """stage 2, then the cartridge and Kickstart after stage 2's bss (so stage 2's variables never overlap
+    them); the header fields of stage2.S filled (cfg_lba later). Returns (bytearray, cart_off, ks_off)."""
+    assert s2[4:8] == b'AOSB', 'stage2 header magic'
+    assert len(ks) == 0x80000, 'Kickstart must be 512K'
+    def pad4(b): return b + b'\0' * (-len(b) % 4)
+    cart_off = (alloc + 15) & ~15
+    assert len(s2) <= cart_off
+    p = bytearray(cart_off)
+    p[:len(s2)] = s2
+    p += pad4(cart)
+    ks_off = len(p)
+    p += ks
+    struct.pack_into('>IIIIII', p, 8, len(p) + 16 + PROFILE_ROOM, cart_off, len(cart), ks_off, len(ks), len(p))
+    s2_len, alloc2 = stage2_alone(s2, cart_off)
+    struct.pack_into('>II', p, 36, s2_len, alloc2)
+    return p, cart_off, ks_off
 
-img = bytearray((AMI_START if amiga else total) * B)
-img[0:B] = ddm
-img[B:64 * B] = m
-img[64 * B:HFS_START * B] = head[64 * B:HFS_START * B]
-img[HFS_START * B:PAY_START * B] = hfs
-img[PAY_START * B:PAY_START * B + file_len] = payload
-img[RPT_LBA * B:(RPT_LBA + 1) * B] = rpt
-img[MOD_LBA * B:MOD_LBA * B + len(menu)] = menu
-img[MOD_TABLE_LBA * B:(MOD_TABLE_LBA + 1) * B] = modt
-with open(out, 'wb') as f:
-    f.write(img)
+
+def stage2_alone(s2, cart_off):
+    """(bytes of the stage 2 copy on the HFS volume, whole blocks; stage 1's allocation when only it is
+    read: its bss and the Mac profile's buffers) (stage1.S fallback)"""
+    return (len(s2) + B - 1) // B * B, cart_off + 16 + PROFILE_ROOM
+
+
+def loader_file(s2):
+    """the contents of the file "Loader": stage 2 alone, whole blocks"""
+    return bytes(s2) + bytes(-len(s2) % B)
+
+
+def payload_part(pay, menu, pay_start, align=2048, end_align=None):
+    """payload partition contents from pay_start: payload, menu module, module table, report table and
+    settings block in its last three blocks; its size a multiple of align blocks, or (end_align) its end on
+    a multiple of end_align blocks. Returns (bytearray of the partition, dict of block numbers)."""
+    file_len = len(pay)
+    pay_blocks = (file_len + B - 1) // B
+    menu_len = len(menu or b'')
+    menu = (menu or b'') + b'\0' * (-menu_len % B)
+    mod_blocks = len(menu) // B
+    need = pay_blocks + mod_blocks + RESERVED
+    if end_align:
+        part_blocks = (pay_start + need + end_align - 1) // end_align * end_align - pay_start
+    else:
+        part_blocks = ((need + align - 1) // align) * align
+    cfg = pay_start + part_blocks - 1
+    lay = dict(start=pay_start, blocks=part_blocks, pay_blocks=pay_blocks, file_len=file_len, cfg=cfg,
+               rpt=cfg - 1, modt=cfg - 2, mod=pay_start + pay_blocks, mod_blocks=mod_blocks)
+    modt = bytearray(B)
+    if menu:
+        assert menu[:4] == struct.pack('>I', 0x3F3), 'menu module: not an AmigaDOS load file'
+        struct.pack_into('>6I', modt, 0, 0x424D4F44, 1, lay['mod'], mod_blocks, menu_len,
+                         ~sum(struct.unpack('>%dI' % (len(menu) // 4), menu)) & 0xFFFFFFFF)
+        struct.pack_into('>I', modt, 508, ~sum(struct.unpack('>127I', modt[:508])) & 0xFFFFFFFF)
+    p = bytearray(pay)
+    struct.pack_into('>I', p, 32, cfg)
+    part = bytearray(part_blocks * B)
+    part[:file_len] = p
+    part[pay_blocks * B:pay_blocks * B + len(menu)] = menu
+    part[(lay['modt'] - pay_start) * B:(lay['modt'] - pay_start + 1) * B] = modt
+    return part, lay
+
+
+def stage1_params(s1, lba, blocks, alloc_bytes, s2_off=0, s2_len=0, alloc2=0):
+    """stage1.S parameters from $3E4: p_s2off (byte offset of the file "Loader" in the HFS volume),
+    p_s2len, p_alloc2, p_lba, p_blocks, p_alloc, p_unit (512-byte blocks)"""
+    s1 = bytearray(s1)
+    assert len(s1) == 1024 and s1[0:2] == b'LK', 'stage1 must be 1024 bytes of boot blocks'
+    struct.pack_into('>IIIIIIH', s1, 0x3E4, s2_off, s2_len, alloc2, lba, blocks, alloc_bytes, 0)
+    return s1
+
+
+def boot_volume(s1, s2, cart_off, lay, name, profile_always=False, hfs_blocks=HFS_BLOCKS, hfs_start=HFS_START):
+    """(HFS volume with the report files and "Loader", its boot blocks stage 1 with every parameter; report
+    table block): the payload at lay['start'] (payload_part's layout)"""
+    s2_len, alloc2 = stage2_alone(s2, cart_off)
+    hfs, rpt = hfs_volume(stage1_params(s1, lay['start'], lay['pay_blocks'], stage1_alloc(lay['file_len'])),
+                          name, profile_always, hfs_blocks, hfs_start, loader_file(s2))
+    st, cnt = hfs_extent(hfs, 'Loader')
+    assert cnt * B == s2_len and hfs[st * B:st * B + len(s2)] == bytes(s2), 'Loader: not one extent'
+    hfs[0:1024] = stage1_params(s1, lay['start'], lay['pay_blocks'], stage1_alloc(lay['file_len']), st * B, s2_len, alloc2)
+    return hfs, rpt
+
+
+def stage1_alloc(file_len):
+    """stage 1's allocation: the payload rounded up to 4096 bytes (a drive with 2048- or 4096-byte blocks
+    reads whole blocks) and 16 bytes for the alignment"""
+    return (file_len + 4095) // 4096 * 4096 + 16
+
+
+def build_image(driver, s1, s2, cart, ks, alloc, out=None, amiga=None, release=False, menu=None,
+                profile_always=False, amiga_name=b'WB31'):
+    """the boot disk (README.md): returns (image bytes without the Amiga partition, layout dict); written to
+    out (followed by the Amiga partition image file amiga) when out is given"""
+    hfs_name, pay_name = (b'AmigaOS', b'AmigaOS Boot') if release else (b'aos31mac68k', b'aos31mac68k payload')
+    drv_part, drv_entry, ddm_blk = load_driver(driver)
+    pay, cart_off, ks_off = payload(bytearray(s2), cart, ks, alloc)
+    pay_start = HFS_START + HFS_BLOCKS
+    part, lay = payload_part(pay, menu, pay_start)
+    total = pay_start + lay['blocks']
+    ami_start = ami_blocks = 0
     if amiga:
-        with open(amiga, 'rb') as a:
-            while True:
-                chunk = a.read(1 << 20)
-                if not chunk:
-                    break
-                f.write(chunk)
-print('image %s: %d blocks (%.1f MB); HFS %d+%d; payload LBA %d, %d blocks, %d bytes; cart %d bytes at +%#x, ks at +%#x; menu module LBA %d, %d blocks; report table LBA %d; settings LBA %d%s'
-      % (out, total, total * B / 1048576, HFS_START, HFS_BLOCKS, PAY_START, pay_blocks, file_len, len(cart), cart_off, ks_off, MOD_LBA, mod_blocks, RPT_LBA, CFG_LBA,
-         ('; AOS31_FFS partition LBA %d, %d blocks' % (AMI_START, AMI_BLOCKS)) if amiga else ''))
+        asz = os.path.getsize(amiga)
+        assert asz % B == 0, 'Amiga partition image must be whole 512-byte blocks'
+        with open(amiga, 'rb') as f:
+            assert f.read(3) == b'DOS', 'Amiga partition image must start with an AmigaDOS boot block'
+        ami_start = (total + 2047) // 2048 * 2048
+        ami_blocks = asz // B
+        total = ami_start + ami_blocks
+    hfs, rpt = boot_volume(s1, s2, cart_off, lay, hfs_name, profile_always)
+    n = 5 if amiga else 4
+    m = bytearray(63 * B)
+    m[0:B] = pm_entry(1, 63, b'Apple', b'Apple_partition_map', 0x37, n)
+    struct.pack_into('>I', drv_entry, 4, n)
+    m[B:2 * B] = drv_entry
+    m[2 * B:3 * B] = pm_entry(HFS_START, HFS_BLOCKS, hfs_name, b'Apple_HFS', 0xB7, n)
+    m[3 * B:4 * B] = pm_entry(pay_start, lay['blocks'], pay_name, b'AOS31_Payload', 0x33, n)
+    if amiga:
+        m[4 * B:5 * B] = pm_entry(ami_start, ami_blocks, amiga_name, b'AOS31_FFS', 0x33, n)
+    struct.pack_into('>I', ddm_blk, 4, total)
+    img = bytearray((ami_start if amiga else total) * B)
+    img[0:B] = ddm_blk
+    img[B:64 * B] = m
+    img[DRV_START * B:HFS_START * B] = drv_part
+    img[HFS_START * B:pay_start * B] = hfs
+    img[pay_start * B:pay_start * B + len(part)] = part
+    img[lay['rpt'] * B:(lay['rpt'] + 1) * B] = rpt
+    lay.update(total=total, cart_off=cart_off, ks_off=ks_off, cart_len=len(cart), ami_start=ami_start,
+               ami_blocks=ami_blocks, driver_len=len(drv_part))
+    if out:
+        with open(out, 'wb') as f:
+            f.write(img)
+            if amiga:
+                with open(amiga, 'rb') as a:
+                    while True:
+                        chunk = a.read(1 << 20)
+                        if not chunk: break
+                        f.write(chunk)
+    return img, lay
+
+
+def main(argv):
+    release = '--release' in argv
+    argv = list(argv)
+    menu = None
+    if '--menu' in argv:
+        i = argv.index('--menu')
+        menu = rd(argv[i + 1])
+        del argv[i:i + 2]
+    profile_always = '--profile-always' in argv
+    argv = [a for a in argv if a not in ('--release', '--profile-always')]
+    driver, s1p, s2p, cartp, ksp, alloc_s, out = argv[1:8]
+    amiga = argv[8] if len(argv) > 8 and argv[8] else None
+    img, lay = build_image(driver, rd(s1p), rd(s2p), rd(cartp), rd(ksp), int(alloc_s, 0), out, amiga, release,
+                           menu, profile_always)
+    print('image %s: %d blocks (%.1f MB); HFS %d+%d; payload LBA %d, %d blocks, %d bytes; cart %d bytes at +%#x, ks at +%#x; menu module LBA %d, %d blocks; report table LBA %d; settings LBA %d%s'
+          % (out, lay['total'], lay['total'] * B / 1048576, HFS_START, HFS_BLOCKS, lay['start'], lay['pay_blocks'], lay['file_len'],
+             lay['cart_len'], lay['cart_off'], lay['ks_off'], lay['mod'], lay['mod_blocks'], lay['rpt'], lay['cfg'],
+             ('; AOS31_FFS partition LBA %d, %d blocks' % (lay['ami_start'], lay['ami_blocks'])) if amiga else ''))
+
+
+if __name__ == '__main__':
+    main(sys.argv)

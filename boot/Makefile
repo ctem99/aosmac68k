@@ -3,7 +3,9 @@ CC      = m68k-elf-gcc
 LD      = m68k-elf-ld
 OBJCOPY = m68k-elf-objcopy
 CFLAGS  = -mcpu=68040 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -Wall -Wno-array-bounds
+# driver partition: our driver (macdrv/macdrv.S); DRIVER=$(DONOR) builds the image with the A/UX 3.1 driver
 DONOR   = /Volumes/osport/resources/os/hddump/appleaux/AUX31/AUX31.img
+DRIVER  ?= $(O)/macdrv.bin
 PY      = python3 -I
 # net/chkautoinc.py: every compiled binary is checked for the m68k-elf-gcc 16.2 -O2 auto-increment
 # miscompile ("move.b (a0)+,0(a0,a5.l)"), in its functions only (ELF symbol table)
@@ -33,7 +35,7 @@ AMIGA_PART ?= $(HOME)/Documents/WınUAE/HDF/WB31-CLEAN.hdf
 SINGLE  = $(O)/HD0_512-single.hda
 
 all: $(OUT) $(O)/vecs.elf
-	$(SCAN) $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(OUT)
+	$(SCAN) $(O)/macdrv.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(OUT)
 
 ocs:
 	$(MAKE) O=out/ocs CHIPSET=ocs all
@@ -41,6 +43,12 @@ ocs:
 
 $(O):
 	mkdir -p $(O)
+
+# Mac disk driver of the driver partition (README.md "Disk driver"): position independent, entered at 0
+$(O)/macdrv.bin: macdrv/macdrv.S | $(O)
+	$(CC) $(CFLAGS) -c macdrv/macdrv.S -o $(O)/macdrv.o
+	$(LD) -Ttext=0 -o $(O)/macdrv.elf $(O)/macdrv.o
+	$(OBJCOPY) -O binary $(O)/macdrv.elf $@
 
 $(O)/stage1.bin: stage1.S | $(O)
 	$(CC) $(CFLAGS) -c stage1.S -o $(O)/stage1.o
@@ -52,21 +60,36 @@ $(O)/stage1.bin: stage1.S | $(O)
 # word (HWINFO[48], layout in cart/devices/serial.c) whatever the saved settings say;
 # make S2FLAGS=-DRAMCAP=0x01400000 O=out/r20: the loader hands over that many bytes of RAM (stage2.c)
 S2FLAGS ?=
-$(O)/stage2.o: stage2.c bootcfg.h caps.h autocfg.h | $(O)
+$(O)/stage2.o: stage2.c bootcfg.h caps.h autocfg.h memmap.h | $(O)
 	$(CC) $(CFLAGS) $(CHIPFLAGS) $(S2FLAGS) -mpcrel -c stage2.c -o $@
 # boot settings (bootcfg.c, bootcfg.h): the settings block of the boot disk -> HWINFO
 $(O)/bootcfg.o: bootcfg.c bootcfg.h autocfg.h | $(O)
 	$(CC) $(CFLAGS) -mpcrel -c bootcfg.c -o $@
 $(O)/stage2s.o: stage2.S | $(O)
 	$(CC) $(CFLAGS) -c stage2.S -o $@
+# 68000 code of the loader: everything that runs before the machine is known to be supported (gate.c,
+# the machine gate; s2prof.c, the Mac profile, which also runs on machines that are not supported;
+# divmul.c, their 32-bit multiply and divide). -mcpu=68000 after CFLAGS' -mcpu=68040: the last one counts.
+# -fno-merge-constants: their strings stay in their own .rodata next to their code (stage2.ld); as
+# mergeable strings the linker gave stage2.o's equal strings their copies, which lie more than 32 KB
+# from stage2.o's code (16-bit PC offsets, -mpcrel).
+M68000  = -mcpu=68000 -fno-merge-constants
+# the message font: Kickstart's topaz 8 (fontgen.py)
+$(O)/gatefont.h: fontgen.py cart/ks.rom | $(O)
+	$(PY) fontgen.py cart/ks.rom $@
+$(O)/gate.o: gate.c $(O)/gatefont.h Makefile | $(O)
+	$(CC) $(CFLAGS) $(M68000) -Os -mpcrel -I$(O) -c gate.c -o $@
+$(O)/divmul.o: divmul.c Makefile | $(O)
+	$(CC) $(CFLAGS) $(M68000) -O2 -mpcrel -c divmul.c -o $@
 # Mac profile (s2prof.c, report.h): level 1 of the machine reports
-$(O)/s2prof.o: s2prof.c report.h caps.h | $(O)
-	$(CC) $(CFLAGS) -Os -mpcrel -c s2prof.c -o $@
+$(O)/s2prof.o: s2prof.c report.h caps.h Makefile | $(O)
+	$(CC) $(CFLAGS) $(M68000) -Os -mpcrel -c s2prof.c -o $@
 
 # PIC check: link at 0 and at 0x10000; the binaries must be identical
-$(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/s2prof.o $(O)/stage2s.o stage2.ld
-	cd $(O) && $(LD) --defsym BASE=0 -T $(CURDIR)/stage2.ld -o stage2.elf stage2s.o stage2.o bootcfg.o s2prof.o && \
-	  $(LD) --defsym BASE=0x10000 -T $(CURDIR)/stage2.ld -o stage2b.elf stage2s.o stage2.o bootcfg.o s2prof.o
+S2OBJ = stage2s.o gate.o s2prof.o divmul.o stage2.o bootcfg.o
+$(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/s2prof.o $(O)/stage2s.o $(O)/gate.o $(O)/divmul.o stage2.ld
+	cd $(O) && $(LD) --defsym BASE=0 -T $(CURDIR)/stage2.ld -o stage2.elf $(S2OBJ) && \
+	  $(LD) --defsym BASE=0x10000 -T $(CURDIR)/stage2.ld -o stage2b.elf $(S2OBJ)
 	$(CHKAI) $(O)/stage2.elf
 	$(OBJCOPY) -O binary $(O)/stage2.elf $@
 	$(OBJCOPY) -O binary $(O)/stage2b.elf $(O)/stage2b.bin
@@ -95,7 +118,7 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/m68k.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
@@ -104,6 +127,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) -c cart/scsi.c -o $(O)/scsi.o
 	$(CC) $(CFLAGS) -c cart/adb.c -o $(O)/adb.o
 	$(CC) $(CFLAGS) -c cart/vbr.c -o $(O)/vbr.o
+	$(CC) $(CFLAGS) -c cart/m68k.c -o $(O)/m68k.o
 	$(CC) $(CFLAGS) -c cart/akiko.c -o $(O)/akiko.o
 	$(CC) $(CFLAGS) -Os -c cart/crash.c -o $(O)/crash.o
 	$(CC) $(CFLAGS) -Os -c cart/diagrun.c -o $(O)/diagrun.o
@@ -122,16 +146,18 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/trackdisk.c -o $(O)/fd_td.o
 	$(CC) $(CFLAGS) -c cart/floppy/adffile.c -o $(O)/fd_adf.o
 	$(CC) $(CFLAGS) -c cart/floppy/fd_tag.S -o $(O)/fd_tag.o
-	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o akiko.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) $(O)/cart.elf
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 
 # Early Startup Control module (cart/bootmenu/): an AmigaDOS load file of one hunk on the payload
-# partition (mkimage.py --menu), loaded by the stub bm_stub.c only when the menu is wanted
+# partition (mkimage.py --menu), loaded by the stub bm_stub.c only when the menu is wanted.
+# -fno-auto-inc-dec: the m68k-elf-gcc 16.2 -O2 auto-increment miscompile (net/chkautoinc.py) showed up
+# in EventLoop of the release build
 BMSRC = cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_calls.h \
         cart/bootmenu/bm_mod.S cart/bootmenu/bm_mod.ld cart/floppy/fdf.h caps.h autocfg.h bootcfg.h p96/elf2hunk.py
 $(O)/bootmenu.mod: $(BMSRC) | $(O)
-	$(CC) $(CFLAGS) $(BMFLAGS) -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
+	$(CC) $(CFLAGS) $(BMFLAGS) -fno-auto-inc-dec -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
 	$(CC) $(CFLAGS) -c cart/bootmenu/bm_mod.S -o $(O)/bm_mod.o
 	$(LD) -q -T cart/bootmenu/bm_mod.ld -o $(O)/bootmenu.elf $(O)/bootmenu.o $(O)/bm_mod.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) $(O)/bootmenu.elf
@@ -141,15 +167,32 @@ $(O)/bootmenu.mod: $(BMSRC) | $(O)
 $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cp cart/ks.rom $(O)/ks.rom
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
-	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o akiko.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
-$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod
+$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py
+	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod
 
 single: $(SINGLE)
 	$(SCAN) $(SINGLE)
-$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod cart/ks.rom mkimage.py
-	$(PY) mkimage.py $(DONOR) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod
+$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py
+	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod
+
+# Install CD (mkcd.py, README.md "Install CD"): the boot pieces of this build, Workbench 3.1 from the six ADFs in
+# CD_ADFS, ClassicWB ADVSP and ClassicWB OS 3.9 from the volume images CD_ADVSP and CD_OS39 when given;
+# $(O)/Install.iso, with RELEASE=1 the trace scan up to the first ClassicWB partition. CD_WB31_PRE: the
+# pre-install image of tools/wb31_hdf_prep.py (default: analysis/evidence/wb31_hdf_install/)
+VENVPY   ?= /Volumes/osport/common/venv/bin/python
+CD_ADFS  ?=
+CD_ADVSP ?=
+CD_OS39  ?=
+CD_WB31_PRE ?=
+comma := ,
+CD_SYSTEMS = wb31$(if $(CD_ADVSP),$(comma)advsp)$(if $(CD_OS39),$(comma)os39)
+cd: all p96 shutdown floppy installer
+	$(VENVPY) -I mkcd.py --build $(O) --out $(O)/Install.iso --adfs "$(CD_ADFS)" --systems $(CD_SYSTEMS) \
+	  $(if $(CD_ADVSP),--advsp "$(CD_ADVSP)") $(if $(CD_OS39),--os39 "$(CD_OS39)") \
+	  $(if $(CD_WB31_PRE),--wb31-pre "$(CD_WB31_PRE)") $(if $(filter 1,$(RELEASE)),--scan)
+.PHONY: cd
 
 # Picasso96 board driver for the Mac framebuffer: $(O)/p96/Mac.card (install: p96/install.py <hdf>)
 p96:
@@ -166,8 +209,8 @@ MKREL = $(if $(filter 1,$(RELEASE)),--release)
 release: all p96
 	$(MAKE) scan
 scan:
-	$(PY) tests/scan.py $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(O)/HD00_512.hda $(O)/p96/Mac.card \
-	  $(wildcard $(O)/HD0_512-single.hda) $(SCAN_EXTRA)
+	$(PY) tests/scan.py $(O)/macdrv.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(O)/HD00_512.hda $(O)/p96/Mac.card \
+	  $(wildcard $(O)/HD0_512-single.hda) $(wildcard $(O)/Install) $(SCAN_EXTRA)
 .PHONY: release scan
 
 # Test suite (tests/run.py; README.md "Test suite"): make test TEST_HDF=<Workbench 3.1 + Picasso96 2.0 hdf>
@@ -237,6 +280,27 @@ out/sertest: bench/sertest.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/sertest.bin $@
 .PHONY: sertest
 
+# bench/paulaser: Paula's serial port on the SCC (SERPER, SERDAT, SERDATR, TBE and RBF interrupts,
+# UARTBRK), remote-controlled by bench/paulaser_host.py over the modem port (same one-hunk build)
+paulaser: out/paulaser
+out/paulaser: bench/paulaser.c bench/mkhunk.py stage2.ld cart/diag.h | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/paulaser.c -o out/paulaser.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/paulaser.elf out/paulaser.o
+	$(CHKAI) out/paulaser.elf
+	$(OBJCOPY) -O binary out/paulaser.elf out/paulaser.bin
+	$(PY) bench/mkhunk.py out/paulaser.bin $@
+.PHONY: paulaser
+
+# bench/camdtest: the CAMD driver amiga/macmidi.c through camd.library, against bench/camdtest_host.py
+camdtest: out/camdtest
+out/camdtest: bench/camdtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/camdtest.c -o out/camdtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/camdtest.elf out/camdtest.o
+	$(CHKAI) out/camdtest.elf
+	$(OBJCOPY) -O binary out/camdtest.elf out/camdtest.bin
+	$(PY) bench/mkhunk.py out/camdtest.bin $@
+.PHONY: camdtest
+
 # bench/clocktest: system time (timer.device GetSysTime) on the console every 2 s, for a drift
 # measurement against the host clock; run it from S:User-Startup ("Run >NIL: clocktest")
 clocktest: out/clocktest
@@ -292,6 +356,16 @@ out/ShutDown: amiga/shutdown.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/shutdown.bin $@
 .PHONY: shutdown
 
+# amiga/macmidi.c: CAMD driver for MIDI interfaces on the Mac serial ports (DEVS:Midi/macmidi; one hunk
+# with RELOC32, amiga/macmidi.ld, p96/elf2hunk.py); amiga/midi_install.py <hdf> installs it with camd.library
+macmidi: out/macmidi
+out/macmidi: amiga/macmidi.c amiga/macmidi.ld p96/elf2hunk.py | out
+	$(CC) $(CFLAGS) -fno-auto-inc-dec -fomit-frame-pointer -c amiga/macmidi.c -o out/macmidi.o
+	$(LD) -q -T amiga/macmidi.ld -o out/macmidi.elf out/macmidi.o $($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(CHKAI) out/macmidi.elf
+	$(PY) p96/elf2hunk.py out/macmidi.elf $@ > /dev/null
+.PHONY: macmidi
+
 # amiga/floppy.c: the Floppy command (disk images into the floppy drives DF0:-DF3:, cart/floppy/);
 # amiga/install.py <hdf> puts it on a Workbench volume
 floppy: out/Floppy
@@ -323,6 +397,36 @@ out/fdtest: bench/fdtest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/fdtest.elf out/fdtest.bin
 	$(PY) bench/mkhunk.py out/fdtest.bin $@
 .PHONY: fdtest
+
+# bench/cputest: private vector table and 68000 compatibility test (cart/vbr.c, cart/m68k.c); run it
+# from S:User-Startup, it reports on the serial console
+cputest: out/cputest
+out/cputest: bench/cputest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/cputest.c -o out/cputest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/cputest.elf out/cputest.o
+	$(OBJCOPY) -O binary out/cputest.elf out/cputest.bin
+	$(PY) bench/mkhunk.py out/cputest.bin $@
+.PHONY: cputest
+
+# bench/p96swap: Picasso96 screens beyond the board memory (run it from S:User-Startup)
+p96swap: out/p96swap
+out/p96swap: bench/p96swap.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/p96swap.c -o out/p96swap.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/p96swap.elf out/p96swap.o
+	$(CHKAI) out/p96swap.elf
+	$(OBJCOPY) -O binary out/p96swap.elf out/p96swap.bin
+	$(PY) bench/mkhunk.py out/p96swap.bin $@
+.PHONY: p96swap
+# amiga/installer.c: the installer of the install CD (Install, mkcd.py); NDK v40 headers for the structures,
+# one HUNK_CODE with RELOC32 (p96/elf2hunk.py)
+installer: $(O)/Install
+$(O)/Install: amiga/installer.c bench/hwprobe/hwprobe.ld p96/elf2hunk.py | $(O)
+	$(CC) $(CFLAGS) $(BMFLAGS) -fno-auto-inc-dec -c amiga/installer.c -o $(O)/installer.o
+	$(LD) -q -T bench/hwprobe/hwprobe.ld -o $(O)/installer.elf $(O)/installer.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(CHKAI) $(O)/installer.elf
+	$(PY) p96/elf2hunk.py $(O)/installer.elf $@ > /dev/null
+	$(SCAN) $@
+.PHONY: installer
 
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot

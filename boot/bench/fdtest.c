@@ -47,11 +47,20 @@ __asm__("	.text\n"
 
 static void *sys;
 static int errors;
-/* the change interrupt is a software interrupt (exec Cause): it runs at the next interrupt exit */
+/* the change interrupt is a software interrupt (exec Cause): it runs when the cartridge next
+ * dispatches the Amiga levels (its VIA tick). Waited for up to 1 s of beam lines (VPOSR V8,
+ * VHPOSR V7-V0): a fixed count of loop passes was too short when qemu's host thread stalled. */
+static u32 vline(void)
+{
+	u16 a, h, b, h2;
+	do { a = *(volatile u16 *)0xDFF004; h = *(volatile u16 *)0xDFF006; b = *(volatile u16 *)0xDFF004; h2 = *(volatile u16 *)0xDFF006; }
+	while (((a ^ b) & 1) || ((h ^ h2) & 0xFF00));
+	return ((u32)(a & 1) << 8) | (h >> 8);
+}
 static void settle(volatile u32 *c, u32 was)
 {
-	u32 t;
-	for (t = 0; t < 200000 && *c == was; t++) ;
+	u32 seen = 0, last = vline(), v;
+	while (*c == was && seen < 15625) { v = vline(); if (v != last) { seen += v > last ? v - last : v + 312 - last; last = v; } }
 }
 static void check(int ok, const char *what) { say(ok ? "[fdtest] ok: " : "[fdtest] FAIL: "); say(what); say("\n"); if (!ok) errors++; }
 
@@ -210,7 +219,16 @@ int main_c(char *arg, u32 argl)
 		}
 	}
 	check(!td(14, 0, 0, 0, 0) && actual() == 0, "TD_CHANGESTATE: disk again");
-	check(!td(9, 0, 1, 0, 0) && !td(9, 0, 0, 0, 0) && actual() == 1, "TD_MOTOR: previous state");
+	{
+		/* in Forbid: DF0:'s file system checks the disk inserted above and switches the motor off
+		 * when it is done (TD_MOTOR runs in the caller's task, so DoIO does not wait here) */
+		int e1, e2;
+		u32 prev;
+		EX(-132, 0, 0, 0, 0);                                   /* Forbid */
+		e1 = td(9, 0, 1, 0, 0); e2 = td(9, 0, 0, 0, 0); prev = actual();
+		EX(-138, 0, 0, 0, 0);                                   /* Permit */
+		check(!e1 && !e2 && prev == 1, "TD_MOTOR: previous state");
+	}
 	check(!td(10, 0, 0, 70 * 11 * 512, 0), "TD_SEEK");
 	EX(-450, 0, 0, 0, (u32)io);                                 /* CloseDevice */
 
