@@ -31,7 +31,7 @@ AMIGA_PART ?= $(HOME)/Documents/WınUAE/HDF/WB31-CLEAN.hdf
 SINGLE  = $(O)/HD0_512-single.hda
 
 all: $(OUT) $(O)/vecs.elf
-	$(SCAN) $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(OUT)
+	$(SCAN) $(O)/macdrv.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(OUT)
 
 ocs:
 	$(MAKE) O=out/ocs CHIPSET=ocs all
@@ -165,7 +165,7 @@ CD_OS39  ?=
 CD_WB31_PRE ?=
 comma := ,
 CD_SYSTEMS = wb31$(if $(CD_ADVSP),$(comma)advsp)$(if $(CD_OS39),$(comma)os39)
-cd: all p96 shutdown floppy
+cd: all p96 shutdown floppy installer
 	$(VENVPY) -I mkcd.py --build $(O) --out $(O)/Install.iso --adfs "$(CD_ADFS)" --systems $(CD_SYSTEMS) \
 	  $(if $(CD_ADVSP),--advsp "$(CD_ADVSP)") $(if $(CD_OS39),--os39 "$(CD_OS39)") \
 	  $(if $(CD_WB31_PRE),--wb31-pre "$(CD_WB31_PRE)") $(if $(filter 1,$(RELEASE)),--scan)
@@ -186,8 +186,8 @@ MKREL = $(if $(filter 1,$(RELEASE)),--release)
 release: all p96
 	$(MAKE) scan
 scan:
-	$(PY) tests/scan.py $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(O)/HD00_512.hda $(O)/p96/Mac.card \
-	  $(wildcard $(O)/HD0_512-single.hda) $(SCAN_EXTRA)
+	$(PY) tests/scan.py $(O)/macdrv.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(O)/HD00_512.hda $(O)/p96/Mac.card \
+	  $(wildcard $(O)/HD0_512-single.hda) $(wildcard $(O)/Install) $(SCAN_EXTRA)
 .PHONY: release scan
 
 # Test suite (tests/run.py; README.md "Test suite"): make test TEST_HDF=<Workbench 3.1 + Picasso96 2.0 hdf>
@@ -331,6 +331,17 @@ out/fdtest: bench/fdtest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/fdtest.elf out/fdtest.bin
 	$(PY) bench/mkhunk.py out/fdtest.bin $@
 .PHONY: fdtest
+
+# amiga/installer.c: the installer of the install CD (Install, mkcd.py); NDK v40 headers for the structures,
+# one HUNK_CODE with RELOC32 (p96/elf2hunk.py)
+installer: $(O)/Install
+$(O)/Install: amiga/installer.c bench/hwprobe/hwprobe.ld p96/elf2hunk.py | $(O)
+	$(CC) $(CFLAGS) $(BMFLAGS) -fno-auto-inc-dec -c amiga/installer.c -o $(O)/installer.o
+	$(LD) -q -T bench/hwprobe/hwprobe.ld -o $(O)/installer.elf $(O)/installer.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(CHKAI) $(O)/installer.elf
+	$(PY) p96/elf2hunk.py $(O)/installer.elf $@ > /dev/null
+	$(SCAN) $@
+.PHONY: installer
 
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot

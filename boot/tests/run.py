@@ -46,6 +46,12 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              Serial Options... ghosted, Picasso96 Enabled ghosted and its click refused, Disabled applied
   auto       rom: a settings block from another machine (memory and display mode do not fit: Automatic),
              the resolved Automatic entries, a manual choice undone by Optimal Settings
+  cdinstall  rom: the install CD (mkcd.py: the test volume as Workbench 3.1 and install system) at SCSI ID 3
+             with an empty disk at ID 0: Install DISK=0 SYSTEMS=1 from S:User-Startup returns 0; the disk
+             alone then boots Workbench (SetSwitch on, DH0 on unit 0)
+  cdgui      rom: the same CD without the S:User-Startup line: the installer window from WBStartup (screen
+             against tests/ref/cdgui), Install... and Install clicked, the last requester (tests/ref/
+             cdgui_done); the disk alone then boots Workbench
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
@@ -863,12 +869,102 @@ def t_fdmenu(args, d):
     return '4 Drives; picker: Folder 2, Subdirectories 3, Whole Disk 4 files, saved; DF0: DH0:Floppies/hw.adf booted, written back in place; DF1: HFS'
 
 
+# ---- install CD (mkcd.py, amiga/installer.c)
+VENV_PY = os.path.join(os.path.dirname(XDF), 'python')
+
+
+def make_cd(args, d, autorun=None):
+    """an install CD of this build (out/) with the test volume as its Workbench 3.1 system and install system"""
+    hdf = prep_hdf(args, d)
+    cd = os.path.join(d, 'install.hda')
+    cmd = [VENV_PY, '-I', os.path.join(BOOT, 'mkcd.py'), '--build', OUT, '--out', cd, '--wb31', hdf, '--systems', 'wb31',
+           '--work', os.path.join(d, 'work')]
+    if autorun: cmd += ['--autorun', autorun]
+    sh(cmd)
+    os.remove(hdf)
+    shutil.rmtree(os.path.join(d, 'work'), ignore_errors=True)
+    return cd
+
+
+def cdrom(i, path):
+    return ['-device', 'scsi-cd,scsi-id=%d,drive=cd%d' % (i, i), '-drive',
+            'if=none,id=cd%d,file=%s,media=cdrom,readonly=on' % (i, path)]
+
+
+def blank(d, mb):
+    p = os.path.join(d, 'target.hda')
+    with open(p, 'wb') as f: f.truncate(mb << 20)
+    return p
+
+
+def t_cdinstall(args, d):
+    """the install CD at SCSI ID 3 (2048-byte blocks) with an empty disk at ID 0: the Mac ROM loads the driver
+    and the boot blocks from the CD, the install system boots from it and runs Install DISK=0 SYSTEMS=1 from
+    S:User-Startup (return code on SER:); then the disk alone boots Workbench 3.1 from its first partition"""
+    cd = make_cd(args, d, 'DISK=0 SYSTEMS=1')
+    tgt = blank(d, 512)
+    with Q.Qemu('cdinstall', d, scsi(0, tgt, snapshot=False) + cdrom(3, cd)) as q:
+        m = q.wait_log(r'Install return code (\d+)', 600, ch='A')
+        check(m, 'Not ended: Install (no return code on the modem port)')
+        check(m.group(1) == '0', 'Not installed: return code %s (%s)' % (m.group(1), q.log('A')[-300:].strip()))
+        check(q.wait_log(r'\[scsi\] DH0: unit 3', 1), 'Not booted: the install system from the CD')
+        no_bad(q)
+    with Q.Qemu('cdinstall-disk', os.path.join(d, 'disk'), scsi(0, tgt, snapshot=False)) as q:
+        ok = q.wait_log(r'SetSwitch on', 240)
+        if not ok: q.screendump(os.path.join(d, 'disk', 'screen.ppm'))
+        check(ok, 'Not reached: Workbench from the installed disk (no "SetSwitch on")')
+        check(q.wait_log(r'\[scsi\] DH0: unit 0 ', 1), 'Not mounted: DH0 on the installed disk')
+        no_bad(q)
+    return 'installed from the CD, Workbench booted from the disk'
+
+
+def wait_screen(args, q, d, name, timeout, settle=60, limit=0.01):
+    """until the screen matches tests/ref/<name> (timeout s); while references are stored: settle s"""
+    ref = os.path.join(REF, name + '.ppm.gz')
+    if args.update_refs or not os.path.exists(ref):
+        time.sleep(settle); return
+    with gzip.open(ref, 'rb') as f: data = f.read()
+    tmp = os.path.join(d, name + '.ref.ppm')
+    with open(tmp, 'wb') as f: f.write(data)
+    want = masked(Q.read_ppm(tmp))
+    end = time.time() + timeout
+    while time.time() < end and q.alive():
+        if Q.compare(masked(q.screendump(os.path.join(d, name + '.ppm'))), want) <= limit: return
+        time.sleep(5)
+
+
+def t_cdgui(args, d):
+    """the install CD at SCSI ID 3 with an empty disk at ID 0: Workbench of the install system starts the
+    installer from WBStartup; its window (the disk, Workbench 3.1, its size) against tests/ref/cdgui;
+    Install..., Install in the requester; the last requester (Installed on SCSI ID 0) against
+    tests/ref/cdgui_done; then the disk alone boots Workbench"""
+    cd = make_cd(args, d)
+    tgt = blank(d, 512)
+    ptr = os.path.join(d, 'pointer.ppm')
+    with Q.Qemu('cdgui', d, scsi(0, tgt, snapshot=False) + cdrom(3, cd)) as q:
+        check(q.wait_log(r'SetSwitch on', 240), 'Not reached: Workbench of the install system')
+        wait_screen(args, q, d, 'cdgui', 120)
+        r1 = screen_check(args, q, d, 'cdgui')
+        check(q.click(100, 298, ptr), 'Not clicked: Install...')
+        time.sleep(4)
+        check(q.click(48, 48, ptr), 'Not clicked: Install in the requester')
+        wait_screen(args, q, d, 'cdgui_done', 600, settle=180)
+        r2 = screen_check(args, q, d, 'cdgui_done')
+        no_bad(q)
+    with Q.Qemu('cdgui-disk', os.path.join(d, 'disk'), scsi(0, tgt, snapshot=False)) as q:
+        check(q.wait_log(r'SetSwitch on', 240), 'Not reached: Workbench from the installed disk (no "SetSwitch on")')
+        check(q.wait_log(r'\[scsi\] DH0: unit 0 ', 1), 'Not mounted: DH0 on the installed disk')
+        no_bad(q)
+    return 'window %s; done %s; Workbench booted from the disk' % (r1, r2)
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
-         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto)]
+         ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
+         ('cdinstall', 'rom', t_cdinstall), ('cdgui', 'rom', t_cdgui)]
 
 
 def main():
@@ -889,8 +985,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest shutdown installer')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'shutdown', 'installer'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

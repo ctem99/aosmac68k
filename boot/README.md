@@ -133,14 +133,65 @@ Size (release build, the test inputs):
 | Partition | MB |
 |---|---|
 | Maps, driver, HFS boot volume, payload | 5.2 |
-| Install | 10.2 |
-| Workbench 3.1 | 4.8 |
-| ClassicWB ADVSP | 132.7 |
-| ClassicWB OS 3.9 | 639.8 |
-| Total | 792.6 |
+| Install | 10.5 |
+| Workbench 3.1 | 5.2 |
+| ClassicWB ADVSP | 133.2 |
+| ClassicWB OS 3.9 | 640.7 |
+| Total | 794.8 |
 
-A 700 MB disc (703 MiB) holds everything except ClassicWB OS 3.9 (153 MB without it). With ClassicWB
-OS 3.9 the image is 755.9 MiB: a CD image on the BlueSCSI (no size limit) or an 800 MB (90 minute) disc.
+A 700 MB disc (703 MiB) holds everything except ClassicWB OS 3.9 (154.1 MB without it). With ClassicWB
+OS 3.9 the image is 758.0 MiB: a CD image on the BlueSCSI (no size limit) or an 800 MB (90 minute) disc.
+
+## Installer
+
+Install (amiga/installer.c, `make installer`; on the CD SYS:Install/Install, started from WBStartup) puts
+the systems of the CD on a disk:
+
+- Window "Install": Disk: the disks of macscsi.device units 0-6 with 512-byte blocks (SCSI ID, INQUIRY
+  name, size); a checkbox per system with Size (MB): and its files; Free:; Status:; Install... (requester
+  "All data on SCSI ID n (name) is to be erased.", Install|Cancel) and Cancel. Default size: twice the
+  files plus 100 MB, in 10 MB steps, for the systems that fit in order.
+- Partitioning: the Mac part (SYS:Install/Mac Boot: driver descriptor map, partition map, driver, HFS
+  boot volume, payload, as mkimage.py builds a boot disk) to blocks 0..; the map grown by one AOS31_FFS
+  entry per system (named after the system), sbBlkCount set to the disk. The partitions start at the first
+  1 MB boundary after the Mac part, each a whole number of MB, all below 4 GB (FFS of Kickstart 3.1 uses
+  32-bit byte offsets). AmigaDOS devices of the disk as it was are inhibited first.
+- Each partition: mounted as INSTn: (MakeDosNode, AddDosNode; the DosEnvec macscsi.device uses at boot),
+  formatted (dos.library Format, FFS, the system's volume name), then
+  `Copy <partition on the CD>: TO INSTn: ALL CLONE QUIET` (names, dates, protection bits, comments).
+  The source partitions are found among the macscsi.device DOS devices by their first block (SYS:Install/
+  Systems).
+- Bootable: the Mac ROM loads the driver and stage 1 from the disk, and the first AmigaDOS partition
+  boots (DH0:). The CD is to be removed (or the disk chosen in the Startup Disk control panel) before the
+  restart; Restart in the last requester calls ColdReboot.
+- Shell: `Install DISK=<SCSI ID> SYSTEMS=<n>[,<n>...] [SIZES=<MB>[,<MB>...]] [RESTART]` (SYSTEMS: lines
+  of SYS:Install/Systems, 1 = the first; output in the Shell, return code 20 on a failure).
+- Failures: `Not installed: <system> (<reason>)` in a requester or the Shell.
+
+Tests in qemu (dev build with all three systems on the CD at SCSI ID 3, an empty disk at ID 0, Install DISK=0
+SYSTEMS=n from S:User-Startup with the default size; then the disk alone; Workbench 3.1 on a 1 GB disk,
+the others on 2 GB):
+
+| System | Partition | Install (from the Mac startup) | The disk alone |
+|---|---|---|---|
+| Workbench 3.1 | 110 MB | 2 min, 5 MB copied | Workbench 3.1 with Picasso96 |
+| ClassicWB ADVSP | 360 MB | 24 min, 133 MB copied | the Scalos desktop with Picasso96 |
+| ClassicWB OS 3.9 | 1330 MB | 84 min, 633 MB copied | the ClassicWB OS 3.9 desktop with Picasso96 |
+
+The copy runs at 100-190 KB/s in qemu: the CD is read with macscsi.device's polled transfers.
+
+### OS 3.9
+
+OS 3.9 itself is installed by its own installer from the OS 3.9 CD, as on an Amiga:
+
+1. Install Workbench 3.1 with Install, on a partition with room for OS 3.9 (Size 300 MB or more).
+2. Start that disk. Put the OS 3.9 CD in the CD-ROM drive (on a BlueSCSI: an image "CD3 <name>.iso"); it
+   mounts as CD0: (cdfs/install.py: macscsi.device unit 7, the first CD-ROM drive).
+3. Start the OS 3.9 installer in the drawer OS-Version3.9 of CD0: and choose the Workbench 3.1 partition
+   as the target.
+4. Restart. Picasso96 2.0 and Mac.card stay in LIBS:Picasso96 and DEVS:Monitors.
+
+Not tested here: no OS 3.9 CD among the inputs.
 
 ## Keyboard and mouse (ADB)
 
@@ -152,8 +203,9 @@ mouse-button change on the console (cart/adb.c).
 
 ## CD-ROM
 
-macscsi.device serves CD-ROM drives (peripheral device type 5) but never mounts them as AmigaDOS
-volumes; a CD filesystem does that.
+macscsi.device serves CD-ROM drives (peripheral device type 5) and mounts only the AOS31_FFS partitions
+of a CD with an Apple partition map (the install CD, "Install CD" above); a CD filesystem mounts other
+discs.
 
 - Units: 0-6 = SCSI IDs; unit 7 = the first CD-ROM drive on the bus (lowest ID). Without a CD-ROM
   drive unit 7 opens as an empty drive, so a mounted CD0: stays empty and silent.
@@ -563,7 +615,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest; the release test also
+tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest shutdown installer; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -589,6 +641,8 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Disabled chosen, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
 | auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
+| cdinstall | Mac ROM, CD | the install CD (mkcd.py: the test volume as Workbench 3.1 and install system) at SCSI ID 3 with an empty 512 MB disk at ID 0: Install DISK=0 SYSTEMS=1 from S:User-Startup returns 0 (on SER:); the disk alone then boots Workbench (SetSwitch on, DH0 on unit 0), no [alert]/[exc] |
+| cdgui | Mac ROM, CD | the same CD with the installer from WBStartup: its window = tests/ref/cdgui.ppm.gz; Install..., Install in the requester; the last requester = tests/ref/cdgui_done.ppm.gz; the disk alone boots Workbench |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
