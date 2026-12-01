@@ -320,6 +320,31 @@ link to the clusters macmidi.out.<n> and macmidi.in.<n>:
   ActivateXmit announces; camd.library's transmit and receive functions are called inside
   Disable()/Enable(), as from an interrupt.
 
+### Other serial uses
+
+Modem port = serial.device unit 0; printer port = unit 1 with Debug Console Disabled (Serial Options).
+Bit rates 110-57600; 7-wire handshake: HSKo (DTR) out, HSKi (CTS) in, GPi (DCD) as carrier detect.
+
+- AmiTCP/IP over SLIP (a dialled modem, or a null-modem cable to another computer):
+  `python3 -I net/slip_install.py <hdf> --local <IP> --peer <IP> [--baud N] [--unit N] [--7wire] [--dns IP]`
+  installs AmiTCP/IP 3.0b2 (Aminet comm/net/AmiTCP-bin-30b2.lha) with the archive's rhslip.device
+  (`--cslip`: rhcslip.device, header compression), ENVARC:Sana2/rhslip0.config and AmiTCP:bin/startslip,
+  started from S:User-Startup. rhslip.device does not dial: the modem gets its dial command first
+  (`Echo >SER: "ATDT<number>"` at the line's rate, or a terminal program), then startslip takes the
+  line. 7WIRE for a hardware-handshake modem cable above 9600 baud; CD makes the driver follow the
+  carrier on GPi. PPP: a SANA-II PPP driver (Aminet comm/net/PPP1_45, ppp.device) takes serial.device
+  and the unit the same way and replaces slip0 in startslip; not verified here (the host side of a
+  test would need a PPP peer).
+- Null-modem file transfer: C-Kermit 5A for the Amiga (Aminet comm/misc/C-Kermit-5A,
+  kermit/bin/ckiker.exe as C:kermit; serial.device unit 0, shared): `kermit -i -b 9600 -s <file>` and
+  `kermit -i -b 9600 -r` against Kermit on the other computer (`-i`: binary; without it line ends are
+  converted).
+- Printing: `python3 -I amiga/printer_prefs.py <hdf> --driver ImagewriterII --unit 1` copies Workbench
+  3.1's ImagewriterII driver from Storage/Printers to DEVS:Printers and writes ENVARC:Sys/printer.prefs
+  (serial port, the unit in the PUNT chunk, which the Printer preferences editor of 3.1 does not show);
+  printer.device then prints through serial.device at its default rate (Serial Options ▸ Baud Rate;
+  9600 for an ImageWriter II). An ImageWriter on the printer port needs Debug Console Disabled.
+
 ## Floppy drives
 
 There is no floppy hardware; DF0:-DF3: are disk images of 880 KB (ADF, 901120 bytes) in RAM
@@ -565,6 +590,9 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | midi | Mac ROM | stage 2 measures no TRxC clock on qemu's SCC; Serial Options shows MIDI Clock Automatic (None) and Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save, Boot; after the ColdReboot serial.device has the clock for both ports and sertest_host.py scenario midi passes (31250 accepted, 30000 refused, 2048 bytes each way and MIDI messages at 31250: qemu ignores the clock source, so the data path at the nominal rate); the saved block is version 5 and the next Mac startup hands the setting over |
 | paula | Mac ROM | bench/paulaser (Paula's serial registers on the modem port) against bench/paulaser_host.py, with a version 5 settings block that sets MIDI Clock 1 MHz: polled SERDAT/SERDATR at 9600, 1024 bytes in through the RBF interrupt (CRC-32) and echoed through the TBE interrupt, ADKCON UARTBRK on WR5, SERPER 112 in MIDI mode with a MIDI stream echoed, 100 bytes into the 64-character queue (the rest lost, OVRUN) |
 | camd | Mac ROM | amiga/midi_install.py (camd.library 40.5, DEVS:Midi/macmidi), MIDI Clock 1 MHz in a version 5 settings block; bench/camdtest against bench/camdtest_host.py: plain interface (note on, note off and SysEx out, a note on in), MIDI Timepiece (smart routing mode at the first open; $F5 port selection with the status byte again after a change; input from ports 1 and 3 into separate links, a timing clock included) |
+| print | Mac ROM | amiga/printer_prefs.py (ImagewriterII, serial port, unit 0); `Copy S:print.txt PRT:` with ANSI sequences: the host receives the driver's initialisation (ESC c ESC l0 ESC A), underline (ESC X / ESC Y), bold (ESC ! / ESC ") and the text |
+| xfer | Mac ROM | C-Kermit 5A on the Amiga: 6 KB to the host (bench/kermit_rx.py; the host's C-Kermit 9.0.302 refuses received files on macOS) and 6 KB from the host's C-Kermit over a raw TCP socket; both files equal |
+| slip | Mac ROM | net/slip_install.py --test (AmiTCP/IP 3.0b2, rhslip.device, unit 0 at 38400): ping -c 3 to the far end played by bench/slip_peer.py; 3 of 3 answered in SYS:slip-ping.txt |
 | auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A; with $C00, MIDI Clock and Paula Serial, which a version 4 block does not hold); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,

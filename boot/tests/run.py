@@ -57,6 +57,12 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              OVRUN) against bench/paulaser_host.py
   camd       rom: camd.library 40.5 and the macmidi CAMD driver (amiga/midi_install.py); bench/camdtest
              against bench/camdtest_host.py: plain interface and MIDI Timepiece ($F5 addressing)
+  print      rom: printer.device with Workbench 3.1's ImagewriterII driver on the modem port: the driver's
+             codes (initialisation, underline, bold) and the text at the host
+  xfer       rom: null-modem file transfer with Kermit both ways (C-Kermit 5A on the Amiga, the host's
+             C-Kermit), the files compared
+  slip       rom: AmiTCP/IP with SLIP on the modem port (net/slip_install.py --test): ping to the far end,
+             played by bench/slip_peer.py
   fdmenu     rom: Early Startup Control, Floppy Options: 4 Drives, file picker (Folder, Subdirectories,
              Whole Disk; saved), DF0: an ADF of DH0:Floppies (boots, written back in place across a
              restart), DF1: an ADF of the HFS boot partition's Floppies
@@ -570,6 +576,133 @@ def t_camd(args, d):
     return '%d host checks, Amiga side without errors' % len(passes)
 
 
+def t_print(args, d):
+    """printing through printer.device with Workbench 3.1's ImagewriterII driver on the modem port
+    (amiga/printer_prefs.py: the driver from Storage/Printers, printer.prefs with the serial port, unit 0),
+    a text with ANSI sequences copied to PRT:; the bytes at the host hold the driver's translation (aRIN
+    initThisPrinter, underline ESC X / ESC Y, bold ESC ! / ESC "; v40_src/workbench/devs/printer/imagewriter
+    data.c, dospecial.c) and the text"""
+    txt = os.path.join(d, 'print.txt')
+    with open(txt, 'wb') as f:
+        f.write(b'\x1b#1Serial printer test\n\x1b[4mUnderlined\x1b[24m and \x1b[1mBold\x1b[22m\nEnd of the page\n')
+    hdf = prep_hdf(args, d, [(txt, 'S/print.txt')], ['Copy S:print.txt PRT:', 'Wait 2', 'Echo >SER: "PRINTDONE"'])
+    sh(PY + [os.path.join(BOOT, 'amiga', 'printer_prefs.py'), hdf, '--driver', 'ImagewriterII', '--unit', '0'])
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    got = bytearray()
+    with Q.Qemu('print', d, rom_args(hdf), extra_serial=ser) as q:
+        s = None
+        for _ in range(100):
+            try: s = socket.create_connection(('127.0.0.1', port), timeout=2); break
+            except OSError: time.sleep(0.2)
+        check(s, 'Not connected: modem port socket')
+        s.settimeout(1)
+        end = time.time() + 240
+        while time.time() < end and b'PRINTDONE' not in got:
+            try:
+                b = s.recv(4096)
+                if b: got += b
+            except socket.timeout:
+                pass
+        s.close()
+        with open(os.path.join(d, 'printer.bin'), 'wb') as f: f.write(got)
+        check(b'PRINTDONE' in got, 'Not finished: no PRINTDONE after the print')
+        no_bad(q)
+    data = bytes(got[got.find(b'\x1bc'):]) if b'\x1bc' in got else bytes(got)
+    for what, want in (('initialisation (aRIN)', b'\x1bc\x1bl0\x1bA'), ('text', b'Serial printer test'),
+                       ('underline on/off', b'\x1bXUnderlined\x1bY'), ('bold on/off', b'\x1b!Bold\x1b"'),
+                       ('last line', b'End of the page')):
+        check(want in data, 'Not printed: %s (%r)' % (what, data[:120]))
+    return 'ImagewriterII codes and text received (%d bytes)' % len(data)
+
+
+KERMIT_LHA = os.environ.get('KERMIT_LHA', '/Volumes/osport/resources/os/install/amigaos/aminet/C-Kermit-5A.lha')
+
+
+def t_xfer(args, d):
+    """null-modem file transfer with Kermit both ways: C-Kermit 5A for the Amiga (Aminet
+    comm/misc/C-Kermit-5A, kermit/bin/ckiker.exe as C:kermit, serial.device unit 0 shared). 6 KB Amiga ->
+    host into bench/kermit_rx.py (the host's C-Kermit 9.0.302 refuses every received file on macOS:
+    "Write access denied"), 6 KB host -> Amiga sent by the host's C-Kermit over a raw TCP socket; both
+    compared byte for byte (the received file copied to SYS: and read from the volume image)"""
+    import random
+    t = os.path.join(d, 'kermit')
+    os.makedirs(t, exist_ok=True)
+    sh(['lha', 'xqw=' + t, KERMIT_LHA, 'kermit/bin/ckiker.exe'])
+    rnd = random.Random(5)
+    amiga = bytes(rnd.randrange(256) for _ in range(6144)); host = bytes(rnd.randrange(256) for _ in range(6144))
+    pa, ph = os.path.join(d, 'amiga.bin'), os.path.join(d, 'host.bin')
+    with open(pa, 'wb') as f: f.write(amiga)
+    with open(ph, 'wb') as f: f.write(host)
+    hdf = prep_hdf(args, d, [(os.path.join(t, 'kermit', 'bin', 'ckiker.exe'), 'c/kermit'), (pa, 'amiga.bin')],
+                   ['CD RAM:', 'Copy SYS:amiga.bin RAM:', 'Echo >SER: "KERMITREADY"',
+                    'C:kermit <NIL: >NIL: -q -i -b 9600 -s amiga.bin', 'C:kermit <NIL: >NIL: -q -i -b 9600 -r',
+                    'Copy RAM:host.bin SYS:host.bin', 'Wait 3', 'Echo >SER: "XFERDONE"'])
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+
+    def wait_for(word, timeout):
+        s = None
+        for _ in range(100):
+            try: s = socket.create_connection(('127.0.0.1', port), timeout=2); break
+            except OSError: time.sleep(0.2)
+        check(s, 'Not connected: modem port socket')
+        s.settimeout(1); got = b''; end = time.time() + timeout
+        while time.time() < end and word not in got:
+            try: got += s.recv(4096)
+            except socket.timeout: pass
+        s.close()
+        return word in got
+
+    rx = os.path.join(d, 'amiga_rx.bin')
+    if os.path.exists(rx): os.remove(rx)
+    with Q.Qemu('xfer', d, scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False), extra_serial=ser) as q:
+        check(wait_for(b'KERMITREADY', 240), 'Not started: Kermit (no KERMITREADY)')
+        r0 = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'kermit_rx.py'), 'tcp:127.0.0.1:%d' % port, rx, '--wait', '180'],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
+        ksc = os.path.join(d, 'xfer.ksc')
+        with open(ksc, 'w') as f:
+            f.write('set host 127.0.0.1 %d /raw-socket\nset carrier-watch off\nset flow none\nset parity none\n'
+                    'set file type binary\nset retry-limit 40\nsend %s\necho send status \\v(status)\nquit\n' % (port, ph))
+        r = subprocess.run(['kermit', ksc], cwd=d, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600)
+        with open(os.path.join(d, 'kermit.txt'), 'w') as f: f.write(r0.stdout + r.stdout)
+        check(wait_for(b'XFERDONE', 120), 'Not finished: no XFERDONE (host kermit: %s)' % r.stdout.strip()[-200:])
+        time.sleep(5)
+        no_bad(q)
+    check(os.path.exists(rx) and open(rx, 'rb').read() == amiga, 'Not matched: the file from the Amiga')
+    back = os.path.join(d, 'host_back.bin')
+    if os.path.exists(back): os.remove(back)
+    sh([XDF, hdf, 'read', 'host.bin', back])
+    check(open(back, 'rb').read() == host, 'Not matched: the file on the Amiga volume')
+    return '6 KB each way with Kermit, both files equal'
+
+
+def t_slip(args, d):
+    """AmiTCP/IP 3.0b2 with SLIP on the modem port (net/slip_install.py --test: rhslip.device, serial.device
+    unit 0 at 38400, 10.0.2.15 -> 10.0.2.2): ping -c 3 to the far end, which bench/slip_peer.py plays on the
+    TCP socket (ICMP echo replies); the ping report written to SYS:slip-ping.txt"""
+    hdf = prep_hdf(args, d)
+    sh(PY + [os.path.join(BOOT, 'net', 'slip_install.py'), hdf, '--test'])
+    port = free_port()
+    ser = ['-chardev', 'socket,id=sa,host=127.0.0.1,port=%d,server=on,wait=off' % port, '-serial', 'chardev:sa']
+    with Q.Qemu('slip', d, scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False), extra_serial=ser) as q:
+        r = subprocess.run(PY + [os.path.join(BOOT, 'bench', 'slip_peer.py'), 'tcp:127.0.0.1:%d' % port, '--peer', '10.0.2.2'],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=400)
+        with open(os.path.join(d, 'peer.txt'), 'w') as f: f.write(r.stdout)
+        time.sleep(10)
+        no_bad(q)
+    st = os.path.join(d, 'slip-start.txt')
+    if os.path.exists(st): os.remove(st)
+    subprocess.run([XDF, hdf, 'read', 'slip-start.txt', st], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    check(r.returncode == 0, 'Not answered: 3 ICMP echo requests (%s; startslip: %r)' % (r.stdout.strip()[-200:], open(st, encoding='latin-1').read()[-300:] if os.path.exists(st) else '-'))
+    rep = os.path.join(d, 'slip-ping.txt')
+    if os.path.exists(rep): os.remove(rep)
+    sh([XDF, hdf, 'read', 'slip-ping.txt', rep])
+    text = open(rep, encoding='latin-1').read()
+    check('3 packets transmitted, 3 packets received' in text, 'Not matched: the ping report (%r)' % text[-200:])
+    return 'ping over SLIP: 3 of 3 answered'
+
+
 def t_joystick(args, d):
     import re
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'joytest'), 'c/joytest')], ['Run >NIL: joytest'])
@@ -1004,7 +1137,8 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
-         ('midi', 'rom', t_midi), ('paula', 'rom', t_paula), ('camd', 'rom', t_camd)]
+         ('midi', 'rom', t_midi), ('paula', 'rom', t_paula), ('camd', 'rom', t_camd),
+         ('print', 'rom', t_print), ('xfer', 'rom', t_xfer), ('slip', 'rom', t_slip)]
 
 
 def main():
