@@ -58,6 +58,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   traps      bench: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
              the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates
   windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen
+  vbr0       bench: bench/vbrtest as C:WHDLoad: MOVEC VBR rerouted, VBR 0 virtual, a trap on a page-0 stack
 """
 import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -706,6 +707,23 @@ def t_windows(args, d):
     return 'view of the second window across the screen (green at the centre)'
 
 
+def t_vbr0(args, d):
+    """bench/vbrtest as C:WHDLoad: the virtual VBR 0 (cart/vbr.c vbr_movec): after a write into page 0 above the
+    vectors, MOVEC D0,VBR with 0 is rerouted, MOVEC VBR,D1 reads 0, a TRAP #0 is taken with its handler at
+    $80 and the supervisor stack at $600 in page 0, and the old VBR goes back"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'vbrtest'), 'c/WHDLoad')], ['WHDLoad'])
+    with Q.Qemu('vbr0', d, bench_args(hdf), bios=False, console='A') as q:
+        m = q.wait_log(r'\[vbrtest\] VBR read 0: (\w), trap on a page-0 stack: (\w), MOVEC rerouted: (\w)', 150)
+        check(m, 'Not run: vbrtest')
+        check(m.group(3) == 'y', 'Not rerouted: the MOVEC to VBR of the program named WHDLoad')
+        check(m.group(1) == 'y', 'Not 0: VBR read back after MOVEC 0')
+        check(m.group(2) == 'y', 'Not taken: TRAP #0 with the supervisor stack in page 0')
+        check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after vbrtest')
+        time.sleep(3)
+        no_bad(q)
+    return 'MOVEC rerouted, VBR read 0, trap on a page-0 stack taken'
+
+
 def t_reboot(args, d):
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'reboot'), 'c/reboot')], ['reboot'])
     with Q.Qemu('reboot', d, rom_args(hdf)) as q:
@@ -1087,7 +1105,7 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
          ('profiles', 'rom', t_profiles), ('paula', 'rom', t_paula),
          ('fpu', 'rom', t_fpu), ('traps', 'bench', t_traps),
-         ('windows', 'bench', t_windows)]
+         ('windows', 'bench', t_windows), ('vbr0', 'bench', t_vbr0)]
 
 
 def main():
@@ -1108,8 +1126,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest wintest chkautoinc-test')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'wintest', 'chkautoinc-test'],
+        print('build: make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest wintest vbrtest chkautoinc-test')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'wintest', 'vbrtest', 'chkautoinc-test'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

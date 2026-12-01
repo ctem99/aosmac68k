@@ -367,13 +367,22 @@ void custom_rmode(int on)
 {
 	if (on == rmode || !pte_custom) return;
 	rmode = on;
-	if (on && low_free && pte_low && !low_tr) {
+	if (on && low_free && pte_low && !low_tr && !vbr_virt0) {
 		vbr_low_enter();                              /* the cartridge's handlers into the guarded cells */
 		*pte_low |= 4u;
 		low_free = 0;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	}
 	if (!tracing) cus_restore();
+}
+/* page 0 writable: the vector table of a program on the virtual VBR 0 (vbr.c vbr_movec), which the
+ * CPU does not use */
+void low_open(void)
+{
+	if (!pte_low) return;
+	low_free = 1;
+	*pte_low &= ~4u;
+	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 }
 /* bytes [a, a + n) of vbr_tab written (in the cells now, through the alias): each long touched goes
  * to the Amiga table, the slot gets its value from snap back (vbr.c vbr_wrote) */
@@ -526,6 +535,9 @@ int acc_fault_c(u32 frame)
 				*pte_low &= ~4u;
 				__asm__ volatile("nop\n\tpflusha" ::: "memory");
 				puts_("[vecs] page 0 written above the vectors: writable until VBR 0\n");
+				/* WHDLoad clears and loads the installed program's memory from 0 before it sets VBR 0:
+				 * its MOVEC to VBR near this code are rerouted now (vbr.c), so VBR 0 is virtual from the start */
+				if (vbr_whd_patch(F32(2))) puts_("[vecs] MOVEC to/from VBR rerouted near the page-0 writer\n");
 				if (!(ssw & 0x1000)) complete_wbs(frame, 0);
 				return 1;
 			}
@@ -607,8 +619,10 @@ int trace_c(u32 frame)
 		*pte_low |= 4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		if (low_tr == 2) __asm__ volatile("movec %0, %%vbr" :: "d"(0));
+		i = low_tr;
 		low_tr = 0;
 		custom_rmode(vbr_low_fix());
+		if (i == 2) (void)vbr_whd_enter(F32(2));    /* VBR 0 set by WHDLoad's code here: virtual from now on (vbr.c) */
 	}
 	if (vbr_tr) {
 		vbr_tr = 0;

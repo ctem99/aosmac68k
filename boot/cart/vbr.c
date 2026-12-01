@@ -135,6 +135,110 @@ int vbr_low_fix(void)
 	return s;
 }
 
+/* WHDLoad with NoVBRMove sets VBR 0 for the installed program and reads it back at every resload call.
+ * On VBR 0 the CPU takes every exception through page 0, so the cartridge's slots there must be guarded
+ * by write protection, and an exception frame stacked into page 0 (WHDLoad's Kickstart emulation: its
+ * supervisor stack at $400) then faults while it is stacked and halts the CPU. So VBR 0 is virtual
+ * under WHDLoad: the first time the cartridge finds VBR 0 (the tick, or a write into page 0 on VBR 0),
+ * WHDLoad's MOVEC to and from VBR around that code (+-96 KB: $4E7A/$4E7B with control register $801)
+ * become MOVEC with control register $FFF, which a 68040 rejects as an illegal instruction (M68040 UM
+ * MOVEC: unimplemented control registers); cart.S movec_hook carries them out on vbr_virt (vbr_movec).
+ * The CPU stays on vbr_tab, the program sees VBR 0 and page 0 as its vector table (vbr_amiga 0, the
+ * cells writable, chip.c low_open), the custom page traps reads as for VBR 0 (chip.c custom_rmode). A
+ * MOVEC of another value to VBR ends it: the Amiga table the system had (vbr_os) again. */
+u8 vbr_virt0;                           /* a program runs on the virtual VBR 0 */
+volatile u32 *vbr_os;                   /* the Amiga table before VBR 0 */
+u32 vbr_movec_c, vbr_patched_c;
+#define MOVEC_VIRT 0x0FFF
+int vecs_ram_addr(u32 a);
+/* the running task is WHDLoad: its name or, for a CLI process, its command name ends in "WHDLoad"
+ * (exec/tasks.i ln_Name 10, dos/dosextens.h pr_CLI 172, cli_CommandName 16) */
+static int ends_whd(const volatile u8 *s, u32 n)
+{
+	static const char w[] = "whdload";
+	u32 i;
+	if (n < 7) return 0;
+	for (i = 0; i < 7; i++) if ((s[n - 7 + i] | 0x20) != w[i]) return 0;
+	return 1;
+}
+static int is_whdload(void)
+{
+	u32 eb = *(volatile u32 *)4, t, s, n, cli;
+	if (!vecs_ram_addr(eb)) return 0;
+	t = *(volatile u32 *)(eb + 0x114);
+	if (!vecs_ram_addr(t)) return 0;
+	s = *(volatile u32 *)(t + 10);
+	if (vecs_ram_addr(s)) { for (n = 0; n < 64 && *(volatile u8 *)(s + n); n++) ; if (ends_whd((volatile u8 *)s, n)) return 1; }
+	if (*(volatile u8 *)(t + 8) != 13) return 0;
+	cli = *(volatile u32 *)(t + 172) << 2;
+	if (!cli || !vecs_ram_addr(cli)) return 0;
+	s = *(volatile u32 *)(cli + 16) << 2;
+	return s && vecs_ram_addr(s) && ends_whd((volatile u8 *)(s + 1), *(volatile u8 *)s);
+}
+int vbr_whd_patch(u32 anchor)
+{
+	u32 a, lo, hi, ok = 0;
+	int n = 0;
+	if (anchor < 0x1000 || anchor >= 0x00F00000 || !vecs_ram_addr(anchor) || !is_whdload()) return 0;
+	lo = (anchor > 0x19000 ? anchor - 0x18000 : 0x1000) & ~1u;
+	hi = anchor + 0x18000 < 0x00F00000 ? anchor + 0x18000 : 0x00F00000;
+	for (a = lo; a + 4 <= hi; a += 2) {
+		u16 w;
+		if (a == lo || !(a & 0xFFF)) ok = vecs_ram_addr(a) && vecs_ram_addr(a | 0xFFF);   /* a page of RAM */
+		if (!ok) continue;
+		w = *(volatile u16 *)a;
+		if ((w & 0xFFFE) == 0x4E7A && (*(volatile u16 *)(a + 2) & 0x0FFF) == 0x0801) {
+			*(volatile u16 *)(a + 2) |= MOVEC_VIRT;
+			n++;
+		}
+	}
+	if (n) __asm__ volatile("nop\n\tcpusha %%bc\n\tnop" ::: "memory");
+	vbr_patched_c += (u32)n;
+	return n;
+}
+static void virt_on(void)
+{
+	if (vbr_amiga) vbr_os = vbr_amiga;
+	vbr_amiga = 0;
+	vbr_virt0 = 1;
+	low_open();
+	custom_rmode(1);
+}
+/* VBR is 0 (a MOVEC not patched yet); anchor: an address in the code that set it. 1 when the
+ * program now runs on the virtual VBR 0, with VBR on vbr_tab. */
+int vbr_whd_enter(u32 anchor)
+{
+	int i, n = vbr_whd_patch(anchor);
+	if (!n) n = vbr_whd_patch(*(volatile u32 *)0x10);   /* its illegal-instruction handler (vector 4) */
+	if (!n || !vbr_low_w) return 0;
+	for (i = 0; i < low_n; i++)                      /* the program's values of the guarded cells */
+		if (vbr_ours(low_slot[i], vbr_low_w[low_slot[i]])) vbr_low_w[low_slot[i]] = vbr_low[1][i];
+	__asm__ volatile("movec %0, %%vbr" :: "d"((u32)vbr_tab));
+	virt_on();
+	puts_("[vecs] VBR 0 virtual: "); dec_((u32)n); puts_(" MOVEC to/from VBR rerouted near $"); hex(anchor, 8); puts_("\n");
+	return 1;
+}
+/* cart.S movec_hook: regs = d0-d7/a0-a6 of the program, the exception frame (format 0) behind them */
+void vbr_movec(u32 *regs)
+{
+	u32 frame = (u32)regs + 60, pc = *(volatile u32 *)(frame + 2), v;
+	u16 op = *(volatile u16 *)pc;
+	int rn = *(volatile u16 *)(pc + 2) >> 12;
+	vbr_movec_c++;
+	if (op == 0x4E7A) {                              /* MOVEC VBR,Rn */
+		__asm__ volatile("movec %%vbr, %0" : "=d"(v));
+		if (rn < 15) regs[rn] = vbr_virt0 ? 0 : v;
+	} else {                                         /* MOVEC Rn,VBR */
+		v = rn < 15 ? regs[rn] : frame + 8;
+		if (!v) { if (!vbr_virt0) virt_on(); }
+		else {
+			if (vbr_virt0) { vbr_virt0 = 0; vbr_amiga = vbr_os; custom_rmode(0); }
+			if (v != (u32)vbr_tab) __asm__ volatile("movec %0, %%vbr" :: "d"(v));   /* adopted by the next tick */
+		}
+	}
+	*(volatile u32 *)(frame + 2) = pc + 4;
+}
+
 void vbr_init(void)
 {
 	int n;

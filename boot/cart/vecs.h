@@ -73,6 +73,11 @@ int  vbr_low_fix(void);
 void vbr_low_enter(void);
 extern volatile u32 *vbr_low_w;
 void custom_rmode(int on);                       /* chip.c: custom-page reads trapped too (VBR 0) */
+void low_open(void);                             /* chip.c: page 0 writable (the program's own memory) */
+extern u8 vbr_virt0;                             /* vbr.c: a program runs on the virtual VBR 0 (WHDLoad) */
+extern volatile u32 *vbr_os;
+int vbr_whd_enter(u32 anchor);                   /* vbr.c: WHDLoad's MOVEC VBR rerouted, VBR 0 virtual */
+int vbr_whd_patch(u32 anchor);
 void beam_live(void);                            /* vecs.c: VPOSR/VHPOSR cells from the VIA clock now */
 
 #define BLOG_SIZE 32768                 /* RAM log ring (vecs.c blog_put, bootlog.c), power of 2; must match cart/link.ld */

@@ -495,9 +495,10 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		__asm__ volatile("movec %%vbr, %0" : "=d"(vbr));
 		/* VBR 0: the program runs on the table at 0 (WHDLoad NoVBRMove), whose guarded slots
 		 * still lead here (vbr.c); it stays, and the custom page traps reads (chip.c) */
-		custom_rmode(vbr == 0);
-		on0 = vbr == 0;
-		if (vbr == 0) vbr_amiga = 0;
+		if (vbr == 0 && vbr_whd_enter(pc)) vbr = (u32)vbr_tab;   /* WHDLoad: VBR 0 virtual (vbr.c) */
+		custom_rmode(vbr == 0 || vbr_virt0);
+		on0 = vbr == 0 || vbr_virt0;
+		if (vbr == 0) { if (vbr_amiga) vbr_os = vbr_amiga; vbr_amiga = 0; }
 		else if (vbr != (u32)vbr_tab) {
 			vbr_adopt(vbr);
 			__asm__ volatile("movec %0, %%vbr" :: "d"((u32)vbr_tab));
@@ -676,8 +677,10 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 					if (h & 1) return -1;              /* no handler a CPU could enter */
 					{
 						static u32 said[8];
-						if (disp_prog && said[alev[b]] != h) {
+						static u8 said_n;              /* a program that switches handlers all the time: 16 lines */
+						if (disp_prog && said[alev[b]] != h && said_n < 16) {
 							said[alev[b]] = h;
+							said_n++;
 							puts_("[vecs] level "); dec_(alev[b]); puts_(" interrupts to a program's handler at $"); hex(h, 8); puts_("\n");
 						}
 					}
@@ -870,7 +873,7 @@ void vecs_early(void)
 }
 
 /* ---- diagnostics: exceptions, Alert(), Mac interrupts, heartbeat ---- */
-extern void exc_hook(void), alert_hook(void), macirq_hook(void), l5_handler(void), super_flush(void), super_dtt1(u32 v), super_vbr(u32 v);
+extern void exc_hook(void), movec_hook(void), alert_hook(void), macirq_hook(void), l5_handler(void), super_flush(void), super_dtt1(u32 v), super_vbr(u32 v);
 extern u32 alert_orig, super_orig, super_probe_c;
 extern void super_hook(void);
 static u32 exc_count, macirq_count[8];
@@ -973,6 +976,7 @@ static void install_diag(void)
 	u32 i, eb = *(volatile u32 *)4;
 	vbr_init();
 	for (i = 0; i < sizeof vecs; i++) vbr_set(vecs[i], (u32)exc_hook);
+	vbr_set(4, (u32)movec_hook);     /* illegal instruction: the rerouted MOVEC VBR first (vbr.c vbr_movec) */
 	if (have_hw)                     /* levels 2-4 are Mac devices here; Amiga levels come from l6_handler */
 		for (i = 26; i <= 28; i++) vbr_set((int)i, (u32)macirq_hook);
 	vbr_set(29, (u32)l5_handler);    /* level 5: the sound chip (both boot paths) */

@@ -351,6 +351,16 @@ out/wintest: bench/wintest.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/wintest.bin $@
 .PHONY: wintest
 
+# bench/vbrtest: the virtual VBR 0 of WHDLoad (cart/vbr.c); installed as C:WHDLoad on a test volume
+vbrtest: out/vbrtest
+out/vbrtest: bench/vbrtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/vbrtest.c -o out/vbrtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/vbrtest.elf out/vbrtest.o
+	$(CHKAI) out/vbrtest.elf
+	$(OBJCOPY) -O binary out/vbrtest.elf out/vbrtest.bin
+	$(PY) bench/mkhunk.py out/vbrtest.bin $@
+.PHONY: vbrtest
+
 # bench/traptest: an instruction that traps twice in the write trap (cart/chip.c trace_one) on VBR 0;
 # run it from S:User-Startup (one-hunk build as crashtest)
 traptest: out/traptest

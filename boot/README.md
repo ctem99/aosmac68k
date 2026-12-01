@@ -449,6 +449,13 @@ table", at address 0 as on a 68000.
   written in (VBR on vbr_tab, or VBR 0); writing the cartridge's own value back changes nothing (WHDLoad
   swaps low chip memory between the operating system and the installed program and writes back what
   it read). Other cells of page 0 take writes as they come. A tick that finds VBR 0 leaves it there.
+- VBR 0 under WHDLoad is virtual (vbr.c vbr_movec): the first time the cartridge finds VBR 0 set by
+  WHDLoad (its process clearing the program's memory above the vectors, a write into page 0 on VBR 0,
+  or the tick), the MOVEC to and from VBR of WHDLoad's code within 96 KB of that point get control
+  register $FFF, which the 68040 rejects as an illegal instruction; cart.S movec_hook carries them out.
+  The CPU stays on vbr_tab, MOVEC VBR,Rn gives 0, and page 0 is the program's own vector table and
+  memory, writable (exception frames on a supervisor stack in page 0 and code at $18-$80 work). A MOVEC
+  of another value to VBR returns to the Amiga table the system had. WHDLoad's files are not changed.
 - Hooks for programs that manage vectors themselves (cart/vecs.h): vbr_amiga (the Amiga table),
   vbr_adopt(table), vbr_ours(slot, value), vbr_get/vbr_put(slot), vbr_tab.
 - The interrupt and exception handlers run their C code on a 16 KB stack of their own (cart.S
@@ -483,10 +490,7 @@ page 0 on qemu; on a 68040 the handler completes a write from the write-back buf
 
 Not covered: WHDLoad without these options; WHDLoad's MMU features (Snoop, memory protection,
 ChipNoCache); programs that poll the beam with interrupts masked without setting VBR 0; programs
-whose code or supervisor stack is in page 0 while VBR is 0: the guarded slots hold the cartridge's
-handlers whatever the program wrote there (Shadow of the Beast keeps code at $18-$80 and runs into
-those values), and an exception frame stacked into the write-protected page is a double fault (Shadow of
-the Beast III, supervisor stack at $256).
+other than WHDLoad that set VBR 0 themselves and keep code or their supervisor stack in page 0.
 
 ## Shut Down
 
@@ -550,7 +554,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --list        # tests and their boot path
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest wintest chkautoinc-test; the release test also
+tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest wintest vbrtest chkautoinc-test; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -581,6 +585,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | fpu | Mac ROM | stage 2: FRESTORE of a null frame, then FSAVE: a null frame ("[s2] FPU reset state: FSAVE frame 00000000"), as on a 68040 |
 | traps | -kernel | bench/traptest: VBR 0, then "move.w $DFF006,$3FC.w" (a custom-page read, trapped on VBR 0, and a write into page 0, trapped again): the IPL after it is the one before it (0); then BPLCON0 with LACE: VPOSR LOF takes both values; Workbench, no [alert]/[exc] |
 | windows | -kernel | bench/wintest: a 5-line hires bar whose DIWHIGH window ends at line $23, then a lores view in a second window (lines $2A-$121): the view fills the screen (green at the centre and the sides), no [alert]/[exc] |
+| vbr0 | -kernel | bench/vbrtest installed as C:WHDLoad: after a write into page 0 above the vectors, its MOVEC to VBR is rerouted (control register $FFF), MOVEC 0 to VBR then VBR read back gives 0 with the CPU on the cartridge's table, a TRAP #0 with its handler at $80 and the supervisor stack at $600 is taken, VBR set back; Workbench, no [alert]/[exc] |
 
 qemu: the project's build, `sh tests/build_qemu.sh`: qemu 11.1.2 with the patches of tests/ (list in the
 script's header) in /Volumes/osport/common/qemu-aos/bin/qemu-system-m68k. tests/qemu.py runs it when it
