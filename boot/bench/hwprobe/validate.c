@@ -18,6 +18,7 @@
  * bit 7 = released; F11 = $67 (cart/adb.c: Left Amiga). */
 #include "hwp.h"
 #include "../../report.h"
+#include "../../sccclk.h"
 
 static u32 np, nf, nc;
 static void item(int st, int name, const char *meas, const char *exp)
@@ -269,7 +270,7 @@ static void emulation(void)
 /* ---------------- serial ---------------- */
 static u32 scc_base(void) { return HWINFO[0] == HW_MAGIC && HWINFO[8] ? HWINFO[8] : SCC_DEF; }
 static void wr(u32 c, u8 r, u8 v) { R8(c) = r; R8(c) = v; }
-struct st { u32 ctl, dat, ext, n, got, bad, clocks, toggles; };
+struct st { u32 ctl, dat, ext, n, got, bad, clocks, toggles, khz; };
 static u32 loop_sv(u32 a)
 {
 	struct st *s = (struct st *)a;
@@ -296,9 +297,8 @@ static u32 loop_sv(u32 a)
 		s->clocks = clk_poll(&k);
 	}
 out:
-	R8(s->ctl) = 0x10;
-	for (i = 0, last = R8(s->ctl) & 0x28; i < 20000; i++) { u32 v = R8(s->ctl) & 0x28; if (v != last) { s->toggles++; last = v; } }
-	R8(s->ctl) = 0x30;
+	if (s->ext) s->khz = sccclk_measure((volatile u8 *)s->ctl, (volatile u8 *)s->dat, &s->toggles);   /* sccclk.h */
+	(void)last;
 	wr(s->ctl, 14, 0x00); wr(s->ctl, 15, 0x00); wr(s->ctl, 4, 0x44); wr(s->ctl, 11, 0x50); wr(s->ctl, 14, 0x00);
 	wr(s->ctl, 12, 0x0A); wr(s->ctl, 13, 0x00); wr(s->ctl, 14, 0x01); wr(s->ctl, 10, 0x00);
 	wr(s->ctl, 3, 0xC1); wr(s->ctl, 5, 0xEA); wr(s->ctl, 1, 0x00);
@@ -356,8 +356,8 @@ static void serial(void)
 			sv(loop_sv, (u32)&e);
 			M(S_VA_V_PLUG, e.got, e.bad);
 			item(!e.got ? CHECK : e.got == 8 && !e.bad ? PASS : FAIL, S_VA_I_PLUGA + (int)u, e.got ? m : T(S_VA_V_NOPLUG), T(S_VA_E_PLUG));
-			M(S_VA_V_TOGGLES, e.toggles);
-			item(CHECK, S_VA_I_CLKA + (int)u, e.toggles > 100 ? m : T(S_VA_V_NOCLOCK), T(S_VA_E_EXTCLK));
+			if (e.khz) M(S_VA_V_CLOCK, e.khz, e.toggles); else M(S_VA_V_TOGGLES, e.toggles);
+			item(CHECK, S_VA_I_CLKA + (int)u, e.toggles >= SCCCLK_TOGGLES ? m : T(S_VA_V_NOCLOCK), T(S_VA_E_EXTCLK));
 		}
 	}
 }
@@ -367,7 +367,7 @@ static void adb(void)
 {
 	char m[64];
 	const struct dx_ent *rq = dx_find(D_ADB_REQ), *lg = dx_find(D_ADB_LOG);
-	u32 a, n0, i, kbd = 0, mouse = 0, secs = O.keys ? O.keys : 10, seen, downs = 0, ups = 0, f11d = 0, f11u = 0, lost = 0;
+	u32 a, n0, i, kbd = 0, mouse = 0, secs = O.keys ? O.keys : 10, seen, downs = 0, ups = 0, f11d = 0, f11u = 0;
 	u8 held[128];
 	head(S_VA_H_ADB);
 	if (!dx_ok() || !rq || !lg) { item(FAIL, S_VA_I_ADBDEV, T(S_R_NODIAG), T(S_VA_E_ADBDEV)); return; }
@@ -388,12 +388,13 @@ static void adb(void)
 	M(S_VA_V_HANDLER, mouse); item(mouse ? PASS : FAIL, S_VA_I_ADBMOUSE, mouse ? m : T(S_VA_V_ABSENT), T(S_VA_E_PRESENT));
 	P(S_VA_KEYS, secs);
 	out_flush();
+	if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(T(S_VA_CONKEYS));   /* the extension's console (development builds) */
 	mset(held, 0, sizeof held);
 	seen = dx_get(D_ADB_LOG_N, 0);
 	for (i = 0; i < secs * 50 && !brk(); i++) {
 		u32 now = dx_get(D_ADB_LOG_N, 0), j;
 		Delay(1);
-		if (now - seen > DX_ADB_N) { lost += now - seen - DX_ADB_N; seen = now - DX_ADB_N; }
+		if (now - seen > DX_ADB_N) seen = now - DX_ADB_N;
 		for (; seen != now; seen++) {
 			const struct dx_adb *e = (const struct dx_adb *)(lg->addr + (seen % DX_ADB_N) * lg->stride);
 			if (e->cmd != 0x2C || e->len == 0xFF || e->len < 2) continue;
@@ -405,11 +406,21 @@ static void adb(void)
 			}
 		}
 	}
+	for (i = 0; i < 50; i++) {                       /* one second more for the releases of keys still down */
+		u32 now = dx_get(D_ADB_LOG_N, 0), j;
+		Delay(1);
+		if (now - seen > DX_ADB_N) seen = now - DX_ADB_N;
+		for (; seen != now; seen++) {
+			const struct dx_adb *e = (const struct dx_adb *)(lg->addr + (seen % DX_ADB_N) * lg->stride);
+			if (e->cmd != 0x2C || e->len == 0xFF || e->len < 2) continue;
+			for (j = 0; j < 2; j++) if (e->b[j] != 0xFF && (e->b[j] & 0x80) && held[e->b[j] & 0x7F]) { ups++; held[e->b[j] & 0x7F] = 0; }
+		}
+	}
 	{
 		u32 stuck = 0;
 		for (i = 0; i < 128; i++) stuck += held[i];
 		M(S_VA_V_KEYS, downs, ups, stuck);
-		item(!downs || lost ? CHECK : stuck ? FAIL : PASS, S_VA_I_KEYUP, downs ? m : T(S_VA_V_NOKEYS), T(S_VA_E_KEYUP));   /* entries lost from the log: not judged */
+		item(!downs ? CHECK : stuck ? FAIL : PASS, S_VA_I_KEYUP, downs ? m : T(S_VA_V_NOKEYS), T(S_VA_E_KEYUP));
 		item(f11d && f11u ? PASS : CHECK, S_VA_I_F11, f11d && f11u ? T(S_VA_V_F11) : T(S_VA_V_NOF11), T(S_VA_E_F11));
 	}
 }
@@ -459,16 +470,17 @@ static void scsi(void)
 				item(ss[0] && (s8)buf[72] >= -75 ? PASS : ss[0] ? CHECK : FAIL, S_VA_I_WIFI, m, T(S_VA_E_WIFI));
 			}
 		} else if (t == 0) {
-			u32 fq, ms, n;
-			u64 e0 = eclock(&fq);
+			u32 fq, kbs, n;
+			u64 e0 = eclock(&fq), et;
 			for (n = 0; n < 16; n++) {
 				u8 c[10] = { 0x28, 0, 0, 0, (u8)((n * 128) >> 8), (u8)(n * 128), 0, 0, 128, 0 };
 				if (scmd((u32)io, c, 10, buf, 65536, 1, &act, &st) || st) break;
 			}
-			ms = ms_since(e0, fq);
-			M(S_VA_V_KBS, ms ? n * 64u * 1000u / ms : 0, n);
+			et = eclock(0) - e0;
+			kbs = et ? (u32)((u64)n * 64u * fq / et) : 0;
+			M(S_VA_V_KBS, kbs, n);
 			X(S_VA_E_SCSIRD, id);
-			item(n == 16 && ms && n * 64u * 1000u / ms >= 100 ? PASS : FAIL, S_VA_I_SCSIRD, m, x);
+			item(n == 16 && kbs >= 100 ? PASS : FAIL, S_VA_I_SCSIRD, m, x);
 			{       /* BlueSCSI: MODE SENSE page $31 (toolbox) and LOG SENSE of the error counter pages */
 				u8 c[6] = { 0x1A, 0x08, 0x31, 0, 64, 0 }, l[10] = { 0x4D, 0, 0x00, 0, 0, 0, 0, 0, 64, 0 };
 				int tb = !scmd((u32)io, c, 6, buf, 64, 1, &act, &st) && !st && act > 4;
@@ -487,17 +499,18 @@ static void scsi(void)
 	}
 	if (!dayna) item(CHECK, S_VA_I_WIFI, T(S_VA_V_NODAYNA), T(S_VA_E_WIFI));
 	if (O.write) {
-		u32 lba, i, bad = 0, fq, ms;
-		u64 e0;
+		u32 lba, i, bad = 0, fq, kbs;
+		u64 e0, et;
 		u8 *b2 = (u8 *)AllocMem(65536, MEMF_PUBLIC);
 		for (i = 0; i < 65536; i++) buf[i] = (u8)(i * 13 + (i >> 9));
 		e0 = eclock(&fq);
 		e = b2 ? scratch_rw(1, 128, buf, &lba) : -102;
-		ms = ms_since(e0, fq);
+		et = eclock(0) - e0;
 		if (!e) e = scratch_rw(0, 128, b2, &lba);
 		if (!e) for (i = 0; i < 65536; i++) if (buf[i] != b2[i]) bad++;
-		M(S_VA_V_WRATE, ms ? 64u * 1000u / ms : 0, bad);
-		item(!e && !bad && ms && 64u * 1000u / ms >= 100 ? PASS : FAIL, S_VA_I_SCSIWR, e ? ioerr_text(e) : m, T(S_VA_E_SCSIWR));
+		kbs = et ? (u32)(64u * (u64)fq / et) : 0;                 /* E-clock ticks: a fast write takes under 1 ms */
+		M(S_VA_V_WRATE, kbs, bad);
+		item(!e && !bad && kbs >= 100 ? PASS : FAIL, S_VA_I_SCSIWR, e ? ioerr_text(e) : m, T(S_VA_E_SCSIWR));
 		FreeMem((u32)b2, 65536);
 	} else item(CHECK, S_VA_I_SCSIWR, T(S_VA_V_NOWRITE), T(S_VA_E_SCSIWR));
 	FreeMem((u32)buf, 65536);
@@ -597,6 +610,8 @@ int validate_pending(void)
 	return 1;
 }
 
+static void mark(int id) { if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(T(id)); }   /* development builds: progress on the console */
+
 void set_validate(void)
 {
 	char m[64];
@@ -605,17 +620,18 @@ void set_validate(void)
 	P(S_VA_SUB);
 	P(S_VA_COLUMNS);
 	if (!dx_ok()) notdone(S_NOT_RUN, S_VA_O_EXT, T(S_R_NODIAG));
-	memory(); if (brk()) return;
-	timing(); if (brk()) return;
-	emulation(); if (brk()) return;
-	caches(); if (brk()) return;
-	sound(); if (brk()) return;
-	serial(); if (brk()) return;
-	adb(); if (brk()) return;
-	video(); if (brk()) return;
-	scsi(); if (brk()) return;
-	floppy(); if (brk()) return;
-	ether();
+	mark(S_VA_CON_MEM); memory(); if (brk()) return;
+	mark(S_VA_CON_TIM); timing(); if (brk()) return;
+	mark(S_VA_CON_EMU); emulation(); if (brk()) return;
+	mark(S_VA_CON_CACHE); caches(); if (brk()) return;
+	mark(S_VA_CON_SND); sound(); if (brk()) return;
+	mark(S_VA_CON_SER); serial(); if (brk()) return;
+	mark(S_VA_CON_ADB); adb(); if (brk()) return;
+	mark(S_VA_CON_VID); video(); if (brk()) return;
+	mark(S_VA_CON_SCSI); scsi(); if (brk()) return;
+	mark(S_VA_CON_FD); floppy(); if (brk()) return;
+	mark(S_VA_CON_ETH); ether();
+	mark(S_VA_CON_END);
 	head(S_VA_H_POWER);
 	item(CHECK, S_VA_I_POWER, T(O.poweroff ? S_VA_V_POWEROFF : S_VA_V_NOPOWER), T(S_VA_E_POWER));
 	head(S_VA_H_SUMMARY);
@@ -642,6 +658,7 @@ void validate_finish(const char *path)
 		FreeMem((u32)mac, size);
 	}
 	out_flush();
+	mark(S_VA_CON_END);
 	if (O.poweroff) {
 		volatile u8 *via2 = (volatile u8 *)(HWINFO[0] == HW_MAGIC && HWINFO[10] ? HWINFO[10] : VIA2);
 		P(S_VA_OFF);

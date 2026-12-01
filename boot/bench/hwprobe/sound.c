@@ -37,9 +37,16 @@ s32 tone_ch(u32 hz, u32 ms, u32 mask, u32 *meas)
 	e0 = eclock(&fq);
 	begin_io(*(u32 *)(io0 + 20), (u32)io0);
 	if (mask == 3) begin_io(*(u32 *)(io1 + 20), (u32)io1);
-	WaitIO((u32)io0); if (mask == 3) WaitIO((u32)io1);
-	*meas = ms_since(e0, fq);
-	e = (s8)io0[31] ? (s8)io0[31] : mask == 3 ? (s8)io1[31] : 0;
+	{       /* at most three times the tone's length and 1 s: a write that does not end is aborted */
+		u32 t, lim = ms * 3 / 20 + 50;
+		int late = 0;
+		for (t = 0; t < lim && !(CheckIO((u32)io0) && (mask != 3 || CheckIO((u32)io1))); t++) Delay(1);
+		if (!CheckIO((u32)io0)) { AbortIO((u32)io0); late = 1; }
+		if (mask == 3 && !CheckIO((u32)io1)) { AbortIO((u32)io1); late = 1; }
+		WaitIO((u32)io0); if (mask == 3) WaitIO((u32)io1);
+		*meas = ms_since(e0, fq);
+		e = late ? -2 : (s8)io0[31] ? (s8)io0[31] : mask == 3 ? (s8)io1[31] : 0;    /* -2: IOERR_ABORTED */
+	}
 	*(u32 *)(io0 + 24) = mask;
 	CloseDevice((u32)io0);
 	DeleteMsgPort(port);

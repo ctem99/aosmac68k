@@ -21,6 +21,7 @@
  *    block"): the CRC over fhLength bytes of the byte lanes, the CRC field counted as 0, each step
  *    sum = rol(sum, 1) + byte; the Slot Manager's sReadInfo ($10) and sReadFHeader ($13). */
 #include "hwtest.h"
+#include "../sccclk.h"
 
 extern u32 snd_attr;
 #define VR(b, r) (*(volatile u8 *)((b) + (r) * 0x200))
@@ -142,7 +143,7 @@ static int scc_regs(u32 ctl, int chan_a, char *why)
 void t_scc(void)
 {
 	static const u32 bauds[3] = { 9600, 38400, 57600 };
-	u32 base = C->scc, ch, i, toggles, last;
+	u32 base = C->scc, ch, i, toggles;
 	char m[64], why[48], nm[48];
 	o_head(T_H_SCC);
 	for (ch = 0; ch < 2; ch++) {
@@ -169,14 +170,13 @@ void t_scc(void)
 			sfmt(m, sizeof m, T_V_PLUG, l.got, l.sent, l.bad);
 			o_item(!l.got ? ST_CHECK : (l.got == 8 && !l.bad ? ST_PASS : ST_FAIL), nm, l.got ? m : T_V_NOPLUG, T_E_PLUG);
 		}
-		R8(ctl) = 0x10;                                       /* RR0 live: reset external/status latches */
-		for (i = 0, toggles = 0, last = rr(ctl, 0) & 0x28; i < 20000; i++) {
-			u32 v = R8(ctl) & 0x28;
-			if (v != last) { toggles++; last = v; }
+		{       /* clock on TRxC (HSKi): sccclk.h, shared with stage 2 and serial.device */
+			u32 khz = sccclk_measure((volatile u8 *)ctl, (volatile u8 *)(base + (ch == 0 ? 6 : 4)), &toggles);
+			scc_restore(ctl);
+			sfmt(nm, sizeof nm, T_I_SCCCLK, port);
+			if (khz) sfmt(m, sizeof m, T_V_CLOCK, khz, toggles); else sfmt(m, sizeof m, T_V_TOGGLES, toggles);
+			o_item(ST_CHECK, nm, toggles >= SCCCLK_TOGGLES ? m : T_V_NOCLOCK, T_E_EXTCLK);
 		}
-		sfmt(nm, sizeof nm, T_I_SCCCLK, port);
-		sfmt(m, sizeof m, T_V_TOGGLES, toggles);
-		o_item(ST_CHECK, nm, toggles > 100 ? m : T_V_NOCLOCK, T_E_EXTCLK);
 	}
 }
 

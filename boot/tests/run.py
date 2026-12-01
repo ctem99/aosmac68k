@@ -1143,8 +1143,9 @@ def t_fullcheck(args, d):
 
 
 def channel_tones(path):
-    """(left-only Hz, right-only Hz) of a stereo WAV: the longest stretch with one channel loud and the
-    other silent, per side (0 when none)"""
+    """(left-only Hz, right-only Hz) of a stereo WAV: the first stretch of 0.4 s or more with one channel
+    loud and the other silent, per side (0 when none); later one-sided sounds (Paula on channel 0) are
+    not taken"""
     dat = open(path, 'rb').read()
     _, ch, rate, _, _, bits = struct.unpack('<HHIIHH', dat[20:36])
     p = 12
@@ -1157,12 +1158,18 @@ def channel_tones(path):
         w = rate // 20
         wins = set(i for i in range(0, len(x) - w, w) if max(abs(v) for v in x[i:i + w]) > 2000 and max(abs(v) for v in y[i:i + w]) < 300)
         if not wins: return 0
-        best, a = (0, 0), None
-        for i in sorted(wins):                 # the longest stretch of such windows
-            if a is None or i - w not in wins: a = i
-            if i + w - a > best[1] - best[0]: best = (a, i + w)
+        runs, a = [], None
+        for i in sorted(wins):                 # stretches of such windows
+            if a is None or i - w not in wins:
+                a = i; runs.append([a, a + w])
+            else: runs[-1][1] = i + w
+        long_ = [r for r in runs if r[1] - r[0] >= rate * 2 // 5]
+        best = long_[0] if long_ else max(runs, key=lambda r: r[1] - r[0])   # the first of 0.4 s or more
         z = x[best[0]:best[1]]
-        c = sum(1 for i in range(1, len(z)) if z[i - 1] < 0 <= z[i])
+        thr, c, low = max(abs(v) for v in z) // 4, 0, False
+        for v in z:                            # rising crossings with hysteresis (filter ringing near 0)
+            if v < -thr: low = True
+            elif v > thr and low: c += 1; low = False
         return c / (len(z) / rate)
     return side(L, R), side(R, L)
 
@@ -1183,14 +1190,14 @@ def t_validate(args, d):
         m = q.wait_log(r'Full Check, Mac part: (written|not written)', 120)
         check(m and m.group(1) == 'written', 'Not written: Mac part (%s)' % (m.group(0) if m else 'no line'))
         check(q.wait_log(r'SetSwitch on', 180), 'Not reached: Workbench')
-        end = time.time() + 1500                # guest time runs slow when the host is loaded
-        try:
-            while q.alive() and time.time() < end:
-                q.sendkey('f11', 200); time.sleep(0.6)
-                q.sendkey('shift', 200); time.sleep(0.6)
-        except (OSError, EOFError):
-            pass                               # the monitor closed: qemu ended
-        time.sleep(2)
+        kw = q.wait_log(r'\[hwp\] VALIDATE key window', 900)
+        q.screendump(os.path.join(d, 'validate.ppm'))
+        check(kw, 'Not reached: the key window of VALIDATE')
+        for _ in range(4):                     # F11 and Shift, each pressed and released
+            q.sendkey('f11', 200); time.sleep(0.8)
+            q.sendkey('shift', 200); time.sleep(0.8)
+        end = time.time() + 1500               # guest time runs slow when the host is loaded
+        while q.alive() and time.time() < end: time.sleep(2)
         check(not q.alive(), 'Not switched off: the Mac (qemu still running after 1500 s)')
     text = reports(img, '--summary')
     with open(os.path.join(d, 'summary.txt'), 'w') as f: f.write(text)

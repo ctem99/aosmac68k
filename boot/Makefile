@@ -156,7 +156,7 @@ $(O)/hwtest/font.o: $(O)/hwtest/font.c
 # make HTFLAGS=-DHT_ONLY=0x3FFF O=out/htq: test build of the hardware test with a subset of its part-2 tests
 # (hwtest/main.c run_test: bit 14 = RAM)
 HTFLAGS ?=
-$(O)/hwtest/%.c.o: hwtest/%.c hwtest/hwtest.h hwtest/str.h hwctx.h report.h
+$(O)/hwtest/%.c.o: hwtest/%.c hwtest/hwtest.h hwtest/str.h hwctx.h report.h sccclk.h
 	@mkdir -p $(O)/hwtest
 	$(CC) $(CFLAGS) $(HTFLAGS) -Os -fno-auto-inc-dec -c $< -o $@
 $(O)/hwtest/%.S.o: hwtest/%.S mactrap.inc
@@ -238,7 +238,7 @@ out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
 HWP_SRC = $(wildcard bench/hwprobe/*.c) bench/hwprobe/rt.S
 HWP_OBJ = $(patsubst bench/hwprobe/%,out/hwp/%.o,$(HWP_SRC))
 hwprobe: out/hwp/HWProbe
-out/hwp/%.c.o: bench/hwprobe/%.c bench/hwprobe/hwp.h bench/hwprobe/hwp_str.h cart/diag.h
+out/hwp/%.c.o: bench/hwprobe/%.c bench/hwprobe/hwp.h bench/hwprobe/hwp_str.h cart/diag.h sccclk.h
 	@mkdir -p out/hwp
 	$(CC) $(CFLAGS) -fno-auto-inc-dec -fomit-frame-pointer -c $< -o $@
 out/hwp/%.S.o: bench/hwprobe/%.S
