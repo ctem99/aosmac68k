@@ -15,6 +15,9 @@ extern volatile u8 *ciaa_p, *ciab_p;
 void cia_write(int b, u32 reg, u8 v);
 
 extern u16 intena, intreq, dmacon;
+/* chip RAM address mask of the custom chips' DMA pointers: $1FFFFE (2 MB, Agnus/Alice's 21 bits), or
+ * the end of a larger chip RAM minus 2 (memmap.h; vecs.c vecs_init) */
+extern u32 chip_mask;
 extern u32 blits_c, wfaults_c, cmfaults_c, trfaults_c, bigblits_c, ciafaults_c, rdfaults_c, lowfaults_c;
 void custom_write(u32 off, u16 v);
 extern int chip_set, chip_aga, chip_ecs;   /* chip set presented: 0 OCS, 1 ECS, 2 AGA (chip.c) */
@@ -41,7 +44,7 @@ void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2);
 extern volatile u32 dr_lo[], dr_hi[];
 extern volatile int dr_n;
 void chip_init(void);
-int mmu_enable(u32 *ck, int n);
+int mmu_enable(void);
 /* Paula's audio channels (paula.c) */
 extern u16 adkcon;
 void audio_tick(u32 via_clocks);                 /* VIA tick: manual-mode words, DMA timing before the mixer runs */

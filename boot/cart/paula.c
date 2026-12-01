@@ -78,7 +78,7 @@ static void raise_irq(int c) { intreq |= (u16)(0x80 << c); CW(0x01E) = intreq; a
 static void latch(struct pch *p, int c)
 {
 	u32 len = CR(0x0A4 + c * 16);
-	p->pos = (const u8 *)(CRL(0x0A0 + c * 16) & 0x001FFFFE);      /* 2 MB chip RAM */
+	p->pos = (const u8 *)(CRL(0x0A0 + c * 16) & chip_mask);      /* chip RAM (chip_mask, vecs.h) */
 	p->end = p->pos + (len ? len : 65536) * 2;
 }
 static const u8 *wrap(struct pch *p, int c, const u8 *pos)     /* buffer end: next buffer, interrupt */

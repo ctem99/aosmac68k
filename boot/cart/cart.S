@@ -255,18 +255,6 @@ vbr_common:
 
 /* Privileged helpers for code exec runs in user mode (resident init runs in the exec task, user mode):
  * exec Supervisor() (LVO -30) runs a5 in supervisor mode, d0-d7/a0-a4 pass through, ends with RTE. */
-	.globl	super_dtt1
-super_dtt1:			/* void super_dtt1(u32 value) */
-	move.l	4(%sp), %d0
-	movem.l	%a5-%a6, -(%sp)
-	move.l	4.w, %a6
-	lea	1f(%pc), %a5
-	jsr	-30(%a6)
-	movem.l	(%sp)+, %a5-%a6
-	rts
-1:	movec	%d0, %dtt1
-	cpusha	%bc
-	rte
 	.globl	super_vbr
 super_vbr:			/* void super_vbr(u32 table) */
 	move.l	4(%sp), %d0
@@ -290,22 +278,24 @@ super_flush:			/* void super_flush(void): push and invalidate both caches */
 	rte
 
 /* 68040 MMU on (through Supervisor, since resident init runs in user mode):
- * void mmu_on(u32 root, u32 tt0, u32 tt1): URP=SRP=root, DTT0=ITT0=tt0, DTT1=ITT1=tt1, TC=$8000 (E, 4K) */
+ * void mmu_on(u32 srp, u32 urp, u32 tt0, u32 tt1): SRP=srp, URP=urp, DTT0=ITT0=tt0, DTT1=ITT1=tt1,
+ * TC=$8000 (E, 4K) */
 	.globl	mmu_on
 mmu_on:
-	movem.l	%d2-%d3/%a5-%a6, -(%sp)
-	move.l	20(%sp), %d0
-	move.l	24(%sp), %d2
-	move.l	28(%sp), %d3
+	movem.l	%d2-%d4/%a5-%a6, -(%sp)
+	move.l	24(%sp), %d0
+	move.l	28(%sp), %d4
+	move.l	32(%sp), %d2
+	move.l	36(%sp), %d3
 	move.l	4.w, %a6
 	lea	1f(%pc), %a5
 	jsr	-30(%a6)
-	movem.l	(%sp)+, %d2-%d3/%a5-%a6
+	movem.l	(%sp)+, %d2-%d4/%a5-%a6
 	rts
 1:	ori.w	#0x0700, %sr
 	cpusha	%bc
 	pflusha
-	movec	%d0, %urp
+	movec	%d4, %urp
 	movec	%d0, %srp
 	movec	%d2, %dtt0
 	movec	%d2, %itt0
@@ -323,15 +313,40 @@ mmu_on:
 	nop
 	rte
 
+/* void mmu_boot(u32 root): translation on the boot tables (../memmap.h: no write protection), the TT
+ * registers as memmap.h MM_TT0/MM_TT1. Supervisor mode, IPL 7 (vecs_early). Both table sets map the
+ * block alike, and the -kernel bench's first start (MMU off) has the block at its own address, so
+ * the code here runs on. */
+	.globl	mmu_boot
+mmu_boot:
+	move.l	4(%sp), %d0
+	cpusha	%bc
+	nop
+	pflusha
+	movec	%d0, %urp
+	movec	%d0, %srp
+	move.l	#0x403FC040, %d1
+	movec	%d1, %itt0
+	movec	%d1, %dtt0
+	move.l	#0x807FC040, %d1
+	movec	%d1, %itt1
+	movec	%d1, %dtt1
+	move.l	#0x8000, %d1
+	movec	%d1, %tc
+	pflusha
+	nop
+	rts
+
 /* exec GoAway (MagicResetCode, exceptions.asm 893-899: RESET, JMP to ColdStart), redirected here by
  * vecs.c patch_goaway. IPL 7 first (the Mac's interrupt sources survive RESET), then the data cache
  * pushed and switched off: exec's ColdStart writes its stack before TypeOfCPU (exceptions.asm 507-536)
  * clears CACR and runs CINVA without a push, so with copyback pages a dirty line, a stacked return
  * address included, would be lost. ColdReboot has pushed already (CacheControl(0,-1), exceptions.asm
  * 880-883); CrashReset (Alert dead end) reaches GoAway without it (exceptions.asm 877). RESET and
- * JMP share a longword, as in MagicResetCode. The MMU goes off before RESET (identity map, so the
- * code here runs on): exec's ColdStart writes the vectors at address 0 before the cartridge's early
- * hook, and page 0 is write protected (chip.c, vbr.c vbr_guard_low). */
+ * JMP share a longword, as in MagicResetCode. The boot tables (../memmap.h, root in the layout
+ * record at $F7FC18) replace the full tables before RESET: exec's ColdStart puts its stack in page 0
+ * (TEMP_SUP_STACK) before the cartridge's early hook, and page 0 is write protected in the full
+ * tables (chip.c, vbr.c vbr_guard_low). Both map the block alike, so the code here runs on. */
 	.globl	goaway
 	.balignw 4, 0x4E71
 goaway:
@@ -342,10 +357,13 @@ goaway:
 	moveq	#0, %d0
 	movec	%d0, %cacr
 	nop
-	movec	%d0, %tc
+	jsr	cpu_rom_reset	/* exec's AttnFlags reads as Kickstart has them (m68k.c, CPU Options); */
+				/* on the full tables, which map the stack wherever it is */
+	move.l	0x00F7FC18, %d0		/* struct mm_rec boot_root */
+	movec	%d0, %urp
+	movec	%d0, %srp
 	pflusha
 	nop
-	jsr	cpu_rom_reset	/* exec's AttnFlags reads as Kickstart has them (m68k.c, CPU Options) */
 	movea.l	0x00F80004, %a0
 	subq.l	#2, %a0
 	.balignw 4, 0x4E71

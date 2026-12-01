@@ -363,6 +363,18 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_MEM_MAXIMUM        "Maximum (%s)"
 #define MSG_MEM_CUSTOM         "Custom"
 #define MSG_MEM_SIZE           "Custom Size"
+#define MSG_MEM_CHIPRAM        "Chip RAM"
+#define MSG_MEM_CHIP512        "512 KB"
+#define MSG_MEM_CHIP1          "1 MB"
+#define MSG_MEM_CHIP2          "2 MB"
+#define MSG_MEM_CHIP4          "4 MB"
+#define MSG_MEM_CHIP8          "8 MB"
+#define MSG_MEM_P96            "Picasso96 Memory"
+#define MSG_MEM_P96NONE        "Video RAM"
+#define MSG_MEM_P96PLUS1       "+ 1 MB"
+#define MSG_MEM_P96PLUS2       "+ 2 MB"
+#define MSG_MEM_P96PLUS4       "+ 4 MB"
+#define MSG_MEM_P96PLUS8       "+ 8 MB"
 #define MSG_MEM_MB             "%ld MB"
 #define MSG_MEM_MBFRAC         "%ld.%s MB"
 #define MSG_MEM_KB             "%ld KB"
@@ -375,9 +387,6 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_MEM_FAST           "Fast RAM"
 #define MSG_MEM_NOTUSED        "Not Used"
 #define MSG_MEM_RESERVED       "Reserved"
-#define MSG_MEM_CIA            "CIA Space"
-#define MSG_MEM_CLOCK          "Clock, Custom Chips"
-#define MSG_MEM_AUTOCONFIG     "Autoconfig Space"
 #define MSG_MEM_EXTENSION      "Extension"
 #define MSG_MEM_MMU            "MMU Tables"
 #define MSG_MEM_HANDOFF        "Handoff Block"
@@ -474,6 +483,8 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MEM_SIZE_ID           54
 #define MEM_LIST_ID           55
 #define HW_MEMOPT_ID          56
+#define MEM_CHIPRAM_ID        57      /* 57-59, 150-159: the RAM layout's gadgets */
+#define MEM_P96_ID            58
 #define FD_USE_ID             60      /* Use, Save, Cancel: consecutive (OurButtons) */
 #define FD_SAVE_ID            61
 #define FD_CANCEL_ID          62
@@ -1451,6 +1462,7 @@ struct mem_info
     ULONG fb_lo, fb_hi;
     ULONG n, lo[16], hi[16], used[16];
     ULONG fast_max, fast_used;
+    ULONG part_n, part_lo[32], part_hi[32], part_kind[32];  /* physical, kinds as memName */
 };
 
 #define MEM_LINES 72
@@ -1465,6 +1477,17 @@ static STRPTR         memLabels[7];
 static char           memLabelText[3][24];
 static ULONG          memVal[6];            /* HWINFO[18] per choice; memCustom: the slider's value */
 static ULONG          memCustom, memChip, memLevels, memLevel;
+/* Chip RAM: HWINFO[17] bits 29-31 (boot/memmap.h mm_chip_bytes: 0 = 2 MB, 1 512 KB .. 5 8 MB), laid out
+ * again by the next ColdReboot (cart/vecs.c relayout) */
+static STRPTR         chipRamLabels[] = { MSG_MEM_CHIP512, MSG_MEM_CHIP1, MSG_MEM_CHIP2, MSG_MEM_CHIP4, MSG_MEM_CHIP8, NULL };
+static const ULONG    chipRamSize[] = { 0x00080000, 0x00100000, 0x00200000, 0x00400000, 0x00800000 };
+static STRPTR         chipRamAuto[7];
+static char           chipRamText[AUTO_TEXT];
+/* Picasso96 Memory: HWX[7] bits 0-2 (boot/memmap.h mm_p96_bytes: 0, 1 the video RAM only,
+ * 2 + 1 MB .. 5 + 8 MB of system RAM as board memory), laid out by the next ColdReboot */
+static STRPTR         p96MemLabels[] = { MSG_MEM_P96NONE, MSG_MEM_P96PLUS1, MSG_MEM_P96PLUS2, MSG_MEM_P96PLUS4, MSG_MEM_P96PLUS8, NULL };
+static STRPTR         p96MemAuto[7];
+static char           p96MemText[AUTO_TEXT];
 
 static VOID MemSize(char *out, ULONG b)     /* "57.75 MB", "512 KB" */
 {
@@ -1539,10 +1562,8 @@ struct mem_info *m = MEMINFO;
 ULONG  plo[MEM_LINES], phi[MEM_LINES], t, total = 0, i, j, k, n = 0;
 STRPTR pname[MEM_LINES], tn;
 char   a[24], s[16], name[16];
-static const ULONG rlo[] = { 0x00A00000, 0x00DC0000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000 };
-static const ULONG rhi[] = { 0x00C00000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000, 0x01000000 };
-static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_AUTOCONFIG, MSG_MEM_EXTENSION,
-                          MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART };
+static STRPTR memName[] = { MSG_MEM_RESERVED, MSG_MEM_CHIP, MSG_MEM_FAST, MSG_MEM_NOTUSED, MSG_MEM_EXTENSION,
+                            MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART, MSG_MEM_FB, MSG_MEM_NOTMAPPED, MSG_MEM_P96 };
 
 #define PART(l, h, nm) do { if ((h) > (l) && n < MEM_LINES) { plo[n] = (l); phi[n] = (h); pname[n] = (nm); n++; } } while (0)
     NewList((struct List *)&memList);
@@ -1554,22 +1575,13 @@ static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_
         sprintf(name, MSG_MEM_RANGE, i + 1);
         MemLine(gd,MSG_MEM_MAPLINE, a, s, name);
         total += m->ram_sz[i];
-        PART(m->ram_lo[i] + m->ram_map[i], m->ram_lo[i] + m->ram_sz[i], MSG_MEM_NOTMAPPED);
     }
 
-    /* Chip RAM: exec's MaxLocMem ($200000); reserved ranges in $A00000-$FFFFFF: Amiga Hardware
-     * Reference Manual memory map (CIAs, clock and custom chips, reserved, autoconfig), stage2.S
-     * takeover (extension at $F00000, handoff block at $F7F000, Kickstart at $F80000), cart/chip.c
-     * MMU_ROOT .. MMU_AREA_END (MMU tables); exec's $C00000 memory is the first fast RAM range */
-    PART(0, SysBase->MaxLocMem, MSG_MEM_CHIP);
-    for (i = 0; i < 8; i++)
-        PART(rlo[i], rhi[i], rname[i]);
-    PART(m->fb_lo, m->fb_hi, MSG_MEM_FB);
-    for (i = 0; i < m->n && i < 16; i++)
-    {
-        PART(m->lo[i], m->lo[i] + m->used[i], MSG_MEM_FAST);
-        PART(m->lo[i] + m->used[i], m->hi[i], MSG_MEM_NOTUSED);
-    }
+    /* the parts of the physical RAM, from the cartridge's layout (memmap.h, cart/vecs.c
+     * add_fast_ram): chip RAM, the block (extension, MMU tables, handoff block, Kickstart), fast
+     * RAM in use and not used, a frame buffer in RAM, RAM not mapped */
+    for (i = 0; i < m->part_n && i < 32; i++)
+        PART(m->part_lo[i], m->part_hi[i], memName[m->part_kind[i] < 11 ? m->part_kind[i] : 0]);
     for (i = 1; i < n; i++)                  /* by address */
         for (j = i; j > 0 && plo[j - 1] > plo[j]; j--)
         {
@@ -2345,8 +2357,8 @@ ULONG u;
  * the CPU programs are told of (exec AttnFlags; the CPUs above the one equipped ghosted), CPU Caches
  * and 68000 Compatibility, each with Automatic (the CPU equipped; the chosen CPU's caches: 68000/
  * 68010 Disabled, 68EC020/68020 Instruction Only, 68030 Write-Through, 68040 Copyback; Enabled).
- * Choosing a CPU puts the other two back on Automatic, which then follows that CPU. Used at the next
- * start. */
+ * Choosing a CPU puts the other two back on Automatic, which then follows that CPU. A 68000, 68010
+ * or 68EC020 also sets 24-bit addressing (HWX[7] bit 8, boot/memmap.h). Used at the next start. */
 static STRPTR         cpuNames[7] = { "68000", "68010", "68EC020", "68020", "68030", "68040", NULL };
 static STRPTR         cpuLabels[7], cpuAuto[8], cacheAuto[7], compatAuto[4];
 static char           cpuEqText[24], cpuAutoText[3][AUTO_TEXT];
@@ -2449,7 +2461,12 @@ LONG  v;
     GT_GetGadgetAttrs(cpuGad[1],window,NULL,GTCY_Active,&k,TAG_DONE);
     GT_GetGadgetAttrs(cpuGad[2],window,NULL,GTCY_Active,&m,TAG_DONE);
     if ((v = AutoTake(AUTO_CPUSEL,a)) >= 0)
+    {
         HWINFO[17] = (HWINFO[17] & ~0x07000000) | ((ULONG)(v + 1) << 24);
+        /* 24-bit addressing (HWX[7] bit 8, boot/memmap.h MM_A24) with the CPUs that have 24 address
+         * lines: 68000, 68010, 68EC020 */
+        HWX[7] = v + 1 <= 3 ? HWX[7] | 0x100 : HWX[7] & ~0x100;
+    }
     if ((v = AutoTake(AUTO_CACHES,k)) >= 0)
         HWX[6] = v % 5;
     if ((v = AutoTake(AUTO_COMPAT,m)) >= 0)
@@ -2662,7 +2679,7 @@ LONG  v;
 }
 
 
-static VOID MemPage(struct GlobalData *gd)
+static VOID __attribute__((noinline)) MemPage(struct GlobalData *gd)
 {
 struct NewGadget ng;
 ULONG act;
@@ -2675,7 +2692,7 @@ ULONG act;
     ng.ng_LeftEdge   = 10;
     ng.ng_TopEdge    = 30;
     ng.ng_Width      = 425;
-    ng.ng_Height     = 144;
+    ng.ng_Height     = 116;
     ng.ng_Flags      = PLACETEXT_ABOVE | NG_HIGHLABEL;
     ng.ng_GadgetText = MSG_MEM_INSTALLED;
     ng.ng_GadgetID   = MEM_LIST_ID;
@@ -2714,6 +2731,50 @@ ULONG act;
                                       GA_Disabled,     !memLevels,
                                       TAG_DONE);
     MemShowSize(gd);
+
+    /* Chip RAM: sizes that leave less than the 1 MB block and 1 MB of fast RAM are ghosted */
+    {
+    ULONG i, total = 0, ghost = 0, code = HWINFO[17] >> 29, cact;
+
+        for (i = 0; i < MEMINFO->ram_n && i < 8; i++)
+            total += MEMINFO->ram_sz[i];
+        for (i = 0; i < 5; i++)
+            if (total && chipRamSize[i] + 0x00200000 > total)
+                ghost |= 1 << (i + 1);
+        AutoLabels(chipRamAuto,chipRamLabels,MSG_MEM_CHIP2,chipRamText);
+        cact = AutoActive(AUTO_CHIPRAM,code >= 1 && code <= 5 ? code - 1 : 2);
+        ng.ng_LeftEdge   = 90;
+        ng.ng_TopEdge    = 161;
+        ng.ng_Width      = 180;
+        ng.ng_Height     = 14;
+        ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
+        ng.ng_GadgetText = MSG_MEM_CHIPRAM;
+        ng.ng_GadgetID   = MEM_CHIPRAM_ID;
+        ourGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                          GTCY_Labels,     chipRamAuto,
+                                          GTCY_Active,     cact,
+                                          TAG_DONE);
+        GhostEntries(gd,ourGad[2],CYCLE_KIND,&ng,chipRamAuto,0,ghost,cact);
+
+        /* Picasso96 Memory: without a video chip, with 24-bit addressing (its user mode cannot reach
+         * the board memory at $3E000000), or more than leaves 4 MB of the RAM: ghosted */
+        code = hwxValid() ? HWX[7] & 7 : 0;
+        ghost = 0;
+        for (i = 1; i < 5; i++)
+            if (!capVideo() || (hwxValid() && (HWX[7] & 0x100)) || (total && (0x00080000UL << i) + 0x00400000 > total))
+                ghost |= 1 << (i + 1);
+        AutoLabels(p96MemAuto,p96MemLabels,MSG_MEM_P96NONE,p96MemText);
+        cact = AutoActive(AUTO_P96MEM,code >= 2 && code <= 5 ? code - 1 : 0);
+        ng.ng_LeftEdge   = 420;
+        ng.ng_Width      = 210;
+        ng.ng_GadgetText = MSG_MEM_P96;
+        ng.ng_GadgetID   = MEM_P96_ID;
+        ourGad[3] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                          GTCY_Labels,     p96MemAuto,
+                                          GTCY_Active,     cact,
+                                          TAG_DONE);
+        GhostEntries(gd,ourGad[3],CYCLE_KIND,&ng,p96MemAuto,0,ghost,cact);
+    }
     CompletePage(gd);
 }
 
@@ -2724,13 +2785,22 @@ static VOID MemSlider(struct GlobalData *gd, UWORD level)
     GT_SetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,memCustom,TAG_DONE);
 }
 
-static VOID MemUse(struct GlobalData *gd)
+static VOID __attribute__((noinline)) MemUse(struct GlobalData *gd)
 {
 ULONG c = 0;
+LONG  l;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     if (AutoTake(AUTO_MEMORY,c) >= 0)
         HWINFO[18] = c == memCustom ? (memLevels ? MemValue(memLevel) : 0xFFFFFFFF) : memVal[c];
+    c = 0;
+    GT_GetGadgetAttrs(ourGad[2],window,NULL,GTCY_Active,&c,TAG_DONE);
+    if ((l = AutoTake(AUTO_CHIPRAM,c)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0xE0000000) | ((ULONG)(l + 1) << 29);
+    c = 0;
+    GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&c,TAG_DONE);
+    if ((l = AutoTake(AUTO_P96MEM,c)) >= 0)
+        HWX[7] = (HWX[7] & ~7) | (ULONG)(l + 1);
     HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
     AutoResolve();
 }
@@ -2766,7 +2836,8 @@ struct PickRec   *pr;
     for (i = 0; i < 13; i++)
         s2 += b[i];
     b[13] = ~s2;
-    b[14] = (((HWINFO[17] >> 20) & 7) << 4) | ((HWINFO[17] >> 24) & 0xF) | ((hwxValid() ? HWX[6] & 7 : 0) << 8);   /* floppy drives, CPU Options */
+    b[14] = (((HWINFO[17] >> 20) & 7) << 4) | ((HWINFO[17] >> 24) & 0xF) | ((hwxValid() ? HWX[6] & 7 : 0) << 8)
+          | ((HWINFO[17] >> 29) & 7) << 13;    /* machine settings: floppy drives, CPU Options, chip RAM size */
     for (s2 = 0, i = 0; i < 15; i++)
         s2 += b[i];
     b[15] = ~s2;
@@ -2777,6 +2848,8 @@ struct PickRec   *pr;
     CopyMem(pr,b + 64,sizeof(*pr));
     b[51] = 0xFF;                            /* set from no profile (Set As Default: its number) */
     b[52] = ~b[51];
+    b[53] = hwxValid() ? HWX[7] & 0x107 : 0; /* the RAM layout's word (boot/memmap.h) */
+    b[54] = ~b[53];
     return TRUE;
 }
 
@@ -2814,6 +2887,13 @@ static struct Gadget *profGad[6];           /* list, name, Save As, Rename, Dele
 static ULONG ProfLba(ULONG n) { return HWINFO[23] - BMOD_TABLE - n; }
 static BOOL  ProfValid(const ULONG *b) { return b[0] == 0x414F5343 && b[1] == 4 && b[50] == ~(b[48] + b[49]); }
 
+/* a profile's RAM layout settings: chip RAM size, Picasso96 memory, 24-bit addressing (boot/memmap.h) */
+static VOID __attribute__((noinline)) ProfLayout(const ULONG *b)
+{
+    HWINFO[17] = (HWINFO[17] & ~0xE0000000) | (((b[14] >> 13) & 7) < 6 ? (b[14] & 0xE000) << 16 : 0);
+    HWX[7] = b[54] == ~b[53] ? b[53] & 0x107 : 0;
+}
+
 /* a profile's settings into HWINFO and HWX; what does not fit this machine: Automatic */
 static VOID ProfileApply(const ULONG *b, ULONG n)
 {
@@ -2830,6 +2910,7 @@ static VOID ProfileApply(const ULONG *b, ULONG n)
         HWX[2] = b[48];
         HWX[3] = b[49] < PAULA_LEVELS ? b[49] : PAULA_MINIMUM;
         HWX[6] = ((b[14] >> 8) & 7) <= 4 ? (b[14] >> 8) & 7 : 0;   /* CPU Caches */
+        ProfLayout(b);
         HWX[2] = auto_fit((const volatile unsigned int *)Caps(),HWX[2],(volatile unsigned int *)HWINFO,(volatile unsigned int *)HWX);
     }
     else

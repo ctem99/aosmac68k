@@ -133,7 +133,7 @@ extern long mac_slot(u32 selector, void *spb);
 extern long scsi_io(u32 id, const u8 *cdb, u32 cdblen, void *buf, u32 len, u32 write);
 extern long mac_file(u32 op, void *pb);         /* stage2.S: 0 Open, 1 Close, 2 Write, 3 Create, 4 GetEOF, 5 FlushVol */
 extern void s2_log(const char *s);                 /* stage2.c: the console (nothing in RELEASE); 68040 code */
-extern int s2_console;                             /* stage2.c: set once stage2_main runs (a 68040 is there) */
+int s2_console;              /* set by stage2.c stage2_main (a 68040 is there); here, within reach of this code's 16-bit PC offsets */
 static void plog(const char *s) { if (s2_console) s2_log(s); }
 extern long mac_readxpram(u32 cnt_start, void *buf);
 extern long mac_initfs(u32 fcbs);

@@ -19,16 +19,19 @@
 #define AUTO_CONSOLE   0x0080        /* Enabled */
 #define AUTO_BAUD      0x0100        /* 9600 */
 #define AUTO_PAULA     0x0200        /* the highest level within the CPU budget (auto_paula) */
+#define AUTO_CHIPRAM   0x0400        /* 2 MB: HWINFO[17] bits 29-31 = 0 (memmap.h mm_chip_bytes) */
+#define AUTO_P96MEM    0x0800        /* the video RAM only: HWX[7] bits 0-2 = 0 (memmap.h mm_p96_bytes) */
 #define AUTO_CPU       0x00FF0000    /* CPU Options: */
-#define AUTO_CPUSEL    0x00010000    /*   CPU: the CPU equipped (HWINFO[17] bits 24-26 = 0) */
+#define AUTO_CPUSEL    0x00010000    /*   CPU: the CPU equipped (HWINFO[17] bits 24-26 = 0; 24-bit addressing off) */
 #define AUTO_CACHES    0x00020000    /*   CPU Caches: the CPU's default (auto_cpu_caches) */
 #define AUTO_COMPAT    0x00040000    /*   68000 Compatibility: Enabled */
-#define AUTO_ALL       (0x03FF | AUTO_CPU)
+#define AUTO_ALL       (0x0FFF | AUTO_CPU)
 
 /* HWX: handoff page $F7F900, 64 longs, handed over by stage 2 with the capability table:
  * [0] 'AOSX', [1] version 1, [2] automatic mask, [3] Paula level (PAULA_*), [4] profile in use
- * (0 none, 1-8), [5] number key 1-8 held at the takeover (0 none), [6] CPU Caches (CPU Options);
- * others 0 */
+ * (0 none, 1-8), [5] number key 1-8 held at the takeover (0 none), [6] CPU Caches (CPU Options), [7]
+ * the RAM layout (memmap.h: bits 0-2 Picasso96 memory, bit 8 24-bit addressing; settings block [53]);
+ * others 0. Automatic bits 0x0400 (chip RAM) and 0x0800 (Picasso96 memory) belong to the RAM layout. */
 #define HWX_OFF      0x900           /* from HWINFO ($F7F000) */
 #define HWX_MAGIC    0x414F5358      /* 'AOSX' */
 enum { PAULA_DISABLED, PAULA_MINIMUM, PAULA_STANDARD, PAULA_MAXIMUM, PAULA_LEVELS };
@@ -90,9 +93,11 @@ static __attribute__((unused)) void auto_apply(const volatile unsigned int *c, u
 	if (mask & AUTO_CONSOLE)   hw[48] &= ~3u;
 	if (mask & AUTO_BAUD)      hw[48] &= ~0xFF00u;
 	if (mask & AUTO_PAULA)     x[3] = auto_paula(c);
-	if (mask & AUTO_CPUSEL)    hw[17] &= ~0x07000000u;
+	if (mask & AUTO_CPUSEL)    { hw[17] &= ~0x07000000u; x[7] &= ~0x100u; }   /* the CPU equipped: no 24-bit addressing */
 	if (mask & AUTO_CACHES)    x[6] = auto_cpu_caches[((hw[17] >> 24) & 7) % 7];
 	if (mask & AUTO_COMPAT)    hw[17] &= ~0x08000000u;
+	if (mask & AUTO_CHIPRAM)   hw[17] &= ~0xE0000000u;
+	if (mask & AUTO_P96MEM)    x[7] &= ~7u;
 	x[2] = mask;
 }
 
@@ -104,6 +109,12 @@ static __attribute__((unused)) unsigned int auto_fit(const volatile unsigned int
 	if (x[3] >= PAULA_LEVELS || ((paula_ghost(c) >> x[3]) & 1)) mask |= AUTO_PAULA;
 	if (caps_ok(c) && hw[18] != 0xFFFFFFFFu && c[6] && hw[18] > c[6]) mask |= AUTO_MEMORY;
 	if (caps_cpu(c) && ((hw[17] >> 24) & 7) > caps_cpu(c)) mask |= AUTO_CPUSEL;     /* a CPU above the one equipped */
+	/* chip RAM, the 1 MB block and 1 MB of fast RAM (memmap.h mm_chip_fits) */
+	if (caps_ok(c) && c[6] && (hw[17] >> 29) == 5 && c[6] < 0x00A00000u) mask |= AUTO_CHIPRAM;
+	if (caps_ok(c) && c[6] && (hw[17] >> 29) == 4 && c[6] < 0x00600000u) mask |= AUTO_CHIPRAM;
+	if ((hw[17] >> 29) >= 6) mask |= AUTO_CHIPRAM;
+	if ((x[7] & 7) >= 6 || (caps_ok(c) && c[6] && (x[7] & 7) >= 2 && (0x00040000u << (x[7] & 7)) + 0x00600000u > c[6]))
+		mask |= AUTO_P96MEM;
 	return mask;
 }
 #endif

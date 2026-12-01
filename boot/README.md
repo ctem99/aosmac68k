@@ -9,10 +9,10 @@ exec (DESIGN.md D3, D4).
 | ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition; when they return, goes on to the next startup device | Mac ROM (SuperMario StartBoot.a) |
 | stage 1 | Boot blocks: NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method); when that fails, stage 2 alone from the invisible file "Loader" of the HFS volume through the boot drive's driver; JSR to stage 2, return to the ROM when it returns | stage1.S |
 | gate | 68000 code, first in stage 2: the model (Gestalt or the ROM checksum), CPU, MMU and ROM checksum from low memory, the ROM header and Gestalt. Supported family: 32-bit addressing set (PRAM, restart) when needed, then stage 2 goes on. Any other Mac or emulator: message on the screen, Mac profile when asked, return to the ROM ("Other Macs") | gate.c, stage2.S |
-| stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy, jump $F800D2 | stage2.c, stage2.S |
+| stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), memory layout and boot tables (memmap.h), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy into the block, MMU on, jump $F800D2 | stage2.c, stage2.S, memmap.h |
 | trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see "Floppy drives") | cart/floppy/ |
 | macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
-| cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables for the low 16 MB and every RAM chunk, all RAM outside the reserved ranges as fast RAM, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
+| cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables of the memory layout (memmap.h), all fast RAM of the layout on exec's list, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
 
 ## Build
 
@@ -27,7 +27,8 @@ exec (DESIGN.md D3, D4).
 ## Use
 
 - Requirements: a Quadra 800, Quadra 610 or 650, or Centris 610 or 650 (Gestalt machine types 35, 53, 36, 52,
-  30), at least 16 MB of RAM (Kickstart sits at $F80000). Every other Mac stops cleanly ("Other Macs").
+  30), at least 8 MB of RAM (chip RAM, the 1 MB block and fast RAM; see "Memory layout"). Every other Mac
+  stops cleanly ("Other Macs").
 - File name: HD00_512.hda = SCSI ID 0, LUN 0, 512-byte sectors (BlueSCSI naming).
 - Leave the floppy drive empty.
 - If the Mac is in 24-bit mode, the gate sets 32-bit addressing in PRAM ($8A |= 5, as EMILE does)
@@ -35,7 +36,7 @@ exec (DESIGN.md D3, D4).
 - Serial: 9600 8N1, the same text on both mini-DIN-8 ports (modem = SCC A, printer = SCC B).
 - Screen: stage 2 paints black bands near the top as it progresses (1: screen found, 2: checks
   passed, 3: takeover; a fourth band below them: Mac profile written, "Machine reports"). A failed
-  precondition (less than 16 MB of RAM, a memory map without identity-mapped RAM, a damaged payload)
+  precondition (less than 8 MB of RAM, a memory map without identity-mapped RAM, a damaged payload)
   shows a message box ("Not started: Kickstart (...)"); the Mac then starts from its next disk and
   serial says why.
 
@@ -336,12 +337,9 @@ every page, the automatic mask and the Paula level included), stored next to the
 
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
-of that RAM by address: chip RAM $0-$1FFFFF, the fast RAM ranges, and the reserved ranges (CIA space
-$A00000-$BFFFFF, clock and custom chips $DC0000-$DFFFFF, reserved $E00000-$E7FFFF, autoconfig space
-$E80000-$EFFFFF, the cartridge $F00000-$F3FFFF (shown as Extension), MMU tables $F40000-$F7EFFF, handoff block
-$F7F000-$F7FFFF, Kickstart $F80000-$FFFFFF, a frame buffer in RAM, RAM the MMU does not map). Fast RAM
-is all RAM outside those ranges, exec's $C00000 memory ($C00000-$DBFFFF) included; the figures come
-from the extension's own accounting (cart/vecs.c add_fast_ram, struct mem_info). Memory choices:
+of that RAM by physical address, from the extension's own accounting (cart/vecs.c add_fast_ram, struct
+mem_info): chip RAM, the block (Extension, MMU Tables, Handoff Block, Kickstart), fast RAM and fast RAM
+not used, a frame buffer in RAM, RAM the MMU does not map. Memory choices:
 
 | Choice | Fast RAM limit (HWINFO[18]) |
 |---|---|
@@ -350,9 +348,86 @@ from the extension's own accounting (cart/vecs.c add_fast_ram, struct mem_info).
 | Custom | the Custom Size slider: 512 KB steps below 4 MB, 1 MB steps above, the maximum as its last step |
 | Chip Only | 0 |
 
-The limit counts exec's $C00000 memory first: below 1792 KB the extension sets the upper bound of
-exec's sizing of that memory to the limit in whole 256 KB blocks, and Chip Only skips the sizing
-(cart/vecs.c patch_extmem). The settings block keeps the old values (0 all, 1 8 MB, 2 Chip Only) and
+Chip RAM (cycle gadget below the list; HWINFO[17] bits 29-31, settings block [14] bits 13-15):
+Automatic (2 MB), 512 KB, 1 MB, 2 MB, 4 MB, 8 MB. Sizes that leave less than the 1 MB block and 1 MB
+of fast RAM are ghosted. The next ColdReboot lays the memory out again around the block where it is
+(cart/vecs.c relayout; floppy images kept across that ColdReboot come back from their SCSI disks);
+a saved size places the block above it at the next Mac startup. Below 2 MB chip RAM is mirrored up to
+2 MB, as Agnus wraps chip addresses, and exec's sizing stops at the mirror; above 2 MB the cartridge
+raises exec's sizing bound (coldstart.asm LOC_MEM_UPPER) and the custom chips' DMA pointers address
+the whole chip RAM (vecs.h chip_mask). Test build: `make S2FLAGS=-DMMCHIP=<bytes>`.
+
+Picasso96 Memory (cycle gadget; HWX[7] bits 0-2, settings block [53]): Automatic (Video RAM),
+Video RAM, + 1 MB, + 2 MB, + 4 MB, + 8 MB. With RAM added, the whole board
+memory (the video RAM's size plus the RAM chosen) lies in system RAM at $3E000000 (memmap.h
+MM_P96_WIN), and the video RAM only shows the bitmap in front: Mac.card's SetPanning names it
+(RTGINFO[13], [14]), and each VIA1 tick of an RTG display copies the pages of it the CPU wrote since the
+last tick, found by the 68040's modified bits in the page descriptors (cart/chip.c rtg_shadow; the
+whole bitmap when another one comes to the front or the RTG display is switched in). The chipset
+renderer then never draws over board memory, so SetSwitch keeps no save buffer. Ghosted without a
+video chip, with 24-bit addressing, and where less than 4 MB of RAM would be left. The next ColdReboot
+lays the memory out again, as for Chip RAM.
+
+Picasso96 2.0 itself keeps a bitmap off the board (in system RAM, rendered by the CPU) until it is
+displayed, and moves bitmaps onto the board and off it again by copying when the board memory runs
+short (boardinfo.h BitMapExtra, BMEF_ONBOARD). With the video RAM alone, every screen that fits goes on
+the board, at its own address; SetPanning gives that address, and the video RAM shows from its start
+only, so a second screen on the board is not shown (bench/p96swap: screens 2 and 3 show screen 1's
+picture at 64 MB in qemu; with + 2 MB all three show).
+
+24-bit addressing (HWX[7] bit 8, settings block [53] bit 8; set by the CPU Options page with a
+68000, 68010 or 68EC020 choice): the user-mode tables map every 16 MB of the address space onto the
+low 16 MB, so programs that keep flags in the top byte of addresses run as on those CPUs (cart/chip.c
+mmu_user_tables). Supervisor mode keeps the full tables; the TT registers become supervisor only. The
+Mac I/O and video pages the task-level drivers use ($50F00000-$50F3FFFF, $F9000000-$F91FFFFF,
+$F9800000-$F983FFFF) keep their own addresses in user mode; fast RAM above 16 MB is not used. Test
+build: `make S2FLAGS=-DMMA24`.
+
+The limit counts exec's $C00000 memory first: below the size of that memory the extension sets the
+upper bound of exec's sizing of it to the limit in whole 256 KB blocks, and Chip Only skips the
+sizing (cart/vecs.c patch_extmem).
+
+## Memory layout
+
+AmigaOS's memory lies in the Mac's physical RAM as memmap.h lays it out, and the 68040 MMU presents it
+at the Amiga addresses (stage 2 at the cold start, the cartridge at a ColdReboot and on the -kernel
+bench):
+
+| Physical (low placement) | Amiga address | Contents |
+|---|---|---|
+| $000000 | $000000-$1FFFFF | chip RAM (2 MB) |
+| $300000 | $F00000-$FFFFFF, and $300000-$3FFFFF read only | the block: cartridge $F00000, custom chip cells $F4E000, CIA-A cells $F4F000, CIA-B cells $F50000, zero page $F51000, scratch page $F52000, boot tables $F53000, full tables $F57000-$F7EFFF, handoff page $F7F000, Kickstart $F80000 |
+| $200000, $400000 up | $200000-$2FFFFF and $400000-$9FFFFF, then $C00000-$DBFFFF, then 16 MB up | fast RAM; the second range is exec's $C00000 memory (whole 256 KB blocks), only when RAM is left after the first |
+
+- The custom chip page $DFF000 and the CIA pages $BFE000/$BFD000 map the cells in the block, with
+  writable aliases $DFE000, $DFD000, $DFC000 ($DFA000: page 0; $DFB000: the cartridge's vector table).
+- The block also lies at its own physical address ($300000-$3FFFFF; memmap.h MMX_VIEW; low placement,
+  block below $A00000), with the attributes it has at $F00000, read only in the full tables. Programs
+  that walk the MMU tables from the physical addresses in SRP and the table descriptors read them
+  there: WHDLoad with NoMMU checks the tables so, and without the view it stopped with "the current
+  MMU setup does contain invalid descriptors" (James Pond 3 CD32). The block lies 1 MB above the end
+  of chip RAM and its mirror (2 MB at the least), and that 1 MB is fast RAM: exec's chip RAM sizing
+  writes at that end (coldstart.asm 862-879), which wrote over the cartridge's first long through a
+  view there, and the next ColdReboot no longer found the cartridge.
+- Every other page below 16 MB maps the zero page: it reads as 0, and the full tables make it read
+  only; the cartridge drops writes to it (cart/chip.c). Kickstart's probes of the Gayle, clock and
+  autoconfig addresses read zeros there, as before.
+- The cold start: stage 2 builds the layout record (handoff page $F7FC00) and the boot tables, and
+  takeover copies cartridge, tables, handoff page and Kickstart into the block (the payload buffer
+  first moves out of the way when it overlaps the block), switches translation on from the handoff
+  page at its own physical address (the boot tables map that page there too) and jumps to $F800D2.
+  exec's TypeOfCPU would set the TT registers over the whole address space (exceptions.asm 518-530):
+  the cartridge's early hook makes those MOVECs NOPs before TypeOfCPU runs.
+- The boot tables (no write protection) run exec's cold start up to the cartridge's resident init,
+  which builds the full tables and switches to them. A ColdReboot goes back to the boot tables
+  (cart.S goaway), so the mapping stays.
+- Placement is a parameter of memmap.h mm_layout: low (above), top of RAM (chip RAM, the block and the
+  fast RAM asked for at the top of the highest RAM range; test build `make S2FLAGS=-DMMTOP=<fast
+  bytes>`), or fixed (the block where it is: a ColdReboot, and the -kernel bench, where qemu loads it at
+  $F00000 and the cartridge keeps a copy of the bootinfo at $F7FA00).
+- Table room: the full tables take 512 bytes per 32 MB and 256 bytes per 256 KB touched; the 160 KB
+  area holds about 140 MB of RAM. RAM past that stays unmapped (logged; "Not Mapped" on Memory
+  Options). The settings block keeps the old values (0 all, 1 8 MB, 2 Chip Only) and
 holds any other limit in bytes.
 
 ColdReboot works: the early hook enters exec like a cold boot and refits the Kickstart checksum;
@@ -558,13 +633,15 @@ autocfg.h):
 - CPU Caches: Automatic (by CPU: 68000/68010 Disabled, 68EC020/68020 Instruction Only, 68030
   Write-Through, 68040 Copyback), Copyback, Write-Through (RAM pages write-through: code a program
   writes is fetched as written once the instruction cache misses), Data Only (write-through, the
-  instruction cache off: self-modifying code as on a 68000), Instruction Only, Disabled. The caches are
+  instruction cache off: self-modifying code as on a 68000), Instruction Only, Disabled. The full
+  tables give every RAM page of the layout the mode (memmap.h mm_build). The caches are
   pushed at the end of every disk DMA, where a loader brings in code; exec's CacheControl cannot switch
   on what the setting leaves off. Kickstart's own Boot Options ▸ Disable CPU Caches still switches
   both caches off.
 - 68000 Compatibility: Automatic (Enabled), Disabled, Enabled: the rules above.
 - Choosing a CPU puts CPU Caches and 68000 Compatibility back on Automatic, which then shows that
-  CPU's values. The settings take effect at the next start.
+  CPU's values. A 68000, 68010 or 68EC020 also turns on 24-bit addressing ("Memory Options",
+  HWX[7] bit 8); Automatic and the other CPUs turn it off. The settings take effect at the next start.
 
 ## Shut Down
 
@@ -626,6 +703,7 @@ keeps the last 32 KB.
 
     make test TEST_HDF=<hdf>              # = python3 -I tests/run.py --hdf <hdf>
     python3 -I tests/run.py --list        # tests and their boot path
+    python3 -I tests/run.py --hdf <hdf> --mem 8 --only wb_rom   # every qemu run with that many MB of RAM (default 64)
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
 tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest; the release test also

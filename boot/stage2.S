@@ -336,10 +336,15 @@ scsi_io:
 	movem.l	(%sp)+, %d2-%d7/%a2-%a4
 	rts
 
-/* void takeover(struct handoff *h) - never returns.
- * handoff: +0 cart src, +4 cart len, +8 ks src, +12 ks len, +16 hwinfo src (256 bytes), +20 stack top,
- * +24 capability table and HWX src (512 bytes, caps.h, autocfg.h).
- * All sources must be identity mapped (checked by stage2_main with PTESTR before calling). */
+/* void takeover(u32 *handoff) - never returns. All addresses physical (stage2_main checked that the
+ * payload buffer is identity mapped). handoff: +0 cartridge image, +4 its length, +8 Kickstart image,
+ * +12 its length, +16 handoff page image (4 KB), +20 stack top, +24 block address, +28 boot tables
+ * image (16 KB), +32 distance to move the payload buffer by (0: stays), +36 payload buffer, +40 its
+ * length, +44 boot tables' root (memmap.h). */
+	.equ	BLK_TAB,   0x53000		/* memmap.h MM_BOOT_TAB - MM_BLOCK */
+	.equ	BLK_HAND,  0x7F000		/* MM_HANDOFF - MM_BLOCK */
+	.equ	BLK_STUB,  0x7FF00		/* MM_STUB - MM_BLOCK */
+	.equ	BLK_KS,    0x80000		/* MM_KS - MM_BLOCK */
 	.globl	takeover
 takeover:
 	move.l	4(%sp), %a2
@@ -356,43 +361,82 @@ takeover:
 	movec	%d0, %dtt1
 	pflusha
 	movec	%d0, %vbr
-	move.l	20(%a2), %sp
-	/* zero $A00000-$FFFFFF: CIA/custom/Gayle/RTC/autoconfig cells, cart space, ROM space */
-	move.l	#0x00A00000, %a0
-	move.l	#0x01000000, %a1
+	move.l	32(%a2), %d7		/* the payload buffer overlaps the block: copy it clear of both */
+	beq.s	2f
+	move.l	36(%a2), %a0
+	lea	(%a0, %d7.l), %a1
+	move.l	40(%a2), %d1
+1:	move.l	(%a0)+, (%a1)+
+	subq.l	#4, %d1
+	bgt.s	1b
+	add.l	%d7, %a2
+	lea	2f(%pc), %a0
+	jmp	(%a0, %d7.l)		/* on in the copy */
+2:	move.l	20(%a2), %sp
+	add.l	%d7, %sp
+	move.l	24(%a2), %a3		/* the block: zeroed, then filled */
+	move.l	%a3, %a0
+	move.l	#0x00100000 / 4, %d1
 	moveq	#0, %d0
-1:	move.l	%d0, (%a0)+
-	cmp.l	%a1, %a0
-	blo.s	1b
-	/* cart -> $F00000 */
-	move.l	0(%a2), %a0
+3:	move.l	%d0, (%a0)+
+	subq.l	#1, %d1
+	bne.s	3b
+	move.l	0(%a2), %a0		/* cartridge -> block + 0 */
+	add.l	%d7, %a0
+	move.l	%a3, %a1
 	move.l	4(%a2), %d1
-	move.l	#0x00F00000, %a1
-2:	move.l	(%a0)+, (%a1)+
-	subq.l	#4, %d1
-	bgt.s	2b
-	/* Kickstart -> $F80000 */
-	move.l	8(%a2), %a0
-	move.l	12(%a2), %d1
-	move.l	#0x00F80000, %a1
-3:	move.l	(%a0)+, (%a1)+
-	subq.l	#4, %d1
-	bgt.s	3b
-	/* hwinfo -> $F7F000 */
-	move.l	16(%a2), %a0
-	move.l	#0x00F7F000, %a1
-	move.w	#63, %d1
 4:	move.l	(%a0)+, (%a1)+
-	dbra	%d1, 4b
-	/* capability table and HWX -> $F7F800-$F7F9FF (caps.h CAPS_ADDR, autocfg.h HWX_OFF) */
-	move.l	24(%a2), %a0
-	move.l	#0x00F7F800, %a1
-	move.w	#127, %d1
+	subq.l	#4, %d1
+	bgt.s	4b
+	move.l	8(%a2), %a0		/* Kickstart -> block + $80000 */
+	add.l	%d7, %a0
+	lea	BLK_KS(%a3), %a1
+	move.l	12(%a2), %d1
+5:	move.l	(%a0)+, (%a1)+
+	subq.l	#4, %d1
+	bgt.s	5b
+	move.l	28(%a2), %a0		/* boot tables -> block + $53000 */
+	add.l	%d7, %a0
+	lea	BLK_TAB(%a3), %a1
+	move.w	#0x4000 / 4 - 1, %d1
+6:	move.l	(%a0)+, (%a1)+
+	dbra	%d1, 6b
+	move.l	16(%a2), %a0		/* handoff page -> block + $7F000 */
+	add.l	%d7, %a0
+	lea	BLK_HAND(%a3), %a1
+	move.w	#0x1000 / 4 - 1, %d1
 7:	move.l	(%a0)+, (%a1)+
 	dbra	%d1, 7b
-	/* low memory: no stale ExecBase at 4 (exec would try a warm start) */
-	move.l	#0x400, %a0
-5:	clr.l	-(%a0)
+	lea	mmu_switch(%pc), %a0	/* the switch -> block + $7FF00 */
+	lea	BLK_STUB(%a3), %a1
+	move.w	#(mmu_switch_end - mmu_switch) / 2 - 1, %d1
+8:	move.w	(%a0)+, (%a1)+
+	dbra	%d1, 8b
+	move.l	44(%a2), %d2
+	move.l	#0x403FC040, %d3	/* memmap.h MM_TT0, MM_TT1 */
+	move.l	#0x807FC040, %d4
+	move.l	#0x8000, %d5		/* TC: E, 4 KB pages */
+	lea	BLK_STUB(%a3), %a0
+	jmp	(%a0)
+
+/* Runs from the handoff page at its physical address; the boot tables map that page at the same
+ * logical address too (memmap.h alias), so the instructions after TC go on there (M68040 UM 3.1:
+ * enabling translation from code whose logical and physical addresses agree). d2 root table,
+ * d3/d4 TT registers, d5 TC. */
+mmu_switch:
+	movec	%d2, %urp
+	movec	%d2, %srp
+	movec	%d3, %itt0
+	movec	%d3, %dtt0
+	movec	%d4, %itt1
+	movec	%d4, %dtt1
+	pflusha
+	movec	%d5, %tc
+	pflusha
+	nop
+	move.l	#0x400, %a0		/* low memory: no stale ExecBase at 4 (exec would try a warm start) */
+9:	clr.l	-(%a0)
 	cmp.l	#0, %a0
-	bne.s	5b
+	bne.s	9b
 	jmp	0x00F800D2		/* exec ColdStart (coldstart.asm: must be $xx00D2) */
+mmu_switch_end:

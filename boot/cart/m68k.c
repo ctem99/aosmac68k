@@ -83,7 +83,7 @@ static u32 exec_reads(int to)
 	}
 	return n;
 }
-/* cart.S goaway (ColdReboot, CrashReset; MMU and caches off): exec's ColdStart calls CacheControl
+/* cart.S goaway (ColdReboot, CrashReset; caches off, still on the full tables): exec's ColdStart calls CacheControl
  * before the cartridge's early hook, on a fresh ExecBase without the copy */
 void cpu_rom_reset(void) { exec_reads(0); }
 void cpu_rom_restore(void)

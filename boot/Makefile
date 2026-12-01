@@ -52,7 +52,7 @@ $(O)/stage1.bin: stage1.S | $(O)
 # word (HWINFO[48], layout in cart/devices/serial.c) whatever the saved settings say;
 # make S2FLAGS=-DRAMCAP=0x01400000 O=out/r20: the loader hands over that many bytes of RAM (stage2.c)
 S2FLAGS ?=
-$(O)/stage2.o: stage2.c bootcfg.h caps.h autocfg.h | $(O)
+$(O)/stage2.o: stage2.c bootcfg.h caps.h autocfg.h memmap.h | $(O)
 	$(CC) $(CFLAGS) $(CHIPFLAGS) $(S2FLAGS) -mpcrel -c stage2.c -o $@
 # boot settings (bootcfg.c, bootcfg.h): the settings block of the boot disk -> HWINFO
 $(O)/bootcfg.o: bootcfg.c bootcfg.h autocfg.h | $(O)
@@ -62,16 +62,19 @@ $(O)/stage2s.o: stage2.S | $(O)
 # 68000 code of the loader: everything that runs before the machine is known to be supported (gate.c,
 # the machine gate; s2prof.c, the Mac profile, which also runs on machines that are not supported;
 # divmul.c, their 32-bit multiply and divide). -mcpu=68000 after CFLAGS' -mcpu=68040: the last one counts.
-M68000  = -mcpu=68000
+# -fno-merge-constants: their strings stay in their own .rodata next to their code (stage2.ld); as
+# mergeable strings the linker gave stage2.o's equal strings their copies, which lie more than 32 KB
+# from stage2.o's code (16-bit PC offsets, -mpcrel).
+M68000  = -mcpu=68000 -fno-merge-constants
 # the message font: Kickstart's topaz 8 (fontgen.py)
 $(O)/gatefont.h: fontgen.py cart/ks.rom | $(O)
 	$(PY) fontgen.py cart/ks.rom $@
-$(O)/gate.o: gate.c $(O)/gatefont.h | $(O)
+$(O)/gate.o: gate.c $(O)/gatefont.h Makefile | $(O)
 	$(CC) $(CFLAGS) $(M68000) -Os -mpcrel -I$(O) -c gate.c -o $@
-$(O)/divmul.o: divmul.c | $(O)
+$(O)/divmul.o: divmul.c Makefile | $(O)
 	$(CC) $(CFLAGS) $(M68000) -O2 -mpcrel -c divmul.c -o $@
 # Mac profile (s2prof.c, report.h): level 1 of the machine reports
-$(O)/s2prof.o: s2prof.c report.h caps.h | $(O)
+$(O)/s2prof.o: s2prof.c report.h caps.h Makefile | $(O)
 	$(CC) $(CFLAGS) $(M68000) -Os -mpcrel -c s2prof.c -o $@
 
 # PIC check: link at 0 and at 0x10000; the binaries must be identical
@@ -346,6 +349,16 @@ out/cputest: bench/cputest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/cputest.elf out/cputest.bin
 	$(PY) bench/mkhunk.py out/cputest.bin $@
 .PHONY: cputest
+
+# bench/p96swap: Picasso96 screens beyond the board memory (run it from S:User-Startup)
+p96swap: out/p96swap
+out/p96swap: bench/p96swap.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/p96swap.c -o out/p96swap.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/p96swap.elf out/p96swap.o
+	$(CHKAI) out/p96swap.elf
+	$(OBJCOPY) -O binary out/p96swap.elf out/p96swap.bin
+	$(PY) bench/mkhunk.py out/p96swap.bin $@
+.PHONY: p96swap
 
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot
