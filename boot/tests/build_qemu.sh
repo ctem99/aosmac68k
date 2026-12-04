@@ -9,6 +9,7 @@
 #   qemu-scsi-daynaport.patch     device scsi-daynaport (BlueSCSI DaynaPORT emulation)
 #   qemu-bluescsi-toolbox.patch   BlueSCSI Toolbox commands on scsi-hd (toolbox-dir)
 #   qemu-macfb-dafb-base.patch    the display starts at the DAFB video base registers (Mac.card SetPanning)
+#   qemu-coreaudio-volume.patch   sound output at QEMU_AUDIO_VOLUME per cent (default 0: silent; sound is checked from WAV captures)
 # The source tarball is fetched once into PREFIX/src and checked against SHA below. Build tree:
 # PREFIX/build; the record of the build (version, patches with their sha256): PREFIX/BUILD.txt.
 # Needs: Xcode command line tools, glib, pixman, pkg-config, ninja (Homebrew), python3.
@@ -16,7 +17,7 @@ set -eu
 VER=11.1.2
 SHA=731b5681e4bb18be313231579b8efd0296c5b015fa36dc533874b639ba838016
 URL=https://download.qemu.org/qemu-$VER.tar.xz
-PATCHES="qemu-m68k-movec-68040.patch qemu-m68k-fsave.patch qemu-darwin-poll.patch qemu-scsi-daynaport.patch qemu-bluescsi-toolbox.patch qemu-macfb-dafb-base.patch"
+PATCHES="qemu-m68k-movec-68040.patch qemu-m68k-fsave.patch qemu-darwin-poll.patch qemu-scsi-daynaport.patch qemu-bluescsi-toolbox.patch qemu-macfb-dafb-base.patch qemu-coreaudio-volume.patch"
 PREFIX=${1:-/Volumes/osport/common/qemu-aos}
 HERE=$(cd "$(dirname "$0")" && pwd)
 JOBS=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
