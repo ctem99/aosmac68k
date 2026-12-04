@@ -22,7 +22,10 @@
  *   $40000000 up     Mac I/O and video, transparent (DTT0/ITT0, DTT1/ITT1), noncachable serialized.
  *
  * The block (1 MB, one piece of physical RAM):
- *   $F00000-$F4DFFF  cartridge (link.ld: image, data copy, RAM log, crash record)
+ *   $F00000-$F4DBFF  cartridge (link.ld: image, data copy, RAM log, crash record)
+ *   $F4DC00-$F4DFFF  the Mac ROM's exception vectors as stage 2 found them ($0-$3FF; stage2.S
+ *                    takeover): a Mac restart from AmigaOS puts them back first (cart/bootmenu/
+ *                    bootmenu.c, Full Check...)
  *   $F4E000          custom chip cells   $F4F000 CIA-A cells   $F50000 CIA-B cells
  *   $F51000          zero page           $F52000 scratch page (chip.c: a dropped write, traced)
  *   $F53000-$F56FFF  boot tables: the cold start up to the cartridge's resident init, and every
@@ -50,6 +53,7 @@
 
 #define MM_BLOCK        0x00F00000u
 #define MM_BLOCK_SIZE   0x00100000u
+#define MM_ROMVEC       0x00F4DC00u
 #define MM_CUSTOM_CELLS 0x00F4E000u
 #define MM_CIAA_CELLS   0x00F4F000u
 #define MM_CIAB_CELLS   0x00F50000u

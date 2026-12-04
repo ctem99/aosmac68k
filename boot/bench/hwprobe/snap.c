@@ -340,6 +340,58 @@ void snap_to_hfs(const char *path)
 	bd_close();
 }
 
+/* ---- VALIDATE (validate.c): the AmigaOS part into slot 1 of Full check.txt, the Mac part from slot 0 ----
+ * path: the AmigaOS part as written to S:Probe (LF text); *mac: a new buffer (AllocMem, *mac_size
+ * bytes) with the Mac part as LF text (*mac_n bytes), or 0. Returns 0 = slot 1 written, else -1 (reason shown). */
+int check_hfs(const char *path, u8 **mac, u32 *mac_n, u32 *mac_size)
+{
+	struct rpt_ent *e;
+	u32 fh, size, n, i;
+	s32 r;
+	u8 *b;
+	*mac = 0; *mac_n = 0; *mac_size = 0;
+	if (tab_load()) { notdone(S_NOT_WRITTEN, S_VA_O_HFS, tab_reason); bd_close(); return -1; }
+	if (!(e = ent(RK_CHECK)) || e->slots != RPT_CHECK_SLOTS) { notdone(S_NOT_WRITTEN, S_VA_O_HFS, T(S_RP_R_NOENT)); bd_close(); return -1; }
+	size = e->blocks * 512 / RPT_CHECK_SLOTS;
+	b = (u8 *)AllocMem(size + 1, MEMF_PUBLIC);
+	if (!b) { notdone(S_NOT_WRITTEN, S_VA_O_HFS, T(S_R_NOMEM)); bd_close(); return -1; }
+	if (bd_io(2, e->lba, size / 512, b) == 0) {
+		n = mac_to_lf(b, size);
+		b[n] = 0;
+		*mac = b; *mac_n = n; *mac_size = size + 1;
+		b = (u8 *)AllocMem(size + 1, MEMF_PUBLIC);
+		if (!b) { bd_close(); return -1; }
+	}
+	fh = dos_open(path, MODE_OLDFILE);
+	r = fh ? dos_read(fh, b, size - 80) : -1;
+	if (fh) dos_close(fh);
+	if (r < 0) { notdone(S_NOT_WRITTEN, S_VA_O_HFS, dos_reason(IoErr())); FreeMem((u32)b, size + 1); bd_close(); return -1; }
+	n = (u32)r;
+	if (n == size - 80) { const char *c = T(S_SN_CUT); u32 l = slen(c); mcpy(b + n, c, l); n += l; }
+	for (i = 0; i < n; i++) if (b[i] == '\n') b[i] = '\r';
+	for (i = n; i < size - 1; i++) b[i] = ' ';
+	b[size - 1] = '\r';
+	r = bd_io(3, e->lba + size / 512, size / 512, b);
+	FreeMem((u32)b, size + 1);
+	bd_close();
+	if (r) { notdone(S_NOT_WRITTEN, S_VA_O_HFS, ioerr_text(r)); return -1; }
+	return 0;
+}
+
+/* n blocks of the scratch area (report table [6], [7]; report.h): the only blocks a write test of
+ * VALIDATE writes. Returns 0 or the error; *lba = its first block */
+s32 scratch_rw(int write, u32 n, u8 *buf, u32 *lba)
+{
+	s32 r;
+	*lba = 0;
+	if (tab_load()) { bd_close(); return -100; }
+	if (!tab[6] || tab[7] < n) { bd_close(); return -103; }
+	*lba = tab[6];
+	r = bd_io(write ? 3 : 2, tab[6], n, buf);
+	bd_close();
+	return r;
+}
+
 /* ---- PROFILE ALWAYS|KEY: the report table's flag (stage 2 s2prof.c) ---- */
 void cmd_profile(const char *arg)
 {
