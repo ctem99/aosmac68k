@@ -948,7 +948,7 @@ static void add_macpart(int id, u32 start, u32 count)
 	for (i = 0; mdb[0] == 'B' && i < 27 && mdb[36 + 1 + i] && i < mdb[36]; i++)   /* drVN: Pascal string at +36 */
 		p->vendor[i] = (char)((mdb[37 + i] >= 32 && mdb[37 + i] < 127) ? mdb[37 + i] : '?');
 	p->vendor[i] = 0;
-	puts_("[scsi] unit "); hex(8 + devb->nmac, 2); puts_(" = HFS volume '"); puts_(p->vendor); puts_("' on id ");
+	puts_("[scsi] unit "); hex(8 + devb->nmac, 2); puts_(mdb[0] == 'B' ? " = HFS volume '" : " = HFS+ volume '"); puts_(p->vendor); puts_("' on id ");
 	hex((u32)id, 1); puts_(" start "); hex(start, 8); puts_(" "); hex(count, 8); puts_(" blocks\n");
 	devb->nmac++;
 }

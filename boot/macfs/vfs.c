@@ -328,7 +328,11 @@ static void apply_meta(struct vol *v, struct ent *e, struct fsrec *r)
 	}
 }
 
-/* One name in a directory: the metadata file's name mapping, the back end, then the resource fork name */
+/* One name in a directory: the metadata file's name mapping, the back end, then the resource fork name.
+ * meta: LK_META = with the AmigaDOS attributes; LK_NEWFORK = "name.rsrc" also names a resource fork that is
+ * still empty (a file made new, or deleted) */
+#define LK_META    1
+#define LK_NEWFORK 2
 static int lookup_ent(struct vol *v, struct node *dir, const char *name, struct ent *e, int meta)
 {
 	struct fsdb *db;
@@ -346,7 +350,7 @@ static int lookup_ent(struct vol *v, struct node *dir, const char *name, struct 
 		r = fsdb_by_aname(db, base);
 		memset(e, 0, sizeof *e);
 		err = back_lookup(v, dir, r ? r->nname : base, e);
-		if (!err && e->isdir) err = E_NOTFOUND;
+		if (!err && (e->isdir || (!e->rsize && !(meta & LK_NEWFORK)))) err = E_NOTFOUND;
 		if (!err) {
 			if (r) strcpy(e->name, r->aname);
 			if (strlen(e->name) > 102) return E_NOTFOUND;
@@ -356,7 +360,7 @@ static int lookup_ent(struct vol *v, struct node *dir, const char *name, struct 
 			return 0;
 		}
 	}
-	if (!err && meta) apply_meta(v, e, r ? r : fsdb_by_nname(db, e->name));
+	if (!err && (meta & LK_META)) apply_meta(v, e, r ? r : fsdb_by_nname(db, e->name));
 	else if (!err && r) strcpy(e->name, r->aname);
 	return err;
 }
@@ -608,7 +612,7 @@ int vfs_create(struct node *dir, const char *leaf, struct node **out)
 	int err;
 	if ((err = writable_dir(dir))) return err;
 	if (!*leaf || ci_eq(leaf, FSDB_NAME)) return E_BADNAME;
-	err = lookup_ent(v, dir, leaf, &e, 1);
+	err = lookup_ent(v, dir, leaf, &e, LK_META | (v->ops->settype ? LK_NEWFORK : 0));
 	if (err && err != E_NOTFOUND) return err;
 	if (!err) {
 		void *fh = 0;
@@ -674,7 +678,7 @@ int vfs_delete(struct node *dir, const char *leaf)
 	struct fsrec *r;
 	int err;
 	if ((err = writable_dir(dir))) return err;
-	if ((err = lookup_ent(v, dir, leaf, &e, 1))) return err;
+	if ((err = lookup_ent(v, dir, leaf, &e, LK_META))) return err;
 	if (e.prot & P_DELETE) return E_DELPROT;
 	if ((n = node_find(v, e.id, e.fork)) && (n->shared || n->excl || n->refs > 0)) return E_INUSE;
 	if (!e.fork && (n = node_find(v, e.id, 1)) && n->refs > 0) return E_INUSE;
@@ -716,7 +720,7 @@ int vfs_rename(struct node *dir, const char *leaf, struct node *ndir, const char
 	if ((err = writable_dir(dir)) || (err = writable_dir(ndir))) return err;
 	if (ndir->vol != v) return 215;                    /* ERROR_RENAME_ACROSS_DEVICES */
 	if (!*nleaf || ci_eq(nleaf, FSDB_NAME)) return E_BADNAME;
-	if ((err = lookup_ent(v, dir, leaf, &e, 1))) return err;
+	if ((err = lookup_ent(v, dir, leaf, &e, LK_META))) return err;
 	if (e.fork) return E_WRONGTYPE;
 	err = lookup_ent(v, ndir, nleaf, &d, 0);
 	if (err && err != E_NOTFOUND) return err;
@@ -769,7 +773,7 @@ static int meta_rec(struct node *dir, const char *leaf, struct ent *e, struct fs
 	struct vol *v = dir->vol;
 	int err;
 	if ((err = writable_dir(dir))) return err;
-	if ((err = lookup_ent(v, dir, leaf, e, 1))) return err;
+	if ((err = lookup_ent(v, dir, leaf, e, LK_META))) return err;
 	if (e->fork) { *rp = 0; return 0; }
 	if (!(*dbp = fsdb_get(v, dir))) return E_IO;
 	if (!(*rp = fsdb_by_aname(*dbp, e->name)) && !(*rp = fsdb_add(*dbp, e->name, e->name))) return E_NOMEM;

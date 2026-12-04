@@ -9,7 +9,7 @@
  * Volumes come and go with the medium (TD_ADDCHANGEINT on a removable unit). A volume that leaves while
  * locks refer to it keeps its DOS list entry without a handler port; when the same volume (name and
  * creation date) returns, its locks are valid again. Open files of a volume that left are closed.
- * Changes are flushed one second after the last write, and by ACTION_FLUSH and ACTION_INHIBIT.
+ * Changes are flushed within a second of a write, and by ACTION_FLUSH and ACTION_INHIBIT.
  *
  * Structures: NDK 3.1 (dos/dosextens.h, dos/filehandler.h, dos/exall.h, dos/notify.h, devices/trackdisk.h).
  * DOS list changes are made with AttemptLockDosList and tried again later when the list is busy: a
@@ -429,7 +429,7 @@ static void fill_fib(struct FileInfoBlock *fib, const struct ent *e, int root)
 	bstr_set((u8 *)fib->fib_FileName, e->name, 107, 108);
 	bstr_set((u8 *)fib->fib_Comment, e->comment, 79, 80);
 	fib->fib_Protection = (LONG)e->prot;
-	fib->fib_Size = (LONG)(e->isdir ? 0 : e->size);
+	fib->fib_Size = (LONG)(e->isdir ? 0 : e->size > 0x7FFFFFFF ? 0x7FFFFFFF : e->size);      /* dos.library sizes are signed */
 	fib->fib_NumBlocks = (LONG)((e->size + 511) >> 9);
 	to_stamp(e->mtime, &fib->fib_Date);
 	fib->fib_OwnerUID = fib->fib_OwnerGID = 0;
@@ -473,7 +473,7 @@ static s32 exall(struct mlock *l, u8 *buf, u32 size, s32 type, struct ExAllContr
 		ed->ed_Next = 0;
 		ed->ed_Name = s; memcpy(s, e->name, nl); s += nl;
 		if (type >= ED_TYPE) ed->ed_Type = e->isdir ? ST_USERDIR : ST_FILE;
-		if (type >= ED_SIZE) ed->ed_Size = e->isdir ? 0 : e->size;
+		if (type >= ED_SIZE) ed->ed_Size = e->isdir ? 0 : e->size > 0x7FFFFFFF ? 0x7FFFFFFF : e->size;
 		if (type >= ED_PROTECTION) ed->ed_Prot = e->prot;
 		if (type >= ED_DATE) { struct DateStamp d; to_stamp(e->mtime, &d); ed->ed_Days = (ULONG)d.ds_Days; ed->ed_Mins = (ULONG)d.ds_Minute; ed->ed_Ticks = (ULONG)d.ds_Tick; }
 		if (type >= ED_COMMENT) { ed->ed_Comment = s; memcpy(s, e->comment, cl); }

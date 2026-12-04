@@ -376,7 +376,7 @@ files), macfs/handler.c the packet side, macfs/libc.c the C library subset the p
 - Medium changes: the volume leaves the DOS list with its medium; while locks refer to it, its entry stays
   and its locks are valid again when the same volume (name and creation date) returns. A symbolic link of a
   Rock Ridge disc is an empty file with its target in the comment.
-- Writing HFS: changes are flushed one second after the last write and by Flush, Inhibit and ShutDown; a
+- Writing HFS: changes are flushed within a second of a write and by Flush, Inhibit and ShutDown; a
   flushed volume is marked unmounted (drAtrb bit 8), so a medium taken away between two writes is clean.
   The last allocation block of a volume is not used (below).
 - libhfs fixes (found by the random operation test and macOS fsck_hfs): a record that became the first of
@@ -395,7 +395,30 @@ files), macfs/handler.c the packet side, macfs/libc.c the C library subset the p
   does the same through dos.library on the Amiga side: STRESS (random create, write, append, SetFileSize,
   rename, delete, CreateDir, SetProtection, SetComment, SetFileDate against a model in memory, every object
   verified at the end, a manifest written), TREE (every object with CRC-32, size, protection bits, date and
-  comment), READ (timing), WAIT. Suite tests cdfs and macvol ("Test suite").
+  comment), READ (timing), WAIT, NOTIFY. Suite tests cdfs and macvol ("Test suite").
+- Write test: a round is a new HFS volume (hformat), some thousand random operations on it, then on the
+  host fsck_hfs (the volume attached with hdiutil, not mounted), a listing by hfsutils, the manifest
+  against the volume as machfs reads it (a Python HFS reader independent of libhfs: content, dates, and
+  the metadata files' protection bits and comments) and against fstool. Rounds run with fstool on the
+  host: 120 (3000 to 5000 operations each on volumes of 3, 4, 10 and 40 MB; the small ones run full some
+  hundred times a round), every one clean. Rounds run in qemu with bench/fstest: 4 of 3000 operations on
+  10 MB and 4 of 4000 operations on 4 MB (500 to 660 writes into a full volume each), every one clean and
+  with the same file and byte counts as the host's round of the same seed; the suite's macvol adds 600.
+- Read test: images made by hdiutil (ISO 9660 with Joliet; HFS+ with a partition map, bare and journaled,
+  HFSX; an HFS+ and ISO 9660 hybrid) and by xorriso (ISO 9660 level 1, Rock Ridge, Rock Ridge with
+  Joliet, Joliet, a symbolic link) from one tree, every name, size and CRC-32 equal to the tree's, the
+  resource fork included on HFS+; 27 disc images of the resource folders (AmigaOS 3.2 to 4.1, AROS, CD32
+  titles, Mac OS 7.6 to 8.6 HFS discs and hybrids) read in full without an error.
+- Speed against AmiCDROM 1.15 in qemu (-kernel bench, the same images, bench/fstest; two runs each):
+
+  | Read | AmiCDROM 1.15 | Handler |
+  |---|---|---|
+  | ISO 9660 with Rock Ridge, a 24 MB file | 14.1 s, 12.3 s (1.7 to 2.0 MB/s) | 10.0 s, 9.4 s (2.4 to 2.6 MB/s) |
+  | ISO 9660 with Rock Ridge, 323 files of 31.6 MB (TREE) | 42.8 s, 38.8 s | 16.9 s, 16.1 s |
+  | HFS, a 24 MB file | 14.9 s, 13.5 s | 9.0 s, 8.7 s (2.7 MB/s) |
+  | HFS, 323 files of 31.6 MB (TREE) | 48.1 s, 44.3 s | 16.5 s, 15.7 s |
+
+  Writing HFS in qemu: 3000 random operations (5.6 MB of files left, about 30 MB written) in 220 to 290 s.
 
 ## Disk image files
 
