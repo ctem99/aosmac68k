@@ -745,6 +745,28 @@ static int patch_icr_reads(void)
 	return n;
 }
 
+/* DISABLE and ENABLE (exec/ables.i: "move.w #$4000,$DFF09A" 33FC 4000 00DF F09A, "move.w #$C000,$DFF09A"
+ * 33FC C000 00DF F09A; 75 and 86 sites in Kickstart 40.063, DESIGN.md D4) -> "jsr intena_off.l" or
+ * "jsr intena_on.l" (cart.S) and a NOP: the write trap costs an access fault and a trace exception
+ * per site (on qemu, whose 68040 restarts the faulting instruction, about 550 instructions), and
+ * these two make up nearly all trapped writes of a running system (HWProbe SPEED, a count by
+ * register). Returns the sites rewritten; 0 when the image is patched already (a warm reboot). */
+extern void intena_off(void), intena_on(void);
+static int patch_intena(void)
+{
+	volatile u16 *w = (volatile u16 *)0x00F80000;
+	int n = 0;
+	u32 i;
+	for (i = 0; i + 4 < 0x80000 / 2; i++)
+		if (w[i] == 0x33FC && (w[i + 1] == 0x4000 || w[i + 1] == 0xC000) && w[i + 2] == 0x00DF && w[i + 3] == 0xF09A) {
+			u32 s = w[i + 1] == 0x4000 ? (u32)intena_off : (u32)intena_on;
+			w[i] = 0x4EB9; w[i + 1] = (u16)(s >> 16); w[i + 2] = (u16)s; w[i + 3] = 0x4E71;   /* jsr stub.l; nop */
+			n++;
+			i += 3;
+		}
+	return n;
+}
+
 /* exec's coldstart check ($F800DA, tested at $F801A6): the end-around-carry sum of the 512K Kickstart
  * must be $FFFFFFFF, or exec shows the red screen and resets. The cold boot passes it with the image
  * the loader copied; the patches above then change that image in RAM, so every warm reboot
@@ -975,7 +997,7 @@ void vecs_early(void)
 		puts_("\n[vecs] cartridge early hook (exec coldstart)\n");
 	}
 	{
-		int n;
+		int n, ni;
 		/* Start exec the way a cold boot does: on the boot tables (no write protection: custom-chip
 		 * writes are trapped only from vecs_init's mmu_enable), VBR 0 (above). ColdReboot's RESET
 		 * instruction leaves the MMU and VBR as they were; with the full tables exec's first
@@ -993,6 +1015,7 @@ void vecs_early(void)
 			v1[0x1C00] = 0x7F; v1[0x1A00] = 0x7F; v2[0x1C00] = 0x7F; v2[0x1A00] = 0x7F;
 		}
 		n = patch_icr_reads();
+		ni = patch_intena();
 		asc_quiet();             /* IPL 7 here: nothing the Mac left in the sound chip may interrupt later */
 		if (n == 0) {
 			/* Kickstart already patched: a warm reboot after audio.device ran. FIFO mode off, as
@@ -1016,7 +1039,8 @@ void vecs_early(void)
 		}
 		ks_checksum();
 		__asm__ volatile("cpusha %%bc" ::: "memory");
-		puts_("[vecs] ICR reads rewritten to read-clear stubs: "); hex((u32)n, 2); puts_("\n");
+		puts_("[vecs] ICR reads rewritten to read-clear stubs: "); hex((u32)n, 2);
+		puts_(", DISABLE/ENABLE to stubs: "); hex((u32)ni, 2); puts_("\n");
 	}
 }
 

@@ -224,6 +224,34 @@ icr_rd_\cia\()_d\n:
 	.irp	n, 0,1,2,3,4,5,6,7
 	ICRSTUB	b, 0x00BFDD00, \n
 	.endr
+/* DISABLE and ENABLE without the write trap (vecs.c patch_intena): Kickstart's "move.w #$4000,$DFF09A"
+ * and "move.w #$C000,$DFF09A" (exec/ables.i DISABLE and ENABLE, 8 bytes) become "jsr intena_off.l" or
+ * "jsr intena_on.l" and a NOP. The stub clears or sets INTEN in chip.c's intena with one
+ * read-modify-write instruction (an interrupt comes before or after it, in user mode too), puts
+ * intena into the INTENAR cell and the value into the INTENA cell as custom_write does, and leaves
+ * the condition codes as the MOVE does (N = bit 15 of the value, Z, V and C clear, X kept).
+ * Interrupts pending at an ENABLE are dispatched by the next VIA1 tick, as after a trapped write. */
+	.globl	intena_off, intena_on
+intena_off:
+	andi.w	#0xBFFF, intena
+	move.l	%a0, -(%sp)
+	move.l	cw, %a0
+	move.w	intena, 0x1C(%a0)
+	move.w	#0x4000, 0x9A(%a0)
+	move.l	(%sp)+, %a0
+	andi.b	#0xF0, %ccr
+	rts
+intena_on:
+	ori.w	#0x4000, intena
+	move.l	%a0, -(%sp)
+	move.l	cw, %a0
+	move.w	intena, 0x1C(%a0)
+	move.w	#0xC000, 0x9A(%a0)
+	move.l	(%sp)+, %a0
+	andi.b	#0xF0, %ccr
+	ori.b	#0x08, %ccr
+	rts
+
 	.globl	icr_stubs_a, icr_stubs_b
 	.even
 icr_stubs_a:	.long icr_rd_a_d0, icr_rd_a_d1, icr_rd_a_d2, icr_rd_a_d3, icr_rd_a_d4, icr_rd_a_d5, icr_rd_a_d6, icr_rd_a_d7
