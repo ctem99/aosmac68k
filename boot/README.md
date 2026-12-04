@@ -599,7 +599,10 @@ bench):
   view there, and the next ColdReboot no longer found the cartridge.
 - Every other page below 16 MB maps the zero page: it reads as 0, and the full tables make it read
   only; the cartridge drops writes to it (cart/chip.c). Kickstart's probes of the Gayle, clock and
-  autoconfig addresses read zeros there, as before.
+  autoconfig addresses read zeros there, as before. Exception: $BFF000-$BFFFFF, which neither CIA
+  decodes (CIA-A is selected while A12 is low, CIA-B while A13 is low), is a page of RAM in the block
+  (cart/link.ld cia_none_page): a supervisor stack that reaches it (Turrican 3 under WHDLoad 18.2,
+  SSP $BFF008) takes exception frames there.
 - The cold start: stage 2 builds the layout record (handoff page $F7FC00) and the boot tables, and
   takeover copies cartridge, tables, handoff page and Kickstart into the block (the payload buffer
   first moves out of the way when it overlaps the block), switches translation on from the handoff
@@ -842,6 +845,13 @@ table", at address 0 as on a 68000.
   written in (VBR on vbr_tab, or VBR 0); writing the cartridge's own value back changes nothing (WHDLoad
   swaps low chip memory between the operating system and the installed program and writes back what
   it read). Other cells of page 0 take writes as they come. A tick that finds VBR 0 leaves it there.
+- VBR 0 under WHDLoad is virtual (vbr.c vbr_movec): the first time the cartridge finds VBR 0 set by
+  WHDLoad (its process clearing the program's memory above the vectors, a write into page 0 on VBR 0,
+  or the tick), the MOVEC to and from VBR of WHDLoad's code within 96 KB of that point get control
+  register $FFF, which the 68040 rejects as an illegal instruction; cart.S movec_hook carries them out.
+  The CPU stays on vbr_tab, MOVEC VBR,Rn gives 0, and page 0 is the program's own vector table and
+  memory, writable (exception frames on a supervisor stack in page 0 and code at $18-$80 work). A MOVEC
+  of another value to VBR returns to the Amiga table the system had. WHDLoad's files are not changed.
 - Hooks for programs that manage vectors themselves (cart/vecs.h): vbr_amiga (the Amiga table),
   vbr_adopt(table), vbr_ours(slot, value), vbr_get/vbr_put(slot), vbr_tab.
 - The interrupt and exception handlers run their C code on a 16 KB stack of their own (cart.S
@@ -876,10 +886,7 @@ page 0 on qemu; on a 68040 the handler completes a write from the write-back buf
 
 Not covered: WHDLoad without these options; WHDLoad's MMU features (Snoop, memory protection,
 ChipNoCache); programs that poll the beam with interrupts masked without setting VBR 0; programs
-whose code or supervisor stack is in page 0 while VBR is 0: the guarded slots hold the cartridge's
-handlers whatever the program wrote there (Shadow of the Beast keeps code at $18-$80 and runs into
-those values), and an exception frame stacked into the write-protected page is a double fault (Shadow of
-the Beast III, supervisor stack at $256).
+other than WHDLoad that set VBR 0 themselves and keep code or their supervisor stack in page 0.
 
 ## 68000 compatibility
 
@@ -994,7 +1001,7 @@ keeps the last 32 KB.
     python3 -I tests/run.py --hdf <hdf> --mem 8 --only wb_rom   # every qemu run with that many MB of RAM (default 64)
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer; the release test also
+tests/run.py builds everything (make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -1034,19 +1041,23 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | slip | Mac ROM | net/slip_install.py --test (AmiTCP/IP 3.0b2, rhslip.device, unit 0 at 38400): ping -c 3 to the far end played by bench/slip_peer.py; 3 of 3 answered in SYS:slip-ping.txt |
 | cdinstall | Mac ROM, CD | the install CD (mkcd.py: the test volume as Workbench 3.1 and install system) at SCSI ID 3 with an empty 512 MB disk at ID 0: Install DISK=0 SYSTEMS=1 from S:User-Startup returns 0 (on SER:); the disk alone then boots Workbench (SetSwitch on, DH0 on unit 0), no [alert]/[exc] |
 | cdgui | Mac ROM, CD | the same CD with the installer from WBStartup: its window = tests/ref/cdgui.ppm.gz; Install..., Install in the requester; the last requester = tests/ref/cdgui_done.ppm.gz; the disk alone boots Workbench |
+| windows | -kernel | bench/wintest: a 5-line hires bar whose DIWHIGH window ends at line $23, then a lores view in a second window (lines $2A-$121): the view fills the screen (green at the centre and the sides), no [alert]/[exc] |
+| vbr0 | -kernel | bench/vbrtest installed as C:WHDLoad: after a write into page 0 above the vectors, its MOVEC to VBR is rerouted (control register $FFF), MOVEC 0 to VBR then VBR read back gives 0 with the CPU on the cartridge's table, a TRAP #0 with its handler at $80 and the supervisor stack at $600 is taken, VBR set back; Workbench, no [alert]/[exc] |
 | fullcheck | Mac ROM | Early Startup Control ▸ Full Check..., Restart: the Mac restarts, stage 2 runs the Mac part, AmigaOS starts and S:User-Startup's `HWProbe VALIDATE PENDING` the AmigaOS part; both parts' items in Full check.txt (reports.py --summary, 14 Mac and 38 AmigaOS items with their expected status), the one-shot flag cleared |
 | validate | Mac ROM | F held: the Mac part; `HWProbe VALIDATE PENDING KEYS=20 WRITE POWEROFF` with F11 and Shift sent: F11, key-up loss and the scratch write test pass, left-only 440 Hz and right-only 880 Hz on qemu's WAV output (±10 %), qemu ends (soft power off) |
 | hwtest | Mac ROM | D held: the hardware test; Hardware test.txt with 32 items passing, the tones per channel on the WAV output, a key restarts the Mac (a second stage 2 start) |
 
-qemu: 11.1.2 with tests/qemu-m68k-fsave.patch (test fpu). Stock qemu writes an idle FSAVE frame in the
+qemu: the project's build, `sh tests/build_qemu.sh`: qemu 11.1.2 with the patches of tests/ (list in the
+script's header) in /Volumes/osport/common/qemu-aos/bin/qemu-system-m68k. tests/qemu.py runs it when it
+exists; the QEMU environment variable overrides it. tests/qemu-m68k-fsave.patch (test fpu): stock qemu writes an idle FSAVE frame in the
 FPU reset state; exec then stores the FPU registers at every task switch of every task, and the ROM
 FastFileSystem's 512-byte coroutine stacks overflow: access faults at $FAEA60, $FAEA12 or $FAAB14 in
 the task "DH0" (8 of 18 boots with file activity; 0 of 36 with the patch).
 tests/qemu-m68k-movec-68040.patch: WHDLoad's CPU probe. tests/qemu-macfb-dafb-base.patch: the DAFB video
 base registers move the displayed picture (Mac.card SetPanning, bench/p96swap). tests/qemu-darwin-poll.patch (optional, macOS
 hosts): the main loop waits in whole milliseconds there, so the VIA1 tick reaches the guest at about
-22 % of its 3916.8 Hz; with the patch 97 %. tests/qemu.py runs the binary in the QEMU environment
-variable.
+22 % of its 3916.8 Hz; with the patch 97 %. tests/qemu-scsi-daynaport.patch: device scsi-daynaport
+(net/). tests/qemu-bluescsi-toolbox.patch: the BlueSCSI Toolbox commands (bench/hwprobe SCSI).
 
 The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
@@ -1074,6 +1085,10 @@ drivers, device ROMs included).
 
 Build checks: net/chkautoinc.py checks every compiled binary (cartridge, stage 2, Mac.card, the net and bench
 programs) for the m68k-elf-gcc 16.2 -O2 auto-increment miscompile, in the functions of its symbol table only.
+Switch tables (after gcc's dispatch "jmp (2,pc,Xn.w)") are not read as code: a table ends at the nearest
+address a branch or one of its entries reaches, and the code after it is decoded from there. Self test:
+`make chkautoinc-test` (part of the suite's build): a table word $2060 ("movea.l -(a0),a0") is not reported,
+the same pattern in real code is.
 
 ## Releases
 

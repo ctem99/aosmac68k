@@ -6,47 +6,71 @@ Checked: the instructions inside the function symbols of the ELF symbol table (S
 function, libgcc's routines); objdump starts decoding afresh at every symbol, so each function is decoded from
 its first byte. The linked images keep code, strings and tables in one section; data between the functions
 (string literals, which have no symbols) is not read as instructions. Switch tables inside a function
-(m68k-elf-gcc: a bounds check "moveq #N,dX; cmp.l dI,dX; bcs" or "cmpi #N,dI" (.b, .w, .l), then "movea.w
-(T,pc,dI.l*2),aM; jmp (T,pc,aM.w)", or the offset in a data register: "move.w (T,pc,dI.l*2),dM; jmp (T,pc,dM.w)" and a table of N + 1 word offsets from T) are skipped; without a
-bound found, the table runs from T up to the nearest case. The code after a table is decoded again from the
-table's end (a linear decode runs across the table's last words into it misaligned). A file without function symbols
-(stripped) fails: nothing in it was checked."""
+(m68k-elf-gcc: the dispatch "jmp (2,pc,Xn.w)", $4EFB with a brief extension word $x002, then the table of
+word offsets from its own start, the word after the jmp) are not read as code: the code after a table begins
+with an instruction that a branch or one of the table's entries reaches, so the table ends at the nearest
+such address. The code from its end to the next table or the function's end is decoded again from its
+own first byte, and from every branch target found in that range, until no new target turns up (a linear
+decode runs across a table into the code misaligned). A file without function symbols (stripped) fails:
+nothing in it was checked."""
 import bisect, re, subprocess, sys
 
 PAT = re.compile(r'%(a[0-7]|sp)@[+-],.*%\1\b')
-JMPT = re.compile(r'jmp %pc@\(([0-9a-f]+) <[^>]*>,%[ad][0-7]:w\)')
+ADDR = re.compile(r'\s*([0-9a-f]+):$')
+BRT = re.compile(r'(?:b[a-z]+|db[a-z]+|jmp|jsr|lea|pea)\s.*?\b([0-9a-f]+) <')
 
 
-def tables(lines):
-    """[(start, end)] of the switch tables: word offsets from the table start; the table ends where the
-    nearest case begins"""
-    words, jt, last = {}, [], []
+def objdump(elf, start=None, stop=None):
+    # decoded as 68040 code: the instruction set of every binary checked here, and a superset of the 68000
+    # code of the loader's gate (an ELF that links 68000 objects first would otherwise be read as 68000)
+    cmd = ['m68k-elf-objdump', '-d', '-m', 'm68k:68040', elf]
+    if start is not None: cmd += ['--start-address=0x%x' % start, '--stop-address=0x%x' % stop]
+    return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
+
+
+def insns(lines):
+    """(address, hex words, text) of the instruction lines of an objdump listing"""
     for line in lines:
         f = line.split('\t')
-        m = re.match(r'\s*([0-9a-f]+):$', f[0])
+        m = ADDR.match(f[0])
+        if m and len(f) >= 3: yield int(m.group(1), 16), f[1].split(), f[-1]
+
+
+def tables(lines, targets):
+    """[(start, end)] of the switch tables: the word after each "jmp (2,pc,Xn.w)" ($4EFB, brief extension word
+    with displacement 2, word index, scale 1) starts a table of word offsets from that word. The code after
+    the table begins with an instruction some other instruction reaches: the table ends at the nearest
+    address after its start that a branch (targets) or one of its entries read so far points to"""
+    words, jt = {}, []
+    for line in lines:
+        f = line.split('\t')
+        m = ADDR.match(f[0])
         if not m or len(f) < 2: continue
         a = int(m.group(1), 16)
-        for k, w in enumerate(f[1].split()):
+        ws = f[1].split()
+        for k, w in enumerate(ws):
             if len(w) == 4 and all(ch in '0123456789abcdef' for ch in w): words[a + 2 * k] = int(w, 16)
-        if len(f) >= 3:
-            j = JMPT.search(f[-1])
-            if j:
-                n = None
-                for ins in reversed(last[-4:]):
-                    b = re.match(r'(moveq|cmpi[lwb]?) #(-?\d+),', ins)
-                    if b: n = int(b.group(2)) + 1; break
-                jt.append((int(j.group(1), 16), n))
-            last.append(f[-1])
+        if len(f) >= 3 and len(ws) >= 2 and ws[0] == '4efb' and (int(ws[1], 16) & 0x0FFF) == 0x0002:
+            jt.append(a + 4)
     out = []
-    for t, n in jt:
-        if n and 0 < n < 4096:
-            out.append((t, t + 2 * n)); continue
-        end, a = None, t
+    for t in jt:
+        nt = [x for x in targets if x > t]
+        end, a = (min(nt) if nt else None), t
         while a in words and (end is None or a < end):
             off = words[a] - 0x10000 if words[a] & 0x8000 else words[a]
-            if off > 0 and (end is None or t + off < end): end = t + off
+            if t + off > a and not off & 1 and (end is None or t + off < end): end = t + off
             a += 2
-        if end: out.append((t, end))
+        out.append((t, end if end is not None else a))
+    return out
+
+
+def branch_targets(lines, skip):
+    """even addresses that instructions outside the ranges skip branch to, call or take with pc-relative LEA/PEA"""
+    out = set()
+    for pc, _, text in insns(lines):
+        if any(s <= pc < e for s, e in skip): continue
+        b = BRT.match(text)
+        if b and not int(b.group(1), 16) & 1: out.add(int(b.group(1), 16))
     return out
 
 
@@ -68,32 +92,42 @@ def check(elf):
         return ['Not checked: %s (no function symbols with a size)' % elf], 0
     starts = [a for a, _, _ in fns]
     bad = []
-    # decoded as 68040 code: the instruction set of every binary checked here, and a superset of the 68000
-    # code of the loader's gate (an ELF that links 68000 objects first would otherwise be read as 68000)
-    dis = subprocess.run(['m68k-elf-objdump', '-d', '-m', 'm68k:68040', elf], capture_output=True, text=True, check=True).stdout
-    tabs = sorted(tables(dis.splitlines()))
-    skip, redo = [], []
+    lines = objdump(elf)
+    skip, after = [], []                  # tables to the next table or the function's end; the code after each
+    # tables and branch targets depend on each other (instructions read inside a table give no targets):
+    # from all targets, then from the targets outside the tables found, until the tables stay the same
+    tabs, prev = sorted(tables(lines, branch_targets(lines, []))), None
+    while tabs != prev:
+        prev = tabs
+        tabs = sorted(tables(lines, branch_targets(lines, prev)))
     for s, e in tabs:
         k = bisect.bisect_right(starts, s) - 1
         if k < 0 or s >= fns[k][1]: continue
-        nxt = [t for t, _ in tabs if e <= t < fns[k][1]]
+        nxt = [t for t, _ in tabs if s < t < fns[k][1]]
         stop = min(nxt) if nxt else fns[k][1]
         skip.append((s, stop))
-        if e < stop: redo.append((e, stop))
-    texts = [dis]
-    for s, e in redo:
-        texts.append(subprocess.run(['m68k-elf-objdump', '-d', '-m', 'm68k:68040', '--start-address=0x%x' % s, '--stop-address=0x%x' % e, elf],
-                                    capture_output=True, text=True, check=True).stdout)
-    for n, text in enumerate(texts):
-        for line in text.splitlines():
-            f = line.split('\t')
-            m = re.match(r'\s*([0-9a-f]+):$', f[0])
-            if len(f) < 3 or not m or not PAT.search(f[-1]): continue
-            pc = int(m.group(1), 16)
-            if n == 0 and any(s <= pc < e for s, e in skip): continue
+        if e < stop: after.append((e, stop))
+    texts, done = [(lines, True)], set()
+    todo = list(after)
+    main_targets = branch_targets(lines, skip)
+    while todo:
+        s, e = todo.pop()
+        if (s, e) in done: continue
+        done.add((s, e))
+        t = objdump(elf, s, e)
+        texts.append((t, False))
+        for r in branch_targets(t, []) | main_targets:
+            for te, stop in after:
+                if te <= r < stop and (r, stop) not in done: todo.append((r, stop))
+    seen = set()
+    for text, main in texts:
+        for pc, _, ins in insns(text):
+            if not PAT.search(ins) or pc in seen: continue
+            if main and any(s <= pc < e for s, e in skip): continue
             k = bisect.bisect_right(starts, pc) - 1
             if k >= 0 and pc < fns[k][1]:
-                bad.append('%s (%s)' % (line.strip(), fns[k][2]))
+                seen.add(pc)
+                bad.append('%x: %s (%s)' % (pc, ins, fns[k][2]))
     return bad, len(fns)
 
 

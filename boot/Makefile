@@ -115,7 +115,7 @@ DEVOBJ += $(FDOBJ)
 DEVSRC += $(FDSRC)
 # Early Startup Control fork (cart/bootmenu/): the 3.1 source's headers (NDK v40 include, internal/)
 OS31SRC ?= /Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1
-BMFLAGS = -fno-jump-tables -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-pointer -Wno-int-conversion \
+BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-pointer -Wno-int-conversion \
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
@@ -462,6 +462,33 @@ out/reboot: bench/reboot.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/reboot.elf out/reboot.bin
 	$(PY) bench/mkhunk.py out/reboot.bin $@
 .PHONY: reboot
+
+# net/chkautoinc.py self test (net/test_chkautoinc.py): a switch table word that reads as an auto-increment
+# instruction is not reported, a real one in a case is
+chkautoinc-test:
+	$(PY) net/test_chkautoinc.py
+.PHONY: chkautoinc-test
+
+# bench/wintest: a frame of two display windows (a DIWHIGH bar, then a view) for the renderer's
+# vertical scaling; run it from S:User-Startup (one-hunk build as agatest)
+wintest: out/wintest
+out/wintest: bench/wintest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/wintest.c -o out/wintest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/wintest.elf out/wintest.o
+	$(CHKAI) out/wintest.elf
+	$(OBJCOPY) -O binary out/wintest.elf out/wintest.bin
+	$(PY) bench/mkhunk.py out/wintest.bin $@
+.PHONY: wintest
+
+# bench/vbrtest: the virtual VBR 0 of WHDLoad (cart/vbr.c); installed as C:WHDLoad on a test volume
+vbrtest: out/vbrtest
+out/vbrtest: bench/vbrtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/vbrtest.c -o out/vbrtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/vbrtest.elf out/vbrtest.o
+	$(CHKAI) out/vbrtest.elf
+	$(OBJCOPY) -O binary out/vbrtest.elf out/vbrtest.bin
+	$(PY) bench/mkhunk.py out/vbrtest.bin $@
+.PHONY: vbrtest
 
 # bench/traptest: an instruction that traps twice in the write trap (cart/chip.c trace_one) on VBR 0;
 # run it from S:User-Startup (one-hunk build as crashtest)

@@ -532,6 +532,34 @@ exc_hook:
 	movem.l	m68k_regs, %d0-%d7/%a0-%a6
 	rte
 
+/* Illegal instruction (vector 4): a MOVEC to or from VBR whose control register vbr.c set to $FFF
+ * (WHDLoad's, on the virtual VBR 0) is carried out by vbr_movec on the program's registers d0-d7/a0-a6;
+ * anything else goes on to exc_hook as it came. */
+	.globl	movec_hook
+movec_hook:
+	movem.l	%d0/%a0, -(%sp)
+	move.l	10(%sp), %a0			/* PC of the frame (SR 8, PC 10) */
+	move.w	(%a0), %d0
+	and.w	#0xFFFE, %d0
+	cmp.w	#0x4E7A, %d0
+	bne.s	7f				/* 7: ISTACK below uses the local labels 8 and 9 */
+	move.w	2(%a0), %d0
+	and.w	#0x0FFF, %d0
+	cmp.w	#0x0FFF, %d0
+	bne.s	7f
+	movem.l	(%sp)+, %d0/%a0
+	movem.l	%d0-%d7/%a0-%a6, -(%sp)		/* regs, then the frame at 60 */
+	move.l	%sp, %a1
+	ISTACK	%a1
+	move.l	%a1, -(%sp)
+	jsr	vbr_movec
+	addq.l	#4, %sp
+	move.l	(%sp), %sp
+	movem.l	(%sp)+, %d0-%d7/%a0-%a6
+	rte
+7:	movem.l	(%sp)+, %d0/%a0
+	jmp	exc_hook
+
 /* exec Alert() (LVO -108) hook: print the alert number and caller, then the original */
 	.globl	alert_hook
 alert_hook:

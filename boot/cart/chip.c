@@ -41,6 +41,7 @@ volatile u16 *cw = (volatile u16 *)0x00DFF000;
  * a ColdReboot (cart_state) starts again from the real addresses, with the MMU off. */
 volatile u8 *ciaa_p = (volatile u8 *)0x00BFE001, *ciab_p = (volatile u8 *)0x00BFD000;
 static volatile u32 *pte_ciaa, *pte_ciab, *pte_vbr;
+extern u8 cia_none_page[];                        /* link.ld: RAM behind $BFF000 (mmu_enable) */
 #ifdef AKIKO
 void akiko_init(volatile u32 *pte);           /* akiko.c: Akiko register trace, test builds */
 int akiko_fault(u32 frame, u32 fa, u16 ssw);
@@ -397,13 +398,22 @@ void custom_rmode(int on)
 {
 	if (on == rmode || !pte_custom) return;
 	rmode = on;
-	if (on && low_free && pte_low && !low_tr) {
+	if (on && low_free && pte_low && !low_tr && !vbr_virt0) {
 		vbr_low_enter();                              /* the cartridge's handlers into the guarded cells */
 		*pte_low |= 4u;
 		low_free = 0;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	}
 	if (!tracing) cus_restore();
+}
+/* page 0 writable: the vector table of a program on the virtual VBR 0 (vbr.c vbr_movec), which the
+ * CPU does not use */
+void low_open(void)
+{
+	if (!pte_low) return;
+	low_free = 1;
+	*pte_low &= ~4u;
+	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 }
 /* bytes [a, a + n) of vbr_tab written (in the cells now, through the alias): each long touched goes
  * to the Amiga table, the slot gets its value from snap back (vbr.c vbr_wrote) */
@@ -559,6 +569,9 @@ int acc_fault_c(u32 frame)
 				*pte_low &= ~4u;
 				__asm__ volatile("nop\n\tpflusha" ::: "memory");
 				puts_("[vecs] page 0 written above the vectors: writable until VBR 0\n");
+				/* WHDLoad clears and loads the installed program's memory from 0 before it sets VBR 0:
+				 * its MOVEC to VBR near this code are rerouted now (vbr.c), so VBR 0 is virtual from the start */
+				if (vbr_whd_patch(F32(2))) puts_("[vecs] MOVEC to/from VBR rerouted near the page-0 writer\n");
 				if (!(ssw & 0x1000)) complete_wbs(frame, 0);
 				return 1;
 			}
@@ -653,8 +666,10 @@ int trace_c(u32 frame)
 		*pte_low |= 4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		if (low_tr == 2) __asm__ volatile("movec %0, %%vbr" :: "d"(0));
+		i = low_tr;
 		low_tr = 0;
 		custom_rmode(vbr_low_fix());
+		if (i == 2) (void)vbr_whd_enter(F32(2));    /* VBR 0 set by WHDLoad's code here: virtual from now on (vbr.c) */
 	}
 	if (vbr_tr) {
 		vbr_tr = 0;
@@ -799,6 +814,14 @@ int mmu_enable(void)
 	*pte_custom = PTE_CUS_WP;                        /* custom page: write protected */
 	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= MM_WP;   /* CIA pages: write protected (cia_write) */
 	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= MM_WP;
+	/* $BFF000-$BFFFFF: neither CIA decodes it (Amiga Hardware Reference Manual, appendix F: CIA-A is
+	 * selected while A12 is low, CIA-B while A13 is low), so nothing is trapped there; it is plain RAM
+	 * instead of the read-only zero page, since a program's supervisor stack can reach it (Turrican 3
+	 * under WHDLoad 18.2: SSP $BFF008), and an exception frame stacked into a write-protected page
+	 * halts the CPU (M68040 User's Manual, access error exception: a fault while
+	 * its frame is stacked is a double bus fault) */
+	for (i = 0; i < 1024; i++) ((volatile u32 *)cia_none_page)[i] = 0;
+	*mmu_pte(0x00BFF000) = mm_phys(r, (u32)cia_none_page) | pg_ram;
 	pte_low = mmu_pte(0); *pte_low |= MM_WP;          /* page 0: write protected (vbr.c vbr_guard_low; low_free) */
 #ifdef AKIKO
 	akiko_init(mmu_pte(0x00B80000));                 /* akiko.c, test builds */

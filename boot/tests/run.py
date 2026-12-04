@@ -86,6 +86,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              68040 (qemu with tests/qemu-m68k-fsave.patch)
   traps      bench: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
              the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates
+  windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen
+  vbr0       bench: bench/vbrtest as C:WHDLoad: MOVEC VBR rerouted, VBR 0 virtual, a trap on a page-0 stack
   cpumenu    rom: Early Startup Control, CPU Options: 68000 (AttnFlags 0, caches off, after the reboot;
              cputest INFO), then 68040 (Equipped) again (68040 AttnFlags, both caches on)
   cpu        bench: bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a
@@ -969,6 +971,43 @@ def t_traps(args, d):
     return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values'
 
 
+def t_windows(args, d):
+    """bench/wintest: a frame of two display windows (a 5-line DIWHIGH bar ending at line $23, then a lores
+    view from line $2A): the view fills the middle of the screen (vecs.c vecs_render scales the frame by
+    the span of its lines with bitplanes, not by the first window)"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'wintest'), 'c/wintest')], ['Run >NIL: wintest'])
+    with Q.Qemu('windows', d, bench_args(hdf), bios=False, console='A') as q:
+        check(q.wait_log(r'\[wintest\] shown', 150), 'Not shown: wintest display')
+        time.sleep(3)
+        w, h, px = q.screendump(os.path.join(d, 'windows.ppm'))
+        def rgb(x, y):
+            i = (y * w + x) * 3
+            return px[i], px[i + 1], px[i + 2]
+        bad = [(x, y, rgb(x, y)) for x, y in ((320, 240), (100, 120), (540, 400)) if not (rgb(x, y)[1] > 180 and rgb(x, y)[0] < 80)]
+        check(not bad, 'Not shown: the view in green across the screen %s' % bad)
+        check(q.wait_log(r'\[wintest\] done', 30), 'Not done: wintest')
+        time.sleep(2)
+        no_bad(q)
+    return 'view of the second window across the screen (green at the centre)'
+
+
+def t_vbr0(args, d):
+    """bench/vbrtest as C:WHDLoad: the virtual VBR 0 (cart/vbr.c vbr_movec): after a write into page 0 above the
+    vectors, MOVEC D0,VBR with 0 is rerouted, MOVEC VBR,D1 reads 0, a TRAP #0 is taken with its handler at
+    $80 and the supervisor stack at $600 in page 0, and the old VBR goes back"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'vbrtest'), 'c/WHDLoad')], ['WHDLoad'])
+    with Q.Qemu('vbr0', d, bench_args(hdf), bios=False, console='A') as q:
+        m = q.wait_log(r'\[vbrtest\] VBR read 0: (\w), trap on a page-0 stack: (\w), MOVEC rerouted: (\w)', 150)
+        check(m, 'Not run: vbrtest')
+        check(m.group(3) == 'y', 'Not rerouted: the MOVEC to VBR of the program named WHDLoad')
+        check(m.group(1) == 'y', 'Not 0: VBR read back after MOVEC 0')
+        check(m.group(2) == 'y', 'Not taken: TRAP #0 with the supervisor stack in page 0')
+        check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after vbrtest')
+        time.sleep(3)
+        no_bad(q)
+    return 'MOVEC rerouted, VBR read 0, trap on a page-0 stack taken'
+
+
 def t_reboot(args, d):
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'reboot'), 'c/reboot')], ['reboot'])
     with Q.Qemu('reboot', d, rom_args(hdf)) as q:
@@ -1695,6 +1734,7 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('midi', 'rom', t_midi), ('paulaser', 'rom', t_paulaser), ('camd', 'rom', t_camd),
          ('print', 'rom', t_print), ('xfer', 'rom', t_xfer), ('slip', 'rom', t_slip),
          ('cdinstall', 'rom', t_cdinstall), ('cdgui', 'rom', t_cdgui),
+         ('windows', 'bench', t_windows), ('vbr0', 'bench', t_vbr0),
          ('fullcheck', 'rom', t_fullcheck), ('validate', 'rom', t_validate), ('hwtest', 'rom', t_hwtest)]
 
 
@@ -1718,8 +1758,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'cputest', 'shutdown', 'installer'],
+        print('build: make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'cputest', 'shutdown', 'installer', 'wintest', 'vbrtest', 'chkautoinc-test'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
