@@ -644,13 +644,19 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			 * going; in_render stops a nested tick from rendering. No Amiga interrupt is dispatched
 			 * meanwhile (vecs_service1 and serial.device's interrupt check in_render). */
 			u16 t0 = t2_now();
+			u32 k0 = ticks_c;
 			render_due = 0;
 			in_render = 1;
 			__asm__ volatile ("move.w #0x2300,%%sr" ::: "memory", "cc");
 			vecs_render();
 			__asm__ volatile ("move.w #0x2600,%%sr" ::: "memory", "cc");
 			in_render = 0;
-			{ u32 dt = (u16)(t0 - t2_now()); rnd_clk += dt; if (dt > rnd_max) rnd_max = dt; }
+			{
+				/* T2 wraps after 65536 clocks (84 ms; a full redraw can take longer): the
+				 * wraps from the ticks of 200 clocks that went by */
+				u32 d16 = (u16)(t0 - t2_now()), dt = d16 + (((ticks_c - k0) * 200 - d16 + 32768) & 0xFFFF0000u);
+				rnd_clk += dt; if (dt > rnd_max) rnd_max = dt;
+			}
 		}
 	}
 	CW(0x004) = (u16)(lof | (chip_aga ? 0x2300 : chip_ecs ? 0x2000 : 0) | ((vpos_c >> 8) & 1));   /* VPOSR: LOF + V8; Agnus id 0 (OCS PAL), $20 (ECS 8372 PAL) or $23 (Alice PAL), WinUAE custom.cpp VPOSR */
