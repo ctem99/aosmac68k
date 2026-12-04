@@ -1708,6 +1708,60 @@ static void out_rgb(u32 rowa, int X0, int w, int xs, const u32 *c)
 	}
 }
 
+/* Lines shown on more than one row (a 256-line display on 480 rows): the line's output pixels are
+ * made once in RAM (line_px), then each row is a copy of them (row_put). Depths 8, 16 and 32 bits;
+ * cap = room in buf. wd pixels from idx (colour indexes through pal) or rgb (24-bit, HAM), each xs
+ * pixels wide. Returns the bytes, 0 when not done here. */
+static __attribute__((noinline)) int line_px(u8 *buf, int cap, int wd, int xs, const u8 *idx, const u32 *rgb, const u32 *pal)
+{
+	int x, n = wd * xs, b = fbdepth == 8 ? 1 : fbdepth == 16 ? 2 : (fbdepth == 32 || fbdepth == 24) ? 4 : 0;
+	if (!b || n * b > cap || (rgb && b == 1 && clut_mode != 1)) return 0;
+	if (b == 1 && !rgb) {
+		if (xs == 2) {
+			u16 *d = (u16 *)(void *)buf;
+			if (clut_direct) for (x = 0; x < wd; x++) { u32 c = idx[x]; d[x] = (u16)(c | c << 8); }
+			else for (x = 0; x < wd; x++) { u32 c = (u8)pal[idx[x]]; d[x] = (u16)(c | c << 8); }
+		} else for (x = 0; x < wd; x++) buf[x] = (u8)pal[idx[x]];
+		return n;
+	}
+	if (b == 1) {                                         /* HAM in the RGB332 CLUT */
+		for (x = 0; x < wd; x++) {
+			u32 v = rgb[x];
+			v = ((v >> 16) & 0xE0) | ((v >> 11) & 0x1C) | ((v >> 6) & 3);
+			if (xs == 2) { *(u16 *)(void *)buf = (u16)(v | v << 8); buf += 2; } else *buf++ = (u8)v;
+		}
+		return n;
+	}
+	for (x = 0; x < wd; x++) {
+		u32 v = rgb ? rgb[x] : pal[idx[x]];
+		if (b == 2) {
+			if (rgb) v = ((v >> 9) & 0x7C00) | ((v >> 6) & 0x03E0) | ((v >> 3) & 0x001F);
+			*(u16 *)(void *)buf = (u16)v; buf += 2; if (xs == 2) { *(u16 *)(void *)buf = (u16)v; buf += 2; }
+			continue;
+		}
+		*(u32 *)(void *)buf = v; buf += 4; if (xs == 2) { *(u32 *)(void *)buf = v; buf += 4; }
+	}
+	return n * b;
+}
+/* n bytes to the framebuffer at dst (the empty asm: see out_line) */
+static __attribute__((noinline)) void row_put(u32 dst, const u8 *src, int n)
+{
+	volatile u32 *d = (volatile u32 *)dst;
+	const u32 *s = (const u32 *)(const void *)src;
+	int k;
+	for (k = n >> 4; k > 0; k--) {
+		u32 a = s[0], b = s[1], c = s[2], e = s[3];
+		__asm__("" : "+d"(a), "+d"(b), "+d"(c), "+d"(e));
+		d[0] = a; d[1] = b; d[2] = c; d[3] = e; d += 4; s += 4;
+	}
+	for (k = (n >> 2) & 3; k > 0; k--) { u32 v = *s++; __asm__("" : "+d"(v)); *d++ = v; }
+	{
+		volatile u8 *db = (volatile u8 *)d;
+		const u8 *sb = (const u8 *)s;
+		for (k = n & 3; k > 0; k--) { u32 v = *sb++; __asm__("" : "+d"(v)); *db++ = (u8)v; }
+	}
+}
+
 /* Hold-and-modify (HRM "Hold-And-Modify Mode"; AGA: WinUAE drawing.cpp decode_ham_pixel_aga_fast).
  * HAM6: planes 5,6 are the control bits (00 palette 0-15, 01 blue, 10 red, 11 green), the 4 data
  * bits go to both nibbles of the gun. HAM8: planes 1,2 are the control bits, the 6 data bits (planes
@@ -2210,7 +2264,7 @@ void vecs_render(void)
 		dpf = (bplcon0 & 0x0C00) == 0x0400;               /* BPLCON0 DBLPF */
 		/* a line with sprites is gone through even when it is not redrawn: their collisions */
 		if (out || sm) {
-			int rr, half, nh = ys == 2 ? 2 : 1, pw, x0, en, need;
+			int rr, half, nh = ys == 2 ? 2 : 1, pw, x0, en, need, nb, bpp = fbdepth == 8 ? 1 : fbdepth == 16 ? 2 : 4;
 			u16 c2 = r[0x104 >> 1], c3 = r[0x106 >> 1], c4 = r[0x10C >> 1], clx = r[0x098 >> 1], clx2 = r[0x10E >> 1];
 			u8 am = chip_aga && !dpf ? (u8)(c4 >> 8) : 0;    /* BPLAM (not in dual playfield) */
 			u32 x32 = am * 0x01010101u;
@@ -2236,6 +2290,8 @@ void vecs_render(void)
 			for (half = 0; half < nh; half++) {
 				u32 base[8];
 				int r0 = row, r1 = rowe, nsp = 0, k;
+				const u8 *src, *Li = 0;
+				u32 *Lh = 0;
 				if (half && !out) break;
 				/* the playfield pixels: for the display, or for sprite/playfield collisions when CLXCON
 				 * enables planes (none enabled: every pixel matches) */
@@ -2269,12 +2325,16 @@ void vecs_render(void)
 					else { int s = 2 * ((int)y - vfirst) + half; r0 = s * (int)fbh / (2 * hl); r1 = (s + 1) * (int)fbh / (2 * hl); }
 					if (r1 > (int)fbh) r1 = (int)fbh;
 				}
+				nb = 0;
+				src = (const u8 *)rgbl;
 				if (ham) {
-					u32 *L = rgbl + skip;
+					Lh = rgbl + skip;
 					ham_line(raw, skip + w, planes == 8, lp, rgbl);
-					for (k = 0; k < nsp; k++) L[spx[k]] = lp[spc[k]];
-					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
-					for (rr = r0; rr < r1; rr++) { out_rgb(fb + (u32)rr * fbrow, ox, wd, xs, L + cx); ROW_MARK(rr); }
+					for (k = 0; k < nsp; k++) Lh[spx[k]] = lp[spc[k]];
+					if (dec) for (k = 0; k < (w >> 1); k++) Lh[k] = Lh[2 * k];
+					Lh += cx;
+					src = raw;                                              /* done with: ham_line read it */
+					if (r1 - r0 >= 2) nb = line_px(raw, (int)sizeof raw32, wd, xs, 0, Lh, pal);
 				} else {
 					u8 *L = raw + skip;
 					if (dpf) { const u8 *t = dpf_map(c2, c3); for (k = 0; k < w; k++) L[k] = t[L[k]]; }
@@ -2282,7 +2342,18 @@ void vecs_render(void)
 					for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
 					if (res == 2 && chip_ecs && !chip_aga) ecs_shres_line(L, w);
 					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
-					for (rr = r0; rr < r1; rr++) { out_line(fb + (u32)rr * fbrow, ox, wd, xs, L + cx, pal); ROW_MARK(rr); }
+					Li = L + cx;
+					if (r1 - r0 >= 2) {                                     /* rgbl: free outside HAM */
+						if (fbdepth == 8 && clut_direct && xs == 1) { src = Li; nb = wd; }
+						else nb = line_px((u8 *)rgbl, (int)sizeof rgbl, wd, xs, Li, 0, pal);
+					}
+				}
+				for (rr = r0; rr < r1; rr++) {
+					u32 ra = fb + (u32)rr * fbrow;
+					if (nb) { row_put(ra + (u32)(ox * bpp), src, nb); rnd_rows++; }
+					else if (ham) out_rgb(ra, ox, wd, xs, Lh);
+					else out_line(ra, ox, wd, xs, Li, pal);
+					ROW_MARK(rr);
 				}
 			}
 		}
