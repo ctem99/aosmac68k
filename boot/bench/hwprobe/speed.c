@@ -313,23 +313,25 @@ static void sp_paula(void)
 	for (i = 0; i < 1024; i++) ((u8 *)smp)[i] = (u8)((i & 63) < 32 ? (i & 31) * 6 : 192 - (i & 31) * 6) - 96;
 	keep = R8(lv);
 	Forbid();
-	idle = spin(4 * SPAN);
 	for (c = 0; c < 4; c++) {
 		u32 a = 0xDFF0A0 + 16 * c;
 		R32(a) = smp; R16(a + 4) = 512; R16(a + 6) = 254; R16(a + 8) = 64;
 	}
 	for (i = 0; i < 4; i++) {
+		/* the loop's count without sound just before each level's: other interrupt work (a
+		 * redraw, the Mac.card shadow copy) changes over the set */
 		R8(lv) = (u8)i;
+		idle = spin(8 * SPAN);
 		R16(0xDFF096) = 0x820F;
 		spin(SPAN / 2);
 		s0 = R32(sm);
-		n = spin(4 * SPAN);
+		n = spin(8 * SPAN);
 		s0 = R32(sm) - s0;
 		R16(0xDFF096) = 0x000F;
 		spin(SPAN / 4);
 		/* the CPU time the loop lost, per output sample the mixer made meanwhile (the sound chip
 		 * takes samples at its own pace, which the time base need not share) */
-		val2(S_SPI_PAULA, lname[i], idle > n && s0 ? c2ns((u32)(((u64)4 * SPAN * (idle - n)) / idle), s0) : 0, S_SPU_NS_SMP);
+		val2(S_SPI_PAULA, lname[i], idle > n && s0 ? c2ns((u32)(((u64)8 * SPAN * (idle - n)) / idle), s0) : 0, S_SPU_NS_SMP);
 	}
 	for (c = 0; c < 4; c++) R16(0xDFF0A8 + 16 * c) = 0;
 	R8(lv) = keep;
