@@ -155,6 +155,16 @@ mac_swapmmu:		/* u32 mac_swapmmu(u32 mode): _SwapMMUMode A05D, d0.b 0 = 24-bit, 
 	and.l	#0xFF, %d0
 	movem.l	(%sp)+, %d2/%a2
 	rts
+	.globl	mac_spl7
+mac_spl7:		/* u32 mac_spl7(void): interrupt mask 7, the previous SR (boot blocks run in supervisor mode) */
+	moveq	#0, %d0
+	move.w	%sr, %d0
+	ori.w	#0x0700, %sr
+	rts
+	.globl	mac_setsr
+mac_setsr:		/* void mac_setsr(u32 sr) */
+	move.w	6(%sp), %sr
+	rts
 	.globl	mac_restart32
 mac_restart32:		/* restart after the PRAM switch to 32-bit addressing: ROMBase+$90 (EMILE first/32bitmode.i) */
 	move.l	0x2AE, %a0

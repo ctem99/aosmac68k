@@ -55,10 +55,15 @@ supported family it draws, in Kickstart's topaz 8 (fontgen.py), a box in the mid
 
 A third line, "The ROM differs from its checksum.", appears where the ROM in memory does not match its
 checksum (an emulator that patches the ROM). With P held at the Mac startup or the report table's flag
-set, the Mac profile is written first ("Machine reports"; 68000 code as well). After 5 s of the message
-the boot blocks return to the ROM, which gives up this disk (no System file on its HFS volume) and starts from the next startup
+set, the Mac profile is written first ("Machine reports"; 68000 code as well). The message stays 5 s, or
+until a key or the mouse button goes down (KeyMap, MBState); then the boot blocks return to the ROM, which gives up this disk (no System file on its HFS volume) and starts from the next startup
 device, as with a disk that does not start.
 
+- Frame buffer: MainDevice's PixMap with Color QuickDraw, else ScrnBase. In 24-bit mode the address is
+  drawn through its low 24 bits when they lie above 24-bit RAM (SE/30, Classic II, IIci, IIcx, IIsi, LC
+  II: QuickDraw's own 24-bit address), through the slot's 24-bit window for $Fs000000-$Fs0FFFFF (Quadra
+  700/900/950, IIfx), and otherwise after _SwapMMUMode to 32-bit with interrupts off, back to 24-bit
+  before the wait.
 - Model name: Gestalt machine type (gate.c table), or the ROM checksum on ROMs without Gestalt
   (Plus, SE, Classic, II, IIx/IIcx/SE/30, Portable).
 - Stage 1 fallback: when the SCSI Manager read of the payload fails (an emulator without SCSI, a disk
@@ -73,13 +78,16 @@ device, as with a disk that does not start.
 
 ## Disk driver
 
-macdrv/macdrv.S (out/macdrv.bin, 1052 bytes) is the driver in the driver partition. The Mac ROM loads it
+macdrv/macdrv.S (out/macdrv.bin, 1214 bytes) is the driver in the driver partition. The Mac ROM loads it
 from the boot disk and from every other disk whose map names it, and the ROM, stage 2's Mac profile and
 Mac OS read and write the disk's Apple_HFS partition through it.
 
 - Entry (SuperMario OS/SCSIMgr/SCSIBoot.a OpenIt, OS/SCSIMgr4pt3/BootItt.c LoadDriver): an old-style
   "Apple_Driver" named "Macintosh", entered at its first byte with D5 = SCSI ID and A0 = the first
-  Apple_HFS map entry. Its checksum is in the map entry (pmBootSize, pmBootCksum; mkimage.py drv_checksum).
+  Apple_HFS map entry. The Plus ROM passes the map's first entry instead (its buffer of block 1): an entry of
+  another type makes the driver read the map (blocks 1 to pmMapBlkCnt) for the first Apple_HFS entry. Its
+  checksum is in the map entry (pmBootSize, pmBootCksum; mkimage.py drv_checksum). Assembled for the 68000
+  (the Plus, SE and Classic ROMs enter it too).
 - Installation: _DrvrInstall at refNum ~(32 + ID), the DCE pointing at the driver in the system heap,
   opened; the HFS partition added to the drive queue (_AddDrive) with a drive number above every one in
   use (at least 5), write protected on a CD-ROM drive (INQUIRY peripheral type 5).
@@ -89,7 +97,10 @@ Mac OS read and write the disk's Apple_HFS partition through it.
   drive's own blocks.
 - Transfers: READ(10)/WRITE(10) of up to 128 logical blocks per command; SCSIRBlind/SCSIWBlind with a
   transfer instruction block of one scInc per logical block and scLoop, so the SCSI Manager waits for the
-  target at every block boundary. A failing blind transfer switches the drive to SCSIRead/SCSIWrite.
+  target at every block boundary. A failing blind transfer switches the drive to SCSIRead/SCSIWrite, with
+  one scInc of the whole count. The Plus ROM ($0075) gets polled transfers from the start: the Plus has no
+  blind-transfer handshake, and in MAME's macplus a blind read loses a byte at the block boundary and the
+  polled scLoop ends one byte short.
   CHECK CONDITION: REQUEST SENSE, then the command again (3 attempts).
 - Device Manager calls: Prime (read, write; 512-byte aligned positions and counts), Control killIO,
   Status drvStsCode; everything else answers controlErr/statusErr.
