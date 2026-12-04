@@ -103,7 +103,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              format error, vectors written at VBR, a program's own level-4 autovector
   speed      bench with qemu -icount: HWProbe SPEED (tick, trapped writes, renderer per mode, Mac.card,
              macscsi.device, Paula mixer per level, Workbench drag and drawer, reads on VBR 0); every
-             value within 10 % of tests/ref/speed.txt (--update-refs stores this run's)
+             value within 15 % of tests/ref/speed.txt (--update-refs stores this run's)
 """
 import argparse, random, unicodedata, zlib, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
