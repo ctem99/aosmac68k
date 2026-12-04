@@ -9,14 +9,22 @@
  * Breed Tower Assault waits for a short frame). BPLCON0's cell gets its value back.
  * Steps, in supervisor mode through exec Supervisor() (LVO -30): VBR 0, IPL 0, wait until the VIA1
  * tick has moved VHPOSR (the tick sets the read trap), the instruction, the IPL read, the LOF reads,
- * VBR and SR back; vector 255 ($3FC, not used) keeps its value. The Amiga vector table stays page 0 afterwards
+ * VBR and SR back; vector 255 ($3FC, not used) keeps its value. Before VBR goes back: a trapped
+ * custom-register write at IPL 7 with a pattern in the 128 bytes below sp; the bytes it wrote there
+ * (the access fault frame, format 7, 60 bytes; cart.S ISTACKM keeps the handler's registers off that
+ * stack). Then at IPL 5, CIA-B timer B one-shot with latch $40 (CIA-B's ICR mask has TB off): ICR
+ * read until TB shows, then read once more: an 8520 clears ICR when it is read (chip.c, CIA pages on
+ * VBR 0), so TB is gone. CRB gets its value back. Last, at task level: SERPER written, then 50
+ * frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
  * (vecs.c vecs_service1 at VBR 0). Result on the debug console (RTGINFO[8]). Built by "make
  * traptest", position independent, one hunk. */
 typedef unsigned int u32;
 #define RTGINFO ((volatile u32 *)0x00F7F100)
 static void say(const char *s) { if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(s); }
 
-u32 twotrap(void);                      /* IPL after the instruction | LOF values seen << 16 (1: set, 2: clear) */
+u32 twotrap(void);                      /* IPL after the instruction | bytes written below sp by a trapped
+                                         * write << 8 | LOF values seen << 16 (1: set, 2: clear) | ICR << 24
+                                         * (1: CIA-B TB seen, 2: still set at the next read) */
 __asm__(
 "	.globl	twotrap\n"
 "twotrap:\n"
@@ -53,6 +61,42 @@ __asm__(
 "	bne.s	3b\n"
 "5:	move.w	%d5, 0xDFF100\n"
 "	ori.w	#0x0700, %sr\n"
+"	move.l	%sp, %a0\n"				/* 128 bytes below sp: a pattern */
+"	moveq	#31, %d1\n"
+"6:	move.l	#0x5AA55AA5, -(%a0)\n"
+"	dbf	%d1, 6b\n"
+"	move.w	%d5, 0xDFF100\n"			/* a trapped write at IPL 7 */
+"	moveq	#32, %d1\n"
+"7:	cmp.l	#0x5AA55AA5, (%a0)+\n"
+"	bne.s	8f\n"
+"	subq.l	#1, %d1\n"
+"	bne.s	7b\n"
+"8:	lsl.l	#2, %d1\n"				/* bytes written below sp */
+"	move.l	%d1, %a1\n"
+"	move.w	#0x2500, %sr\n"			/* ticks run; PORTS and EXTER wait */
+"	move.b	0xBFDF00, %d1\n"
+"	move.l	%d1, %a0\n"				/* CIA-B CRB */
+"	move.b	#0x00, 0xBFDF00\n"
+"	move.b	#0x40, 0xBFD600\n"			/* TB latch $0040 */
+"	move.b	#0x00, 0xBFD700\n"
+"	tst.b	0xBFDD00\n"
+"	move.b	#0x19, 0xBFDF00\n"			/* one-shot, load, start */
+"	move.l	#200000, %d7\n"
+"9:	move.b	0xBFDD00, %d1\n"
+"	btst	#1, %d1\n"
+"	bne.s	10f\n"
+"	subq.l	#1, %d7\n"
+"	bne.s	9b\n"
+"	moveq	#0, %d7\n"
+"	bra.s	11f\n"
+"10:	moveq	#1, %d7\n"				/* TB seen */
+"	move.b	0xBFDD00, %d1\n"			/* read again: cleared by the first read */
+"	btst	#1, %d1\n"
+"	beq.s	11f\n"
+"	moveq	#3, %d7\n"
+"11:	move.l	%a0, %d1\n"
+"	move.b	%d1, 0xBFDF00\n"
+"	ori.w	#0x0700, %sr\n"
 "	move.l	%d4, 0x3FC.w\n"
 "	movec	%d2, %vbr\n"
 "	move.w	%d3, %sr\n"
@@ -60,6 +104,11 @@ __asm__(
 "	and.l	#7, %d0\n"
 "	swap	%d6\n"
 "	or.l	%d6, %d0\n"
+"	move.l	%a1, %d1\n"
+"	lsl.l	#8, %d1\n"
+"	or.l	%d1, %d0\n"
+"	ror.l	#8, %d7\n"
+"	or.l	%d7, %d0\n"
 "	rte\n");
 
 int _start(void) __attribute__((section(".text.entry")));    /* offset 0: the load file's entry (mkhunk.py) */
@@ -67,12 +116,33 @@ int _start(void)
 {
 	static char msg[] = "[traptest] IPL after the instruction: ?\n";
 	static char lof[] = "[traptest] LOF values with LACE: ?\n";
+	static char stk[] = "[traptest] bytes below sp (write): ???\n";
+	static char icr[] = "[traptest] ICR cleared by a read: ?, TB flag seen: ?\n";
 	u32 r;
 	say("[traptest] start\n");
 	r = twotrap();
 	msg[38] = (char)('0' + (r & 7));
 	say(msg);
-	lof[33] = (char)('0' + ((r >> 16) == 3 ? 2 : (r >> 16) ? 1 : 0));
+	lof[33] = (char)('0' + (((r >> 16) & 3) == 3 ? 2 : ((r >> 16) & 3) ? 1 : 0));
 	say(lof);
+	stk[35] = (char)('0' + ((r >> 8) & 0xFF) / 100); stk[36] = (char)('0' + ((r >> 8) & 0xFF) / 10 % 10); stk[37] = (char)('0' + ((r >> 8) & 0xFF) % 10);
+	say(stk);
+	icr[34] = (r >> 24) == 1 ? 'y' : 'n'; icr[51] = (r >> 24) & 1 ? 'y' : 'n';
+	say(icr);
+	/* Paula's serial port taken by a SERPER write (9600 baud) on the console's channel, whose Tx
+	 * buffer emptied before the Tx interrupt was enabled; the console's next byte on channel B (Mac
+	 * ROM start) makes qemu raise the SCC line for channel A's Tx interrupt (devices/serial.c
+	 * macser_irq): the program goes on and counts 50 frames */
+	*(volatile unsigned short *)0xDFF032 = 368;
+	{
+		u32 n = 0, v = *(volatile unsigned short *)0xDFF004 & 1, l = *(volatile unsigned short *)0xDFF006 >> 8, w;
+		while (n < 50) {
+			w = *(volatile unsigned short *)0xDFF006 >> 8;
+			if (w < l) n++;
+			l = w;
+		}
+		(void)v;
+	}
+	say("[traptest] SERPER written, 50 frames later\n");
 	return 0;
 }

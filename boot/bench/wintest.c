@@ -3,7 +3,10 @@
  * view with DIWSTRT $2A81 / DIWSTOP $22C1 (lines $2A-$121; writing DIWSTRT/DIWSTOP drops DIWHIGH's
  * high bits, AGA "DIWHIGH"). The bar is colour 1 = red ($F00), the view colour 1 = green ($0F0), one
  * plane of ones each. The renderer (vecs.c vecs_render) scales the frame by the span of its lines with
- * bitplanes, so the view fills the middle of the Mac screen (tests/run.py test windows). It takes the
+ * bitplanes, so the view fills the middle of the Mac screen (tests/run.py test windows). Past line 255
+ * the copper's WAIT rule (vecs.c copper_run): WAIT $FF07, then WAIT $FE,$DF, which the copper passes
+ * at once (V7-V0 $FF is past $FE), and colour 1 blue ($00F) from line $FF; then WAIT $FF,$DF and WAIT
+ * $10,$07, which waits for line $110, and colour 1 magenta ($F0F) from there. It takes the
  * display over 10 s after its start ("[wintest] shown" on the debug console, RTGINFO[8]), keeps it
  * 10 s, then gives it back ("[wintest] done"). Built by "make wintest" (bench/), one hunk. */
 typedef unsigned char u8;
@@ -91,6 +94,12 @@ __attribute__((section(".text.entry"))) int _start(void)
 	*c++ = 0x08E; *c++ = 0x2A81; *c++ = 0x090; *c++ = 0x22C1;
 	*c++ = 0x0E0; *c++ = (u16)((u32)view >> 16); *c++ = 0x0E2; *c++ = (u16)(u32)view;
 	*c++ = 0x182; *c++ = 0x00F0;
+	*c++ = 0xFF07; *c++ = 0xFFFE;                                           /* line $FF */
+	*c++ = 0xFEDF; *c++ = 0xFFFE;                                           /* passed at once (Turrican 3) */
+	*c++ = 0x182; *c++ = 0x000F;
+	*c++ = 0xFFDF; *c++ = 0xFFFE;                                           /* late on line $FF: the next WAIT */
+	*c++ = 0x1007; *c++ = 0xFFFE;                                           /* counts from line $100: $110 */
+	*c++ = 0x182; *c++ = 0x0F0F;
 	*c++ = 0xFFFF; *c++ = 0xFFFE;
 	dos_delay(dos, 10 * 50);
 	oldview = *(void **)((u8 *)gfx + 34);                                   /* gb_ActiView */

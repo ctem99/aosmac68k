@@ -41,6 +41,7 @@ volatile u16 *cw = (volatile u16 *)0x00DFF000;
  * a ColdReboot (cart_state) starts again from the real addresses, with the MMU off. */
 volatile u8 *ciaa_p = (volatile u8 *)0x00BFE001, *ciab_p = (volatile u8 *)0x00BFD000;
 static volatile u32 *pte_ciaa, *pte_ciab, *pte_vbr;
+static u32 cia_pte_v[2];                          /* the CIA pages' descriptors, resident and write protected */
 extern u8 cia_none_page[];                        /* link.ld: RAM behind $BFF000 (mmu_enable) */
 #ifdef AKIKO
 void akiko_init(volatile u32 *pte);           /* akiko.c: Akiko register trace, test builds */
@@ -388,9 +389,20 @@ static int rmode, rd_tr, cus_tr;
 static int low_tr;                  /* tracing a write to page 0 */
 static u16 trace_ipl;
 static int tracing;
+/* The CIA pages follow the same rule: invalid on VBR 0, so that a read of ICR clears the flags as an
+ * 8520 does (8520 data sheet, interrupt control register: "the ICR is cleared on a read"; vecs.c
+ * cia_icr_read). The Kickstart's own ICR reads go through the read-clear stubs (cart.S); a program
+ * on VBR 0 reads the cells: WHDLoad's Kickstart emulation (kick31: cia.resource reads ICR again
+ * until no enabled flag is left) looped in its level 2 server for ever on a flag that stayed set. */
+static void cia_restore(int b)
+{
+	volatile u32 *p = b ? pte_ciab : pte_ciaa;
+	if (p) *p = rmode ? cia_pte_v[b] & ~3u : cia_pte_v[b];
+}
 static void cus_restore(void)
 {
 	*pte_custom = rmode ? PTE_CUS_INV : PTE_CUS_WP;
+	cia_restore(0); cia_restore(1);
 	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 }
 /* on = a program runs on VBR 0; called by the tick and after writes into page 0 (supervisor) */
@@ -517,6 +529,8 @@ static int strobe(u32 off, u16 *sent)
 }
 
 static int cia_tr;                  /* tracing a write to a CIA page: 1 CIA-A, 2 CIA-B */
+static int cia_rd, cia_icr;         /* tracing a read of a CIA page on VBR 0 (bit 0 CIA-A, bit 1 CIA-B), of its ICR */
+u32 ciardfaults_c;
 static int vbr_tr;                  /* tracing a write to the private vector table */
 static volatile u32 *void_tr;       /* tracing a write to a page with nothing behind it: its descriptor */
 static u32 cia_tr_a, cia_tr_n;
@@ -555,8 +569,20 @@ int acc_fault_c(u32 frame)
 		trace_one(frame);
 		return 1;
 	}
-	if (!(ssw & 0x0400) || (ssw & 0x0100)) return 0;     /* only ATC faults on writes */
 	cia = cia_page(fa);
+	if ((ssw & 0x0500) == 0x0500 && rmode && cia && pte_ciaa) {
+		/* a read of a CIA page on VBR 0: readable for the restarted instruction (traced); a read
+		 * that covers ICR (CIA-A $BFED01, CIA-B $BFDD00) clears the flags in trace_c */
+		u32 n = ((ssw >> 5) & 3) == 0 ? 4 : ((ssw >> 5) & 3) == 2 ? 2 : 1, x;
+		ciardfaults_c++;
+		for (x = fa; x < fa + n; x++) if ((x & 0xFFF) == (cia == 1 ? 0xD01u : 0xD00u)) cia_icr |= cia;
+		*(cia == 1 ? pte_ciaa : pte_ciab) = cia_pte_v[cia - 1];
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		cia_rd |= cia;
+		trace_one(frame);
+		return 1;
+	}
+	if (!(ssw & 0x0400) || (ssw & 0x0100)) return 0;     /* only ATC faults on writes */
 	if (low_page(fa)) {
 		/* a write into page 0: completed write-backs (real 68040, do_wb), or the instruction let
 		 * through once, traced (qemu, MOVEM); vbr_low_fix keeps the guarded slots */
@@ -610,7 +636,7 @@ int acc_fault_c(u32 frame)
 		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
 		if (ssw & 0x1000) complete_wbs(frame, 1);
 		cia_tr = cia; cia_tr_a = fa; cia_tr_n = ((ssw >> 5) & 3) == 0 ? 4 : ((ssw >> 5) & 3) == 2 ? 2 : 1;
-		*(cia == 1 ? pte_ciaa : pte_ciab) &= ~4u;
+		*(cia == 1 ? pte_ciaa : pte_ciab) = cia_pte_v[cia - 1] & ~4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		trace_one(frame);
 		return 1;
@@ -682,10 +708,19 @@ int trace_c(u32 frame)
 		void_tr = 0;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	}
+	if (cia_rd) {
+		int b;
+		for (b = 0; b < 2; b++) {
+			if ((cia_icr >> b) & 1) cia_icr_read(b);
+			if ((cia_rd >> b) & 1) cia_restore(b);
+		}
+		cia_rd = cia_icr = 0;
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+	}
 	if (cia_tr) {
 		int b = cia_tr - 1;
 		cia_tr = 0;
-		*(b ? pte_ciab : pte_ciaa) |= 4u;
+		cia_restore(b);
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		cia_wrote(b, cia_tr_a, cia_tr_n);
 	}
@@ -814,6 +849,7 @@ int mmu_enable(void)
 	*pte_custom = PTE_CUS_WP;                        /* custom page: write protected */
 	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= MM_WP;   /* CIA pages: write protected (cia_write) */
 	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= MM_WP;
+	cia_pte_v[0] = *pte_ciaa; cia_pte_v[1] = *pte_ciab;
 	/* $BFF000-$BFFFFF: neither CIA decodes it (Amiga Hardware Reference Manual, appendix F: CIA-A is
 	 * selected while A12 is low, CIA-B while A13 is low), so nothing is trapped there; it is plain RAM
 	 * instead of the read-only zero page, since a program's supervisor stack can reach it (Turrican 3

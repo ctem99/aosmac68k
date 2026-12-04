@@ -342,6 +342,16 @@ static void tod_count(struct ciatod *t, volatile u8 *c, u32 n, u8 *pend)
 	tod_cells(c, t->cnt);
 }
 
+/* a read of ICR by a program on VBR 0 (chip.c, traced): the flags it read are cleared, as the
+ * read-clear stubs (cart.S) do for the Kickstart's reads */
+void cia_icr_read(int b)
+{
+	volatile u8 *c = b ? ciab_p : ciaa_p;
+	u8 v = c[0xD00];
+	c[0xD00] = 0;
+	if (b) icr_taken_b |= v; else icr_taken_a |= v;
+}
+
 /* ICR heuristic (v0, until the D2 MMU trap): the ICR cell holds what we last wrote (flags, plus
  * bit 7 when an enabled flag is pending). A different value means software wrote a mask command
  * (bit 7 = set, else clear). After a delivery the pending flags are dropped on the next tick:
@@ -1109,6 +1119,7 @@ static void heartbeat(u32 pc, u32 ipl)
 	if (trfaults_c) { puts_(" traced "); hex(trfaults_c, 6); }
 	if (lowfaults_c) { puts_(" low "); hex(lowfaults_c, 6); }
 	if (rdfaults_c) { puts_(" rd "); hex(rdfaults_c, 6); }
+	if (ciardfaults_c) { puts_(" ciard "); hex(ciardfaults_c, 6); }
 	if (super_probe_c) { puts_(" mmuprobe "); hex(super_probe_c, 2); }
 	{ u32 cacr; __asm__ volatile("movec %%cacr, %0" : "=d"(cacr)); puts_(" cacr "); hex(cacr, 8); }   /* tick: supervisor */
 	puts_(" adb "); hex(adb_sr_c, 6); puts_("/"); hex(adb_replies_c, 4); puts_(" st "); hex(adb_last_status, 2); hex(adb_last_state, 1);
@@ -1537,23 +1548,41 @@ static void put_px(u32 row, u32 x, u32 v)
 	default: { volatile u8 *p = (volatile u8 *)row + (x >> 3); u32 s = 7 - (x & 7); *p = (u8)((*p & ~(1 << s)) | (v << s)); break; }
 	}
 }
-static void fill_px(u32 v)
+static void fill_rows(u32 y0, u32 y1, u32 v)
 {
 	u32 y, x;
 	if (!fb || !fbrow) return;
-	for (y = 0; y < fbh; y++) {
+	for (y = y0; y < y1 && y < fbh; y++) {
 		u32 row = fb + y * fbrow;
 		if (fbdepth == 8) { volatile u8 *d = (volatile u8 *)row; for (x = 0; x < fbw; x++) d[x] = (u8)v; }
 		else if (fbdepth >= 24) { volatile u32 *d = (volatile u32 *)row; for (x = 0; x < fbw; x++) d[x] = v; }
 		else for (x = 0; x < fbw; x++) put_px(row, x, v);
 	}
 }
+/* rows of the Mac screen a frame of the renderer wrote (vecs_render): a full redraw puts the
+ * background into the rows the frame before wrote and this one does not (a display that drops its
+ * bitplanes or shrinks its window shows colour 0 there, not the last picture) */
+#define MAXROWS 1024
+static u32 rows_shown[MAXROWS / 32], rows_now[MAXROWS / 32];
+static void fill_px(u32 v)
+{
+	u32 i;
+	fill_rows(0, fbh, v);
+	for (i = 0; i < MAXROWS / 32; i++) rows_shown[i] = 0;
+}
 static void fill_screen(u16 c12) { fill_px(pix(c12)); }
 
 /* Copper interpreter (HRM: MOVE = IR1 bit 0 clear; WAIT = IR1 bit 0 set, IR2 bit 0 clear; SKIP
  * otherwise; COPJMP1 $088 / COPJMP2 $08A restart at COP1LC / COP2LC; the list ends with WAIT
  * $FFFF,$FFFE). The frame is executed once: every MOVE is recorded with the line it takes effect on,
- * then the renderer replays them line by line. Waits past line 255 follow a WAIT on line $FF. */
+ * then the renderer replays them line by line. A WAIT compares the low 8 bits of the beam's line
+ * with its VP (HRM "Copper": the comparison is "greater than or equal"; V8 is not compared): a VP
+ * at or below the line the copper is on is passed at once, as Turrican 3's WAIT $FE after its WAIT
+ * $FF07 (its status panel below line 255 then starts on time). A WAIT that holds the copper until late
+ * in a line (HP $D8 and up, after the last bitplane fetch) leaves it at the next line for the WAIT
+ * after it: WAIT $FF,$DF and the like are how lists reach the lines past 255 (graphics
+ * coppermover.asm do_wait, the extra WAIT(255, hwait)). A WAIT passed at once leaves the beam where
+ * it was. */
 #define MAXEV 2048                      /* one 256-colour AGA viewport alone is ~530 moves */
 struct cev { u16 line, reg, val; };
 static struct cev ev[MAXEV];
@@ -1562,8 +1591,7 @@ static u32 cop_c2;
 static u32 copper_run(void)
 {
 	u32 pc = CRL(0x080) & chip_mask, c1 = pc, c2 = CRL(0x084) & chip_mask, n = 0, steps = 0;
-	u16 line = 0;
-	int hi = 0;
+	u16 line = 0, h = 0;
 	/* the same list as before keeps the frame's progress (its earlier moves were applied already) */
 	if (ci_lc != CRL(0x080)) ci_next = 0;
 	ci_n = 0; ci_lc = CRL(0x080);
@@ -1581,11 +1609,11 @@ static u32 copper_run(void)
 			if ((reg == 0x09C || reg == 0x09A || reg == 0x096) && ci_n < MAXCI) { ci_line[ci_n] = line; ci_val[ci_n] = b; ci_reg[ci_n] = reg; ci_n++; }
 			ev[n].line = line; ev[n].reg = reg; ev[n].val = b; n++;
 		} else if (!(b & 1)) {
-			u16 v = (u16)((a >> 8) & 0xFF), L;
+			u16 v = (u16)((a >> 8) & 0xFF), hp = (u16)(a & 0xFE);
 			if (a == 0xFFFF && b == 0xFFFE) break;
-			L = (u16)(v + ((hi && v != 0xFF) ? 256 : 0));
-			if (v == 0xFF) hi = 1;
-			if (L > line) line = L;
+			if (h >= 0xD8) { line++; h = 0; }          /* the beam is on the next line by now */
+			if (v > (line & 0xFF)) { line = (u16)((line & 0x100) | v); h = hp; }
+			else if (v == (line & 0xFF) && h < hp) h = hp;
 			if (line >= 312) break;
 		}
 	}
@@ -1856,6 +1884,7 @@ static u32 lastcop, lastc2, lastcon, lastn;
 static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_ehb;
 static u16 s_sfm;
 
+#define ROW_MARK(r) do { if ((u32)(r) < MAXROWS) rows_now[(u32)(r) >> 5] |= 1u << ((r) & 31); } while (0)
 void vecs_render(void)
 {
 	static u16 r[256];
@@ -2192,7 +2221,7 @@ void vecs_render(void)
 					ham_line(raw, skip + w, planes == 8, lp, rgbl);
 					for (k = 0; k < nsp; k++) L[spx[k]] = lp[spc[k]];
 					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
-					for (rr = r0; rr < r1; rr++) out_rgb(fb + (u32)rr * fbrow, ox, wd, xs, L + cx);
+					for (rr = r0; rr < r1; rr++) { out_rgb(fb + (u32)rr * fbrow, ox, wd, xs, L + cx); ROW_MARK(rr); }
 				} else {
 					u8 *L = raw + skip;
 					if (dpf) { const u8 *t = dpf_map(c2, c3); for (k = 0; k < w; k++) L[k] = t[L[k]]; }
@@ -2200,13 +2229,19 @@ void vecs_render(void)
 					for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
 					if (res == 2 && chip_ecs && !chip_aga) ecs_shres_line(L, w);
 					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
-					for (rr = r0; rr < r1; rr++) out_line(fb + (u32)rr * fbrow, ox, wd, xs, L + cx, pal);
+					for (rr = r0; rr < r1; rr++) { out_line(fb + (u32)rr * fbrow, ox, wd, xs, L + cx, pal); ROW_MARK(rr); }
 				}
 			}
 		}
 		for (p = 0; p < (u32)planes; p++) pt[p] += words * 2 + ((p & 1) ? mod2 : mod1);
 	}
 	for (i = 0; i < 320; i++) dline[i] = 0;
+	for (i = 0; i < MAXROWS / 32; i++) {
+		u32 gone = full ? rows_shown[i] & ~rows_now[i] : 0, k;
+		for (k = 0; gone; k++, gone >>= 1) if (gone & 1) fill_rows(i * 32 + k, i * 32 + k + 1, bgpx);
+		rows_shown[i] = full ? rows_now[i] : rows_shown[i] | rows_now[i];
+		rows_now[i] = 0;
+	}
 	CW(0x00E) = (u16)(spr_clx | 0x8000);             /* CLXDAT: this frame's collisions (sprite.c) */
 	(void)ys; (void)oy;
 }

@@ -90,9 +90,12 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              restart), DF1: an ADF of the HFS boot partition's Floppies
   fpu        rom: stage 2's FSAVE check: in the FPU reset state FSAVE writes a null frame, as on a
              68040 (qemu with tests/qemu-m68k-fsave.patch)
-  traps      bench: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
-             the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates
-  windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen
+  traps      rom: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
+             the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates; a trapped write
+             puts no more than its 60-byte frame below sp; an ICR read clears CIA-B TB; after a
+             SERPER write the program goes on (no SCC interrupt storm)
+  windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen;
+             copper WAITs past line 255 (VP at or below the line passed at once)
   vbr0       bench: bench/vbrtest as C:WHDLoad: MOVEC VBR rerouted, VBR 0 virtual, a trap on a page-0 stack
   cpumenu    rom: Early Startup Control, CPU Options: 68000 (AttnFlags 0, caches off, after the reboot;
              cputest INFO), then 68040 (Equipped) again (68040 AttnFlags, both caches on)
@@ -961,20 +964,32 @@ def t_fpu(args, d):
 def t_traps(args, d):
     """bench/traptest: on VBR 0 one instruction that traps twice in the write trap (custom-page read,
     then a write into page 0) leaves the IPL it had before (0), not IPL 7 (cart/chip.c trace_one); with
-    BPLCON0 LACE, VPOSR LOF takes both values (vecs.c lof)"""
+    BPLCON0 LACE, VPOSR LOF takes both values (vecs.c lof); a trapped custom-register write writes no
+    more than the access fault frame (60 bytes) below sp (cart.S ISTACKM); a read of CIA-B ICR clears
+    timer B's flag (chip.c, CIA pages on VBR 0); after a SERPER write on the Mac ROM start (console on
+    SCC channel B) the program goes on (devices/serial.c macser_irq, Tx IP reset by RR0)"""
     import re
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'traptest'), 'c/traptest')], ['traptest'])
-    with Q.Qemu('traps', d, bench_args(hdf), bios=False, console='A') as q:
+    with Q.Qemu('traps', d, rom_args(hdf)) as q:
         m = q.wait_log(r'\[traptest\] IPL after the instruction: (\d)', 150)
         check(m, 'Not run: traptest')
         check(m.group(1) == '0', 'Not restored: IPL after the instruction that trapped twice is %s' % m.group(1))
         m = q.wait_log(r'\[traptest\] LOF values with LACE: (\d)', 60)
         check(m, 'Not run: traptest LOF reads')
         check(m.group(1) == '2', 'Not alternating: VPOSR LOF with LACE on VBR 0 (%s value(s) seen)' % m.group(1))
+        m = q.wait_log(r'\[traptest\] bytes below sp \(write\): (\d+)', 30)
+        check(m, 'Not run: traptest stack check')
+        below = int(m.group(1))
+        check(below <= 60, 'Too deep: a trapped write wrote %d bytes below sp (the format 7 frame is 60)' % below)
+        m = q.wait_log(r'\[traptest\] ICR cleared by a read: (\w), TB flag seen: (\w)', 60)
+        check(m, 'Not run: traptest ICR check')
+        check(m.group(2) == 'y', 'Not seen: CIA-B timer B flag in ICR on VBR 0')
+        check(m.group(1) == 'y', 'Not cleared: CIA-B ICR after a read on VBR 0')
+        check(q.wait_log(r'SERPER written, 50 frames later', 30), 'Not run on: traptest after its SERPER write (SCC interrupt storm)')
         check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
         time.sleep(3)
         no_bad(q)
-    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values'
+    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read' % below
 
 
 def t_windows(args, d):
@@ -991,10 +1006,14 @@ def t_windows(args, d):
             return px[i], px[i + 1], px[i + 2]
         bad = [(x, y, rgb(x, y)) for x, y in ((320, 240), (100, 120), (540, 400)) if not (rgb(x, y)[1] > 180 and rgb(x, y)[0] < 80)]
         check(not bad, 'Not shown: the view in green across the screen %s' % bad)
+        # line $FF (row 412) on: blue after WAIT $FE,$DF passed at once; line $110 (row 445) on: magenta
+        blue, mag = rgb(320, 430), rgb(320, 470)
+        check(blue[2] > 180 and blue[0] < 80 and blue[1] < 80, 'Not blue: colour 1 after WAIT $FF07 and WAIT $FE,$DF (row 430: %s)' % (blue,))
+        check(mag[0] > 180 and mag[2] > 180 and mag[1] < 80, 'Not magenta: colour 1 from line $110 after WAIT $FF,$DF and WAIT $10,$07 (row 470: %s)' % (mag,))
         check(q.wait_log(r'\[wintest\] done', 30), 'Not done: wintest')
         time.sleep(2)
         no_bad(q)
-    return 'view of the second window across the screen (green at the centre)'
+    return 'view of the second window across the screen (green at the centre); copper waits past line 255: blue from $FF, magenta from $110'
 
 
 def t_vbr0(args, d):
@@ -1916,7 +1935,7 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
          ('profiles', 'rom', t_profiles), ('paula', 'rom', t_paula),
-         ('fpu', 'rom', t_fpu), ('traps', 'bench', t_traps),
+         ('fpu', 'rom', t_fpu), ('traps', 'rom', t_traps),
          ('cpu', 'bench', t_cpu), ('cpumenu', 'rom', t_cpumenu),
          ('midi', 'rom', t_midi), ('paulaser', 'rom', t_paulaser), ('camd', 'rom', t_camd),
          ('print', 'rom', t_print), ('xfer', 'rom', t_xfer), ('slip', 'rom', t_slip),
