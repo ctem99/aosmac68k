@@ -108,7 +108,7 @@ requests: the A/UX driver's figures match polled transfers. Not measured on a Qu
 
 ## Install CD
 
-mkcd.py builds the install CD (route B of analysis/roadmap_1.0.md, section 4): an image with an Apple
+mkcd.py builds the install CD (the install CD route of LATER.md, "Distribution"): an image with an Apple
 partition map that a 68040 Mac boots like a Mac OS CD, and one read-only AmigaOS partition per system,
 each sized to its files. It needs amitools (the venv python) and a build of the boot pieces:
 
