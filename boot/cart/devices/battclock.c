@@ -1,4 +1,4 @@
-/* aos31mac68k: battclock.resource on the Macintosh real-time clock (VIA1 port B serial RTC/PRAM chip).
+/* aosmac68k: battclock.resource on the Macintosh real-time clock (VIA1 port B serial RTC/PRAM chip).
  *
  * API (AmigaOS 3.1 autodocs, battclock.resource): ResetBattClock -6, ReadBattClock -12 (d0 = seconds
  * since 1 Jan 1978), WriteBattClock -18 (d0 = seconds).

@@ -1,4 +1,4 @@
-/* aos31mac68k boot settings (stage 2): read the settings block of the boot disk through the SCSI
+/* aosmac68k boot settings (stage 2): read the settings block of the boot disk through the SCSI
  * Manager (stage2.S scsi_io, as stage1.S reads) and fill the HWINFO words. Formats: bootcfg.h.
  * Position independent like the rest of stage 2. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;

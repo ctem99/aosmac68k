@@ -1,4 +1,4 @@
-/* aos31mac68k Mac cartridge: "virtual ECS v0" (DESIGN.md D2/D3/D5, PLAN step 3).
+/* aosmac68k Mac cartridge: "virtual ECS v0" (DESIGN.md D2/D3/D5, PLAN step 3).
  * In RAM at $F00000 = CART_LOWER; stock Kickstart 3.1 40.063 at $F80000.
  * File-grounded constants:
  *  - DIAG_CART $1111, INITOFFSET 2, CART bounds: exec/romconstants.i, constants.i
@@ -64,8 +64,8 @@ scsi_rtinit:
 rt_name: .asciz	"machw"
 rt_id:	 .asciz	"machw 0.3 (30.11.2026)\r\n"
 #else
-rt_name: .asciz	"aos31mac68k.vecs"
-rt_id:	 .asciz	"aos31mac68k.vecs 0.3 (30.11.2026) virtual ECS/CIA v0, real-Mac handoff\r\n"
+rt_name: .asciz	"aosmac68k.vecs"
+rt_id:	 .asciz	"aosmac68k.vecs 0.3 (30.11.2026) virtual ECS/CIA v0, real-Mac handoff\r\n"
 #endif
 	.even
 

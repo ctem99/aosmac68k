@@ -1,5 +1,5 @@
 /* daynaport.device - SANA-II (rev. 2) driver for the DaynaPORT SCSI/Link network adapter as emulated by
- * BlueSCSI v2 (Wi-Fi bridge on a Pico W), through macscsi.device HD_SCSICMD (aos31mac68k).
+ * BlueSCSI v2 (Wi-Fi bridge on a Pico W), through macscsi.device HD_SCSICMD (aosmac68k).
  *
  * Unit number = SCSI ID of the DaynaPORT (BlueSCSI: an empty file NE<id>.hda on the SD card). AmiTCP:
  * db/interfaces "dayna dev=DEVS:Networks/daynaport.device", interface dayna<id>.

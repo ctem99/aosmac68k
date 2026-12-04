@@ -1,4 +1,4 @@
-/* aos31mac68k: RomTag of the Early Startup Control stub (bm_stub.c), which loads the menu module
+/* aosmac68k: RomTag of the Early Startup Control stub (bm_stub.c), which loads the menu module
  * (bootmenu.c) from the boot disk. Same name, version and priority as Kickstart 3.1's bootmenu module
  * (bootmenutag.asm: "bootmenu", RTF_COLDSTART, pri -50), whose RomTag cart/devices/romdev.c disables
  * in the RAM copy of Kickstart. */
@@ -20,7 +20,7 @@ bm_name:	.asciz	"bootmenu"
 #ifdef RELEASE
 bm_idstring:	.asciz	"bootmenu 40.7 (30.11.2026)\r\n"
 #else
-bm_idstring:	.asciz	"bootmenu 40.7 (30.11.2026) aos31mac68k\r\n"
+bm_idstring:	.asciz	"bootmenu 40.7 (30.11.2026) aosmac68k\r\n"
 #endif
 	.even
 bm_init:

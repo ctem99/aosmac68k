@@ -1,4 +1,4 @@
-/* aos31mac68k: ADB keyboard and mouse -> Amiga keyboard/gameport inputs.
+/* aosmac68k: ADB keyboard and mouse -> Amiga keyboard/gameport inputs.
  *
  * Mac side: Quadra 800 "Mac II" ADB, VIA1 shift register clocked by the ADB transceiver, state
  * lines ST0/ST1 on VIA1 PB4/PB5, /CTLR_IRQ on PB3. Port of Linux drivers/macintosh/via-macii.c

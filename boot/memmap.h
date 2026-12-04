@@ -1,4 +1,4 @@
-/* aos31mac68k memory layout: where AmigaOS's memory lies in the Mac's physical RAM and how the 68040
+/* aosmac68k memory layout: where AmigaOS's memory lies in the Mac's physical RAM and how the 68040
  * MMU presents it at the Amiga addresses. Shared by stage 2 (stage2.c: the layout and the boot tables
  * of the cold start) and the cartridge (cart/vecs.c, cart/chip.c: the same at a ColdReboot, and the
  * full tables). Header only; u32 comes from the includer.

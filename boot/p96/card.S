@@ -1,4 +1,4 @@
-/* Mac.card: Picasso96 board driver for the aos31mac68k Mac framebuffer (gas syntax).
+/* Mac.card: Picasso96 board driver for the aosmac68k Mac framebuffer (gas syntax).
  * Library skeleton after P96CardDevelop HardWare/PiccoloSD64.card.asm: RomTag, RTF_AUTOINIT, the two
  * extra vectors FindCard (-30) / InitCard (-36). BoardInfo callbacks get register arguments
  * (a0 = BoardInfo, ...; P96_Driver_Development): the trivial ones are written here and keep every

@@ -1,7 +1,7 @@
 # boot/: real-Mac boot image (BlueSCSI)
 
 Builds out/HD00_512.hda, an Apple Partition Map disk that a 68040 Mac ROM boots from SCSI. Its boot
-blocks load stock Kickstart 3.1 (40.063) plus the aos31mac68k cartridge and hand the machine to
+blocks load stock Kickstart 3.1 (40.063) plus the aosmac68k cartridge and hand the machine to
 exec (DESIGN.md D3, D4).
 
 | Step | What runs | Source |
@@ -375,7 +375,7 @@ when it opens.
 ### Ghosting and Automatic (helpers for every page)
 
 What this machine or configuration cannot do is ghosted (cart/bootmenu/bootmenu.c, section
-"aos31mac68k: ghosting"). Helpers, for every page including later ones:
+"aosmac68k: ghosting"). Helpers, for every page including later ones:
 
 | Helper | Use |
 |---|---|
@@ -430,7 +430,7 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
   (version 4), and [9] bits 16-20, MIDI Clock and Paula Serial (version 5). Versions 1-4 stay valid;
   their settings are manual choices, and the settings added since are Automatic.
 
-| Helper (bootmenu.c, "aos31mac68k: Automatic") | Use |
+| Helper (bootmenu.c, "aosmac68k: Automatic") | Use |
 |---|---|
 | `AutoLabels(out, labels, resolved, buf)` | label array for an MX or cycle gadget: "Automatic (resolved)" first (text in buf, AUTO_TEXT bytes), then labels |
 | `AutoText(buf, resolved)` | the "Automatic (resolved)" text alone (a list built in place, as Memory Options does) |
@@ -918,7 +918,7 @@ as Linux via_shutdown and qemu's q800). A Mac without soft power shows a plain s
 
 ## Expected serial output
 
-    ==== aos31mac68k stage 2 loader v0 ...
+    ==== aosmac68k stage 2 loader v0 ...
     [s2] ... machine facts ...
     [s2] taking over in 3 s ......
     [vecs] cartridge early hook (exec coldstart), boot #01

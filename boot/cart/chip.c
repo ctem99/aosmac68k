@@ -1,4 +1,4 @@
-/* aos31mac68k: custom-chip write trap (DESIGN.md D2, read-only shadow page) and virtual blitter.
+/* aosmac68k: custom-chip write trap (DESIGN.md D2, read-only shadow page) and virtual blitter.
  *
  * The custom registers live in RAM cells at $DFF000 (exec and graphics read and write them there).
  * With the 68040 MMU on, the page $DFF000-$DFFFFF is mapped read-only: reads stay plain memory

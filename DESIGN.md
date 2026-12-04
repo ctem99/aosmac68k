@@ -1,4 +1,4 @@
-# aos31mac68k — design decisions
+# aosmac68k — design decisions
 
 ## D1. AmigaOS 3.1 with no Amiga chipset (operator direction, 2026-11-29; clarified the same day)
 

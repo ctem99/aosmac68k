@@ -1,4 +1,4 @@
-/* aos31mac68k stage 2 loader (D4: Mac-side loader, A/UX-Startup style but from boot blocks).
+/* aosmac68k stage 2 loader (D4: Mac-side loader, A/UX-Startup style but from boot blocks).
  * Runs with the Mac ROM alive (boot-block environment, supervisor, 32-bit mode), after gate.c has
  * found a machine of the supported family (stage2.S entry). It:
  *  1. sets up the SCC (both ports, 57600 8N1) and prints what it finds;
@@ -589,7 +589,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	quiet = (cfg.ser & 3) == 1;
 	prof_key = key_p();          /* P held at the Mac startup: the Mac profile (s2prof.c) */
 
-	puts_("\n\n==== aos31mac68k stage 2 loader v0 (30.11.2026) ====\n");
+	puts_("\n\n==== aosmac68k stage 2 loader v0 (30.11.2026) ====\n");
 	puts_("[s2] serial: 9600 8N1 on both ports (modem = SCC A, printer = SCC B)\n");
 	puts_("[s2] TRxC clock: modem port "); dec(extclk[0]); puts_(" kHz ("); dec(extclk_tog[0]); puts_(" CTS changes), printer port ");
 	dec(extclk[1]); puts_(" kHz ("); dec(extclk_tog[1]); puts_(" CTS changes)\n");

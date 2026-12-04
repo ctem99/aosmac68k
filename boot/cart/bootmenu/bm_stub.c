@@ -1,4 +1,4 @@
-/* aos31mac68k: resident stub of the Early Startup Control (RomTag "bootmenu", bm_tag.S). At cold
+/* aosmac68k: resident stub of the Early Startup Control (RomTag "bootmenu", bm_tag.S). At cold
  * start it reads the mouse button (CIA-A PRA /FIR0, bit 6, Amiga Hardware Reference Manual appendix F;
  * the extension answers it from the Mac button) and looks for the RomTag the menu leaves for the start
  * after its ColdReboot (bootmenu.c InstallKickTag). With neither, nothing more happens: no menu code is

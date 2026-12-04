@@ -1,4 +1,4 @@
-/* aos31mac68k: serial.device on the Macintosh SCC (Z85C30). Unit 0 = modem port (SCC channel A),
+/* aosmac68k: serial.device on the Macintosh SCC (Z85C30). Unit 0 = modem port (SCC channel A),
  * unit 1 = printer port (channel B), only when the debug console is off (HWINFO[48] below);
  * otherwise opening unit 1 fails with SerErr_DevBusy (the port carries the console).
  *

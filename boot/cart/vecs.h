@@ -1,4 +1,4 @@
-/* aos31mac68k cartridge: shared declarations */
+/* aosmac68k cartridge: shared declarations */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16; typedef int s32;
 
 /* read a custom-chip cell: through the write window too, since the custom page itself traps reads
