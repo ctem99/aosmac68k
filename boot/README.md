@@ -11,7 +11,7 @@ exec (DESIGN.md D3, D4).
 | gate | 68000 code, first in stage 2: the model (Gestalt or the ROM checksum), CPU, MMU and ROM checksum from low memory, the ROM header and Gestalt. Supported family: 32-bit addressing set (PRAM, restart) when needed, then stage 2 goes on. Any other Mac or emulator: message on the screen, Mac profile when asked, return to the ROM ("Other Macs") | gate.c, stage2.S |
 | stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), memory layout and boot tables (memmap.h), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy into the block, MMU on, jump $F800D2 | stage2.c, stage2.S, memmap.h |
 | trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see "Floppy drives") | cart/floppy/ |
-| macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
+| macscsi.device | Second RomTag in the cartridge: 53C96 driver (block data by blind transfer, the rest polled), device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
 | cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables of the memory layout (memmap.h), all fast RAM of the layout on exec's list, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
 
 ## Build
@@ -209,7 +209,15 @@ the others on 2 GB):
 | ClassicWB ADVSP | 360 MB | 24 min, 133 MB copied | the Scalos desktop with Picasso96 |
 | ClassicWB OS 3.9 | 1330 MB | 84 min, 633 MB copied | the ClassicWB OS 3.9 desktop with Picasso96 |
 
-The copy runs at 100-190 KB/s in qemu: the CD is read with macscsi.device's polled transfers.
+macscsi.device moves block data by blind transfer (cart/scsi.c esp_blind: the 53C96's pseudo-DMA port
+at $50F10100, a wait for the target at every 512-byte boundary, as macdrv's SCSIRBlind/SCSIWBlind).
+Odd lengths, phase changes, non-block devices and every other phase stay polled; a block command that
+fails blind is sent again polled and the drive stays polled; HD_SCSICMD is sent once either way (blind
+only for READ/WRITE (6), (10), (12) to a block device with scsi_Length equal to the blocks named).
+Measured in qemu at 64 MB (polled, then blind): HWProbe SCSI READ(10) at 512 bytes 120-141 to 200-211 KB/s,
+8 KB 232-268 to 1580 KB/s, 64 KB 255-291 to 2467-2659 KB/s, CMD_READ 64 KB 256-278 to 2479-2868 KB/s; the
+cdinstall test (Workbench 3.1 from the CD, 512 MB disk) 111 s to 58-61 s from qemu start to the return
+code, boot to the CD's DH0 9 s in both.
 
 ### OS 3.9
 
