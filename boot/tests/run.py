@@ -544,6 +544,11 @@ def segment_a(rate, x, skip):
     return f, (ed / e) / (2 - 2 * math.cos(2 * math.pi * f / rate))
 
 
+# seconds of the WAV before bench/paulatest: the Mac startup sounds end by 4.1 s; segment A starts once
+# Workbench is up (8.0 s measured), which a faster startup moves earlier
+PAULA_SKIP = 5
+
+
 def t_paula(args, d):
     """Paula levels (cart/paula.c, audio.c; Hardware Options, Paula): one boot per level, the level set in
     a settings block of the boot disk (the other settings automatic); bench/paulatest from
@@ -575,12 +580,12 @@ def t_paula(args, d):
         rate, x = wav_left(wav)
         cost = int(c.group(1))
         if lvl == 0:
-            late = x[int(10 * rate):]
+            late = x[int(PAULA_SKIP * rate):]
             peak = max((abs(v) for v in late), default=0)
             check(peak < 300, 'Not silent: Paula Disabled, left channel peak %d' % peak)
             res[lvl] = (0, 0, cost)
         else:
-            f, hf = segment_a(rate, x, 10)
+            f, hf = segment_a(rate, x, PAULA_SKIP)
             check(abs(f - 554.2) <= 554.2 * 0.02, 'Not matched: %s pitch %.1f Hz (554.2 Hz)' % (names[lvl], f))
             res[lvl] = (f, hf, cost)
     check(res[2][1] < res[1][1], 'Not resampled cleanly: Standard high-frequency ratio %.3f, Minimum %.3f' % (res[2][1], res[1][1]))
