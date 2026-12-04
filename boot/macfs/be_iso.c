@@ -18,7 +18,7 @@
 struct idata {
 	u32 root_lba, root_len;
 	int joliet, rr, skip;           /* skip: bytes before the System Use entries (SP len_skp) */
-	int nm;                         /* a record with a Rock Ridge name was seen */
+	int nm, as;                     /* a record with a Rock Ridge name, with an Amiga AS entry was seen */
 	u8 sec[SEC], ce[SEC];
 };
 
@@ -95,13 +95,27 @@ static int to_ent(struct vol *v, const u8 *rec, u32 sector, u32 off, struct ent 
 	e->p1 = le32(rec + 2) + rec[1];
 	e->p2 = e->size = le32(rec + 10);
 	e->mtime = rec_date(rec + 18);
-	if (d->rr) {
+	{
+		/* The System Use area is walked on every disc: Amiga mastering programs write AS entries on
+		 * discs without the Rock Ridge SP and ER entries. The Rock Ridge entries count on a Rock Ridge
+		 * disc only. */
 		struct susp s;
 		const u8 *f;
 		int clen = 0;
 		susp_start(&s, v, rec, d->skip);
 		while ((f = susp_next(&s))) {
 			int len = f[2];
+			if (f[0] == 'A' && f[1] == 'S' && len >= 5 && f[3] == 1) {
+				const u8 *t = f + 5;
+				d->as = 1;
+				if ((f[4] & 1) && t + 4 <= f + len) { e->prot = (((u32)t[2] << 8) | t[3]) & ~(u32)(P_WRITE | P_DELETE); e->hasmeta = 1; t += 4; }
+				if ((f[4] & 2) && t < f + len) {
+					int n = *t++ - 1;
+					for (i = 0; i < n && t + i < f + len && clen < 79; i++) e->comment[clen++] = (char)t[i];
+				}
+				continue;
+			}
+			if (!d->rr) continue;
 			if (f[0] == 'N' && f[1] == 'M' && len >= 5 && !(f[4] & 6)) {
 				for (i = 5; i < len && nmlen < 107; i++) e->name[nmlen++] = (char)f[i];
 				havenm = 1; d->nm = 1;
@@ -116,13 +130,6 @@ static int to_ent(struct vol *v, const u8 *rec, u32 sector, u32 off, struct ent 
 				int lng = f[4] & 0x80;
 				if (f[4] & 1) t += lng ? 17 : 7;
 				if (t + (lng ? 17 : 7) <= f + len) e->mtime = lng ? long_date(t) : rec_date(t);
-			} else if (f[0] == 'A' && f[1] == 'S' && len >= 5) {
-				const u8 *t = f + 5;
-				if ((f[4] & 1) && t + 4 <= f + len) { e->prot = (((u32)t[2] << 8) | t[3]) & ~(u32)(P_WRITE | P_DELETE); e->hasmeta = 1; t += 4; }
-				if ((f[4] & 2) && t < f + len) {
-					int n = *t++ - 1;
-					for (i = 0; i < n && t + i < f + len && clen < 79; i++) e->comment[clen++] = (char)t[i];
-				}
 			} else if (f[0] == 'S' && f[1] == 'L' && len >= 5 && link) {
 				/* symbolic link: its target in the comment, components joined by "/" */
 				const u8 *c = f + 5;
@@ -163,9 +170,11 @@ static int to_ent(struct vol *v, const u8 *rec, u32 sector, u32 off, struct ent 
 		if (i > 1 && i < n && w[i - 1] == ';') n = i - 1;      /* without the version (";1") */
 		uni_name_to_latin(w, n, e->name, sizeof e->name);
 	} else {
-		/* ISO 9660 name: without the version (";1") and without a dot that ends it */
+		/* ISO 9660 name: without the version (";1") and without a dot that ends it; LOWER changes a name
+		 * only when it has no lower-case letter (Amiga discs keep mixed-case names in this field) */
 		int n = nl, lower = (v->opts & O_LOWER) != 0;
 		for (i = 0; i < n; i++) if (rec[33 + i] == ';') { n = i; break; }
+		for (i = 0; i < n; i++) if (rec[33 + i] >= 'a' && rec[33 + i] <= 'z') lower = 0;
 		if (n > 0 && rec[33 + n - 1] == '.') n--;
 		if (n > 107) n = 107;
 		for (i = 0; i < n; i++) {
@@ -282,7 +291,7 @@ static int i_info(struct vol *v, u32 *total, u32 *used, u32 *bsize)
 
 /* Rock Ridge on this volume: the root directory's "." record starts its System Use area with an SP entry
  * (check bytes $BE $EF; its len_skp applies to every other record) and holds an ER entry; a disc without
- * SP is taken as Rock Ridge when that record holds PX or RR. */
+ * SP is taken as Rock Ridge when one of the first records of the root directory holds PX, NM or RR. */
 static void rr_check(struct vol *v)
 {
 	struct idata *d = v->fsdata;
@@ -290,12 +299,18 @@ static void rr_check(struct vol *v)
 	const u8 *f;
 	u8 rec[256];
 	int sp = 0, er = 0, px = 0;
-	if (vol_read(v, (u64)d->root_lba * SEC, 256, rec) || rec[0] < 34) return;
-	susp_start(&s, v, rec, 0);
-	while ((f = susp_next(&s))) {
-		if (f[0] == 'S' && f[1] == 'P' && f[2] >= 7 && f[4] == 0xBE && f[5] == 0xEF) { sp = 1; d->skip = f[6]; }
-		if (f[0] == 'E' && f[1] == 'R') er = 1;
-		if ((f[0] == 'P' && f[1] == 'X') || (f[0] == 'R' && f[1] == 'R')) px = 1;
+	u8 sec[SEC];
+	u32 off = 0;
+	int k;
+	if (vol_read(v, (u64)d->root_lba * SEC, SEC, sec)) return;
+	for (k = 0; k < 8 && off + 34 <= SEC && sec[off] >= 34 && off + sec[off] <= SEC; k++, off += sec[off]) {
+		memcpy(rec, sec + off, sec[off]);
+		susp_start(&s, v, rec, 0);
+		while ((f = susp_next(&s))) {
+			if (!k && f[0] == 'S' && f[1] == 'P' && f[2] >= 7 && f[4] == 0xBE && f[5] == 0xEF) { sp = 1; d->skip = f[6]; }
+			if (!k && f[0] == 'E' && f[1] == 'R') er = 1;
+			if ((f[0] == 'P' && f[1] == 'X' && f[3] == 1) || (f[0] == 'N' && f[1] == 'M' && f[3] == 1) || (f[0] == 'R' && f[1] == 'R' && f[3] == 1)) px = 1;
+		}
 	}
 	d->rr = (sp && er) || px;
 	if (!d->rr) d->skip = 0;
@@ -339,15 +354,17 @@ static int i_mount(struct vol *v, struct ent *root)
 	vol_name(v, b + 40, 32, 0);
 	v->cdate = long_date(b + 813);
 	if (!(v->opts & O_NORR)) rr_check(v);
-	if (d->rr) {
-		/* Rock Ridge names: at least one NM entry in the root directory. A disc with Rock Ridge
-		 * attributes and no names (hdiutil makehybrid writes PX and TF only) shows its Joliet names. */
+	{
+		/* Which names: the root directory is walked once. Rock Ridge names (NM entries) come first. A
+		 * disc with Amiga AS entries keeps its ISO 9660 tree, whose names an Amiga mastering program
+		 * wrote as they are and whose records carry the protection bits and comments. Any other disc
+		 * with a Joliet tree shows that (hdiutil makehybrid writes PX and TF entries without names). */
 		struct find f;
 		struct ent e;
 		f.name = ""; f.e = &e; f.found = 0;
 		walk_dir(v, d->root_lba, d->root_len, find_each, &f);
 	}
-	if ((!d->rr || !d->nm) && svd && !(v->opts & O_NOJOLIET) && !vol_read(v, (u64)svd * SEC, SEC, b)) {
+	if (!(d->rr && d->nm) && !d->as && svd && !(v->opts & O_NOJOLIET) && !vol_read(v, (u64)svd * SEC, SEC, b)) {
 		d->rr = 0; d->skip = 0;
 		d->joliet = 1;
 		d->root_lba = le32(b + 156 + 2) + b[156 + 1];

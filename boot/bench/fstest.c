@@ -6,6 +6,10 @@
  *                                                type (D, F, R = resource fork), CRC-32, size, protection
  *                                                bits, date in seconds, path, TAB, comment; and the time taken
  *   fstest READ <file>                           reads <file> in 64 KB pieces and reports bytes and time
+ *   fstest WAIT <path> <seconds>                 waits until <path> can be locked (a volume after a disc change)
+ *   fstest NOTIFY <dir>                          StartNotify with a signal on a file of <dir> (written, then
+ *                                                seen) and on <dir> itself (the file deleted, then seen)
+ * No requester is shown for a volume that is not there (pr_WindowPtr -1).
  * One hunk with RELOC32 (bench/hwprobe/hwprobe.ld, p96/elf2hunk.py). Structure offsets: dos/dos.h
  * (FileInfoBlock, DateStamp). */
 typedef unsigned char u8;
@@ -74,6 +78,7 @@ static u32 lvo(void *base, int off, u32 d0, u32 d1, u32 d2, u32 d3, u32 a0, u32 
 #define SetFileDate(n, d)  D(-396, n, d, 0)
 #define SetFileSize(f, p, m) ((s32)D(-456, f, p, m))
 #define Inhibit(n, on)     D(-726, n, on, 0)
+#define Delay(t)           D(-198, t, 0, 0)
 
 static char base[256];
 static int slen(const char *s) { int n = 0; while (s[n]) n++; return n; }
@@ -270,6 +275,7 @@ int main_c(const char *args, u32 len)
 	fib = AllocVec(260);
 	rbuf = AllocVec(65536);
 	if (!dos || !fib || !rbuf) return 20;
+	*(s32 *)(lvo(sys, -294, 0, 0, 0, 0, 0, 0) + 184) = -1;      /* FindTask(0): pr_WindowPtr */
 	cmd = word(&args); a1 = word(&args); a2 = word(&args); a3 = word(&args); a4 = word(&args);
 	if (same(cmd, "STRESS")) {
 		u32 errs, l;
@@ -312,6 +318,37 @@ int main_c(const char *args, u32 len)
 		say("[fstest] read "); say(a1); say(": "); num(n); say(" bytes, error "); num((u32)err); say(", "); num(t0 * 20); say(" ms\n");
 		return err ? 20 : 0;
 	}
-	say("[fstest] usage: fstest STRESS <dir> <seed> <ops> [<bytes>] | TREE <path> <file> | READ <file>\n");
+	if (same(cmd, "WAIT")) {
+		u32 l = 0;
+		for (i = number(a2) * 2; i && !(l = Lock(a1, -2)); i--) Delay(25);
+		if (l) UnLock(l);
+		say(l ? "[fstest] found: " : "[fstest] not found: "); say(a1); say("\n");
+		return l ? 0 : 20;
+	}
+	if (same(cmd, "NOTIFY")) {
+		/* NotifyRequest (dos/notify.h): nr_Name +0, nr_Flags +12 (NRF_SEND_SIGNAL 2), nr_Task +16, nr_SignalNum +20 */
+		u32 *nr = AllocVec(48), mask, fh, ok = 0, k, pass;
+		s32 sig = (s32)lvo(sys, -330, (u32)-1, 0, 0, 0, 0, 0);          /* AllocSignal */
+		const char *f;
+		for (i = 0; a1[i]; i++) base[i] = a1[i];
+		base[i] = 0;
+		f = full("notify.tmp");
+		if (!nr || sig < 0) return 20;
+		mask = 1u << sig;
+		for (pass = 0; pass < 2; pass++) {
+			for (i = 0; i < 12; i++) nr[i] = 0;
+			nr[0] = (u32)(pass ? a1 : f); nr[3] = 2; nr[4] = lvo(sys, -294, 0, 0, 0, 0, 0, 0); *(u8 *)(nr + 5) = (u8)sig;
+			if (!D(-888, nr, 0, 0)) { say("[fstest] not started: notification\n"); break; }      /* StartNotify */
+			lvo(sys, -306, 0, mask, 0, 0, 0, 0);                         /* SetSignal: cleared */
+			if (!pass) { fh = Open(f, 1006); if (fh) { Write(fh, "x", 1); Close(fh); } }
+			else DeleteFile(f);
+			for (k = 0; k < 40 && !(lvo(sys, -306, 0, 0, 0, 0, 0, 0) & mask); k++) Delay(5);
+			if (k < 40) ok++; else say(pass ? "[fstest] not notified: directory\n" : "[fstest] not notified: file\n");
+			D(-894, nr, 0, 0);                                            /* EndNotify */
+		}
+		say(ok == 2 ? "[fstest] notify passed\n" : "[fstest] notify FAILED\n");
+		return ok == 2 ? 0 : 20;
+	}
+	say("[fstest] usage: fstest STRESS <dir> <seed> <ops> [<bytes>] | TREE <path> <file> | READ <file> | WAIT <path> <seconds>\n");
 	return 20;
 }

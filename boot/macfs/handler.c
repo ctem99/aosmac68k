@@ -46,6 +46,8 @@
 #define IOERR_NOCMD_ (-3)           /* exec/errors.h */
 #define ID_BUSY_ 0x42555359         /* 'BUSY': the disk type of an inhibited drive */
 #define ED_OWNER_ 7
+#define ACTION_GET_DISK_FSSM_  4201 /* dos/dosextens.h of later NDKs: the mount entry's FileSysStartupMsg */
+#define ACTION_FREE_DISK_FSSM_ 4202
 
 void *g_sys, *g_dos, *g_pool;
 static const char version[] __attribute__((used)) = "$VER: MacFileSystem 1.0 (4.12.2026)";
@@ -80,6 +82,7 @@ struct notify { struct notify *next; struct NotifyRequest *nr; };
 
 static struct MsgPort *port, *ioport, *tport, *nport;
 static struct DeviceNode *devnode;
+static struct FileSysStartupMsg *startup;
 static struct IOStdReq *io, *chgio, *inio;
 static struct timerequest *tio;
 static struct Interrupt chgint;
@@ -183,13 +186,14 @@ static void disk_event(int cls)
 
 /* ---- DOS list ---- */
 
-static void bstr_set(u8 *b, const char *s, int max)
+/* BCPL string of at most max characters; a zero byte follows it where the field has room for one */
+static void bstr_set(u8 *b, const char *s, int max, int room)
 {
 	int n = (int)strlen(s);
 	if (n > max) n = max;
 	b[0] = (u8)n;
 	memcpy(b + 1, s, (u32)n);
-	b[n + 1] = 0;
+	if (n + 1 < room) b[n + 1] = 0;
 }
 
 /* The changes the DOS list still needs: a volume present and not listed is added; a volume that left is
@@ -384,10 +388,17 @@ static void notify_send(struct notify *nf)
 	}
 }
 
+/* Requests are matched by the path after the colon: dos.library keeps the name as the caller gave it
+ * (device or volume name in front), and every request here is for this handler's volume */
 static void notify_path(const char *path)
 {
 	struct notify *nf;
-	for (nf = notifies; nf; nf = nf->next) if (ci_eq((const char *)nf->nr->nr_FullName, path)) notify_send(nf);
+	const char *p = strchr(path, ':');
+	p = p ? p + 1 : path;
+	for (nf = notifies; nf; nf = nf->next) {
+		const char *q = strchr((const char *)nf->nr->nr_FullName, ':');
+		if (ci_eq(q ? q + 1 : (const char *)nf->nr->nr_FullName, p)) notify_send(nf);
+	}
 }
 
 /* A change of an object: requests on the object and on its directory are served */
@@ -415,8 +426,8 @@ static void fill_fib(struct FileInfoBlock *fib, const struct ent *e, int root)
 {
 	s32 type = root ? ST_ROOT : e->isdir ? ST_USERDIR : ST_FILE;
 	fib->fib_DirEntryType = fib->fib_EntryType = type;
-	bstr_set((u8 *)fib->fib_FileName, e->name, 106);
-	bstr_set((u8 *)fib->fib_Comment, e->comment, 78);
+	bstr_set((u8 *)fib->fib_FileName, e->name, 107, 108);
+	bstr_set((u8 *)fib->fib_Comment, e->comment, 79, 80);
 	fib->fib_Protection = (LONG)e->prot;
 	fib->fib_Size = (LONG)(e->isdir ? 0 : e->size);
 	fib->fib_NumBlocks = (LONG)((e->size + 511) >> 9);
@@ -811,7 +822,7 @@ static void packet(struct DosPacket *dp)
 			/* the entry's name is a BSTR of its own: the new one replaces it while no task can read it */
 			u8 *nb = AllocVec((u32)strlen(cur->v.name) + 2, MEMF_PUBLIC), *ob = BADDR_(cur->dl->dl_Name);
 			if (nb) {
-				bstr_set(nb, cur->v.name, 30);
+				bstr_set(nb, cur->v.name, 30, 32);
 				Forbid();
 				cur->dl->dl_Name = (BSTR)MKBADDR_(nb);
 				Permit();
@@ -839,8 +850,11 @@ static void packet(struct DosPacket *dp)
 		res1 = DOSTRUE;
 		break;
 	}
-	case ACTION_MORE_CACHE:
+	case ACTION_MORE_CACHE: case ACTION_FREE_DISK_FSSM_:
 		res1 = DOSTRUE;
+		break;
+	case ACTION_GET_DISK_FSSM_:
+		res1 = (s32)startup;
 		break;
 	case ACTION_DIE:
 		if (locks || files || notifies) { err = E_INUSE; break; }
@@ -888,7 +902,7 @@ static void handler_main(void)
 	msg = GetMsg(port);
 	dp = (struct DosPacket *)msg->mn_Node.ln_Name;
 	devnode = BADDR_(dp->dp_Arg3);
-	fssm = BADDR_(dp->dp_Arg2);
+	fssm = startup = BADDR_(dp->dp_Arg2);
 	g_dos = OpenLibrary("dos.library", 37);
 	g_pool = CreatePool(MEMF_PUBLIC, 65536, 16384);
 	control[0] = 0;

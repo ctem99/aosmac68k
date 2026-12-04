@@ -183,15 +183,71 @@ static int position(struct hfile *hf, struct node *n, u32 pos)
 	return hfs_seek(hf->f, (long)pos, HFS_SEEK_SET) == pos;
 }
 
+/* The extent that holds block num (512 bytes) of the selected fork: its block on the volume and the blocks
+ * that follow it in the same extent. The extent walk of libhfs/file.c f_doblock(), which hands out one
+ * block at a time. */
+static int fork_run(hfsfile *file, unsigned long num, unsigned long *lblock, unsigned long *count)
+{
+	hfsvol *vol = file->vol;
+	unsigned int abnum = num / vol->lpa, blnum = num % vol->lpa, fabn = file->fabn;
+	int i;
+	if (abnum < fabn) {
+		ExtDataRec *extrec;
+		f_getptrs(file, &extrec, 0, 0);
+		fabn = file->fabn = 0;
+		memcpy(&file->ext, extrec, sizeof(ExtDataRec));
+	} else abnum -= fabn;
+	for (;;) {
+		for (i = 0; i < 3; i++) {
+			unsigned int k = file->ext[i].xdrNumABlks;
+			if (abnum < k) {
+				*lblock = vol->vstart + vol->mdb.drAlBlSt + (unsigned long)(file->ext[i].xdrStABN + abnum) * vol->lpa + blnum;
+				*count = (unsigned long)(k - abnum) * vol->lpa - blnum;
+				return 0;
+			}
+			fabn += k; abnum -= k;
+		}
+		if (v_extsearch(file, fabn, &file->ext, 0) <= 0) return -1;
+		file->fabn = fabn;
+	}
+}
+
+/* Whole blocks of a long read go from the medium straight into the caller's buffer, an extent at a time
+ * (libhfs reads through its cache in runs of 16 blocks and copies each block twice); what the cache holds
+ * unwritten is written first. The rest goes through hfs_read(). */
+#define DIRECT_MIN 16                /* blocks */
+#define DIRECT_MAX 256
 static s32 h_read(struct vol *v, struct node *n, void *fh, u32 pos, void *buf, u32 len, int *err)
 {
+	struct hdata *h = v->fsdata;
 	struct hfile *hf = fh;
+	u8 *out = buf;
+	u32 done = 0, size;
 	unsigned long r;
-	(void)v;
 	if (!position(hf, n, pos)) return 0;
-	r = hfs_read(hf->f, buf, len);
-	if (r == (unsigned long)-1) { *err = err_map(); return -1; }
-	return (s32)r;
+	size = (u32)(hfs_getfork(hf->f) ? hf->f->cat.u.fil.filRLgLen : hf->f->cat.u.fil.filLgLen);
+	if (len > size - pos) len = size - pos;
+	while (done < len) {
+		u32 p = pos + done, left = len - done;
+		if (!(p & 511) && left >= DIRECT_MIN * 512) {
+			unsigned long lb, cnt;
+			if (fork_run(hf->f, p >> 9, &lb, &cnt) == -1) { *err = err_map(); return done ? (s32)done : -1; }
+			if (cnt > left >> 9) cnt = left >> 9;
+			if (cnt > DIRECT_MAX) cnt = DIRECT_MAX;
+			if (v->rw && b_flush(h->vol) == -1) { *err = err_map(); return done ? (s32)done : -1; }
+			if (v->dev->rw(v->dev, 0, v->pstart + (u32)lb, (u32)cnt, out + done)) { *err = E_IO; return done ? (s32)done : -1; }
+			done += (u32)cnt << 9;
+			continue;
+		}
+		/* through libhfs: up to the next block boundary when whole blocks can follow, else all that is left */
+		if ((p & 511) && left >= 512 - (p & 511) + DIRECT_MIN * 512) left = 512 - (p & 511);
+		if (hfs_seek(hf->f, (long)p, HFS_SEEK_SET) != p) break;
+		r = hfs_read(hf->f, out + done, left);
+		if (r == (unsigned long)-1) { *err = err_map(); return done ? (s32)done : -1; }
+		if (!r) break;
+		done += (u32)r;
+	}
+	return (s32)done;
 }
 
 static s32 h_write(struct vol *v, struct node *n, void *fh, u32 pos, const void *buf, u32 len, int *err)

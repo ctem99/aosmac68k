@@ -213,7 +213,7 @@ CD_OS39  ?=
 CD_WB31_PRE ?=
 comma := ,
 CD_SYSTEMS = wb31$(if $(CD_ADVSP),$(comma)advsp)$(if $(CD_OS39),$(comma)os39)
-cd: all p96 shutdown floppy installer
+cd: all p96 macfs shutdown floppy installer
 	$(VENVPY) -I mkcd.py --build $(O) --out $(O)/Install.iso --adfs "$(CD_ADFS)" --systems $(CD_SYSTEMS) \
 	  $(if $(CD_ADVSP),--advsp "$(CD_ADVSP)") $(if $(CD_OS39),--os39 "$(CD_OS39)") \
 	  $(if $(CD_WB31_PRE),--wb31-pre "$(CD_WB31_PRE)") $(if $(filter 1,$(RELEASE)),--scan)
@@ -231,11 +231,11 @@ MKREL = $(if $(filter 1,$(RELEASE)),--release)
 # Trace scan (tests/scan.py, word list tests/scan_words.txt, allowlist tests/scan_allow.txt): the release
 # binaries and images, raw bytes; exit 1 with context lines on a hit. "make RELEASE=1 release" builds
 # and scans; SCAN_EXTRA = more files to scan (e.g. a single image built with AMIGA_PART).
-release: all p96
+release: all p96 macfs
 	$(MAKE) scan
 scan:
 	$(PY) tests/scan.py $(O)/macdrv.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(O)/hwtest/hwtest.img $(O)/HD00_512.hda $(O)/p96/Mac.card \
-	  $(wildcard $(O)/HD0_512-single.hda) $(wildcard $(O)/Install) $(SCAN_EXTRA)
+	  $(wildcard $(O)/macfs/MacFileSystem) $(wildcard $(O)/HD0_512-single.hda) $(wildcard $(O)/Install) $(SCAN_EXTRA)
 .PHONY: release scan
 
 # Test suite (tests/run.py; README.md "Test suite"): make test TEST_HDF=<Workbench 3.1 + Picasso96 2.0 hdf>
@@ -464,7 +464,9 @@ out/fstest: bench/fstest.c macfs/stress.h bench/hwprobe/hwprobe.ld p96/elf2hunk.
 	$(LD) -q -T bench/hwprobe/hwprobe.ld -o out/fstest.elf out/fstest.o $($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) out/fstest.elf
 	$(PY) p96/elf2hunk.py out/fstest.elf $@ > /dev/null
-.PHONY: macfs
+macfs-host:
+	$(MAKE) -C macfs O=$(abspath out)/macfs host
+.PHONY: macfs macfs-host
 
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot
