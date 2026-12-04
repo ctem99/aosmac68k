@@ -426,7 +426,7 @@ def t_auto(args, d):
 
 
 def t_profiles(args, d):
-    """Profiles page (bootmenu.c, README.md "Profiles"): Joystick Options Layer Enabled, Use; Profiles...,
+    """Profiles page (bootmenu.c, docs/bootmenu.md "Profiles"): Joystick Options Layer Enabled, Use; Profiles...,
     Save As "game" (profile 1), Save As "gamex" (profile 2), Delete profile 2, Rename profile 1 to
     "games"; Cancel, Optimal Settings, Boot: the layer is off after the ColdReboot. Then a Mac restart
     with key 1 held through the stage 2 countdown: profile 1 in effect without the menu (ColdReboot),

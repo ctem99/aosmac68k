@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self test of mfmscan.py on synthetic Amiga tracks (README.md "Hardware probe").
+"""Self test of mfmscan.py on synthetic Amiga tracks (docs/diagnostics.md "Hardware probe").
 
 Usage: python3 -I test_mfmscan.py
 An invented ADF (boot block "DOS" type 0, every other sector a pseudo-random pattern) is encoded track

@@ -1,4 +1,4 @@
-/* Hardware test (hwtest/; README.md "Hardware test"): entry, CPU control registers, exception
+/* Hardware test (hwtest/; docs/diagnostics.md "Hardware test"): entry, CPU control registers, exception
  * catching, Mac trap glue. Linked at 0 and relocated by stage 2 (mkimg.py); runs in supervisor mode.
  * Exceptions: ht_vectors (256 slots, all to ht_exc) is the vector table while a test runs under
  * ht_try; an exception ends the test: SP and the saved registers of ht_try are restored and ht_try

@@ -1,4 +1,4 @@
-/* Hardware probe: machine reports (level 3; README.md "Machine reports"): SOFTWARE (software state for
+/* Hardware probe: machine reports (level 3; docs/diagnostics.md "Machine reports"): SOFTWARE (software state for
  * troubleshooting), REPORTS (the level 1 and 2 files of the boot disk into S:Probe), SNAPSHOT (the
  * complete machine profile: levels 1 and 2 as recorded, then the read-only probe sets, to
  * S:Probe/Snapshot.txt and to Snapshot.txt on the HFS partition of the boot disk) and PROFILE (the

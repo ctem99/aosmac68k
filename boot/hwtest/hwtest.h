@@ -1,4 +1,4 @@
-/* Hardware test (hwtest/; README.md "Hardware test" and "Full check"): shared declarations. */
+/* Hardware test (hwtest/; docs/diagnostics.md "Hardware test" and "Full check"): shared declarations. */
 #ifndef HWTEST_H
 #define HWTEST_H
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;

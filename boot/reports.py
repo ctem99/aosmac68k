@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""reports.py: reads the machine reports (README.md "Machine reports") from a boot disk image or a
+"""reports.py: reads the machine reports (docs/diagnostics.md "Machine reports") from a boot disk image or a
 BlueSCSI image file on the host, without mounting it: the report table (report.h) in the block before
 the boot settings block of the AOS31_Payload partition, then the reserved files at the blocks it names.
 

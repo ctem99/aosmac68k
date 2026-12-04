@@ -1,0 +1,142 @@
+# Cartridge: parts, vector table, WHDLoad, 68000 compatibility
+
+The parts of the cartridge at $F00000, the vector table and interrupts of programs, the WHDLoad options,
+the 68000 rules and CPU Options. Index: ../README.md.
+
+## Cartridge
+
+| Part | What runs | Source |
+|---|---|---|
+| trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see floppy.md "Floppy drives") | cart/floppy/ |
+| macscsi.device | Second RomTag in the cartridge: 53C96 driver (block data by blind transfer, the rest polled), device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
+| cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables of the memory layout (memmap.h), all fast RAM of the layout on exec's list, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
+
+## Vector table and interrupts of programs
+
+The CPU runs on the cartridge's own vector table (VBR = vbr_tab, cart/vbr.c); programs see "the Amiga
+table", at address 0 as on a 68000.
+
+- Slots of the cartridge: access fault (2) and trace (9) for the custom-chip and CIA write trap, the
+  error vectors 3-8, 10, 11, 14 and 24 (an exception is reported on the console while the Amiga table
+  still holds exec's handler for it, then goes on to the Amiga table's handler), and the Mac interrupt
+  levels: 4 (SCC: serial.device's receive interrupt), 5 (sound chip), 6 (VIA1 tick) and, on the real
+  Mac, 1-3. Every other slot jumps to the same
+  slot of the Amiga table, with the exception frame unchanged.
+- Amiga interrupt level n: while the Amiga table holds exec's handler at $60 + 4n, the interrupt goes
+  through exec's IntVects; when a program put its own handler there, that handler is entered as the
+  CPU enters an autovector (format 0 frame, vector offset $60 + 4n, the SR of the interrupted code
+  stacked, the level's IPL; EXTER at IPL 5 so the VIA1 tick can nest).
+- Writes into vbr_tab (a program that reads VBR with MOVEC and writes, say, $6C(VBR)): the page is
+  write protected; each long written goes into the same slot of the Amiga table and vbr_tab keeps its
+  value. Writing back a value read from vbr_tab restores the handler the Amiga table had at start.
+- A program that moves VBR to a table of its own (MOVEC to VBR, e.g. 68040.library): the next VIA1
+  tick adopts that table as the Amiga table and sets VBR back to vbr_tab; slots of the new table that
+  hold the cartridge's values get the previous Amiga table's handlers. This needs the new table to send
+  level 6 to the cartridge (a copy of the table found does); a new table with its own handler at $78
+  cannot be caught (MOVEC is not trapped).
+- VBR 0 (a program running on the table at address 0 itself, as WHDLoad's installed program does with
+  NoVBRMove): page 0 is write protected and the cartridge's slots there (access fault, trace, the Mac
+  interrupt levels) keep its handlers, so the CPU reaches the cartridge on that table too. A long a
+  program writes into such a slot becomes the Amiga table's value of the slot for the state it was
+  written in (VBR on vbr_tab, or VBR 0); writing the cartridge's own value back changes nothing (WHDLoad
+  swaps low chip memory between the operating system and the installed program and writes back what
+  it read). Other cells of page 0 take writes as they come. A tick that finds VBR 0 leaves it there.
+- VBR 0 under WHDLoad is virtual (vbr.c vbr_movec): the first time the cartridge finds VBR 0 set by
+  WHDLoad (its process clearing the program's memory above the vectors, a write into page 0 on VBR 0,
+  or the tick), the MOVEC to and from VBR of WHDLoad's code within 96 KB of that point get control
+  register $FFF, which the 68040 rejects as an illegal instruction; cart.S movec_hook carries them out.
+  The CPU stays on vbr_tab, MOVEC VBR,Rn gives 0, and page 0 is the program's own vector table and
+  memory, writable (exception frames on a supervisor stack in page 0 and code at $18-$80 work). A MOVEC
+  of another value to VBR returns to the Amiga table the system had. WHDLoad's files are not changed.
+- Hooks for programs that manage vectors themselves (cart/vecs.h): vbr_amiga (the Amiga table),
+  vbr_adopt(table), vbr_ours(slot, value), vbr_get/vbr_put(slot), vbr_tab.
+- The interrupt and exception handlers run their C code on a 16 KB stack of their own (cart.S ISTACK);
+  the access fault, trace, VIA1 and SCC handlers put only the exception frame on the interrupted
+  stack (ISTACKM), the others the frame and 16 bytes of registers. A trapped custom-chip or CIA
+  access puts its format 7 frame (60 bytes) there, where a 68000 stacks nothing: Turrican 3's sound
+  mixer points sp at a volume table with its saved sp 148 bytes below, and its level 6 handler uses
+  80 of them.
+- Limits: a handler entered through a frame a program builds by hand for a 68000 (6 bytes, then RTE)
+  fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
+  installed through vbr_tab, loops.
+
+## WHDLoad
+
+`python3 -I amiga/whdload.py <hdf>` sets two WHDLoad options on a volume image: NoMMU in
+S:WHDLoad.prefs (read at every WHDLoad start), and NoMMU and NoVBRMove as tool types of every project
+icon whose default tool is WHDLoad (WHDLoad 18.2 rejects NoVBRMove in S:WHDLoad.prefs: "error parsing
+global configuration file"). A game started from a Shell needs NoVBRMove on the command line.
+
+- NoMMU: WHDLoad leaves the MMU as it finds it ("ignore MMU"). With its own translation tables
+  ("use MMU", the 68040 default) the custom-chip and CIA pages are plain memory and the write trap,
+  the blitter and every register with a meaning stop working.
+- NoVBRMove: the installed program runs with VBR 0 (see "Vector table and interrupts of programs").
+  With a vector table of WHDLoad's own, its level 5 and 6 entries pass the interrupt on to the vector
+  at $74 / $78 of the program's memory, which WHDLoad fills with $CCCCCCCC: the first Mac interrupt
+  jumps there, WHDLoad ends with an access fault (its exit code 24) and then waits at IPL 7 for a
+  display line that never comes.
+
+While VBR is 0 the custom page and the two CIA pages are invalid instead of write protected, so reads
+trap as well. A read of CIA-A ICR ($BFED01) or CIA-B ICR ($BFDD00) clears the flags it read, as an
+8520 does (WHDLoad's Kickstart emulation runs cia.resource from RAM, whose level 2 server reads ICR
+until no enabled flag is left; the Kickstart's own reads go through the read-clear stubs). A read of
+the custom page gives VPOSR/VHPOSR as the beam stands at that moment (WHDLoad's kernel waits for display lines with
+interrupts masked, when no VIA1 tick moves the counter), and the copper's writes to INTREQ up to that
+line take effect (WHDLoad restores the display through a copper list ending in MOVE $8004,INTREQ and
+waits for that bit). In the tick, copper writes to INTREQ take effect when the beam passes their line
+(COPER interrupts). A trapped read costs an access fault and a trace exception, as does a write into
+page 0 on qemu; on a 68040 the handler completes a write from the write-back buffer.
+
+Not covered: WHDLoad without these options; WHDLoad's MMU features (Snoop, memory protection,
+ChipNoCache); programs that poll the beam with interrupts masked without setting VBR 0; programs
+other than WHDLoad that set VBR 0 themselves and keep code or their supervisor stack in page 0.
+
+## 68000 compatibility
+
+Programs written for a 68000 (games from floppies) meet a 68040 here. Each rule below applies only
+while the Amiga vector table holds exec's handler for that exception; a program's own handler gets
+its exceptions as on any 68040 (cart/m68k.c).
+
+- MOVE from SR in user mode (allowed on a 68000, a privilege violation from the 68010 on): carried out,
+  the program goes on after the instruction.
+- RTE of a frame a program built for a 68000 (SR and PC, 6 bytes): when the word a 68040 reads as the
+  format is invalid (format error, vector 14), the RTE is finished as a 68000 does it.
+- The same frame with a word that reads as format 0 is taken without an exception and leaves the stack
+  2 bytes off. The usual way to build it in an interrupt handler (pea d16(pc) / move.w sr,-(sp) and a
+  jump: Laser Squad's keyboard interrupt calls its music routine so) is rewritten when the cartridge
+  first enters a program's interrupt handler: a JSR to a stub that pushes a format 0 word first. The
+  console says "68000 interrupt frame built by hand at $...".
+- Vectors at address 0: a 68000 program writes its handlers there. When a program has moved VBR
+  (SetPatch or 68040.library on Workbench 3.1: the cartridge then uses that table as the Amiga
+  table), an exception whose slot at address 0 a program wrote since goes to that handler. Last
+  Ninja 3 (CD32) sets $20 and enters supervisor mode with MOVE #$2700,SR in user mode; it then
+  drives the CD32's Akiko NVRAM (I2C at $B80030), which the Mac does not have: that belongs to the
+  CD32 profile work.
+
+### CPU Options
+
+Early Startup Control ▸ CPU Options... (cart/m68k.c, chip.c; HWINFO[17] bits 24-27 and HWX[6],
+settings block [14] bits 0-3 and 8-10, Automatic bits AUTO_CPUSEL, AUTO_CACHES, AUTO_COMPAT in
+autocfg.h):
+
+- CPU: Automatic (the CPU equipped), 68000, 68010, 68EC020, 68020, 68030, 68040; the CPUs above the
+  one equipped are ghosted. A CPU below the 68040 changes exec's AttnFlags to that CPU's flags (no FPU
+  flags below the 68030; bit 15, exec's private FPU flag, stays). Exec itself still needs the real
+  flags (exception frames, CacheControl, FPU context switch): its reads of AttnFlags in its own code
+  (10 places in Kickstart 40.068) are pointed at a copy of the real flags in ExecBase->ex_Reserved2
+  at resident init, and set back before every reset (cart.S goaway; exec's ColdStart calls
+  CacheControl before the cartridge's early hook) and at the early hook. Other modules
+  (utility.library, mathieeesingbas.library) and programs see the chosen CPU. Not emulated: the
+  instructions a 68000 lacks still run, and the timing stays the 68040's.
+- CPU Caches: Automatic (by CPU: 68000/68010 Disabled, 68EC020/68020 Instruction Only, 68030
+  Write-Through, 68040 Copyback), Copyback, Write-Through (RAM pages write-through: code a program
+  writes is fetched as written once the instruction cache misses), Data Only (write-through, the
+  instruction cache off: self-modifying code as on a 68000), Instruction Only, Disabled. The full
+  tables give every RAM page of the layout the mode (memmap.h mm_build). The caches are
+  pushed at the end of every disk DMA, where a loader brings in code; exec's CacheControl cannot switch
+  on what the setting leaves off. Kickstart's own Boot Options ▸ Disable CPU Caches still switches
+  both caches off.
+- 68000 Compatibility: Automatic (Enabled), Disabled, Enabled: the rules above.
+- Choosing a CPU puts CPU Caches and 68000 Compatibility back on Automatic, which then shows that
+  CPU's values. A 68000, 68010 or 68EC020 also turns on 24-bit addressing (memory.md "Memory Options",
+  HWX[7] bit 8); Automatic and the other CPUs turn it off. The settings take effect at the next start.

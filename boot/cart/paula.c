@@ -46,7 +46,7 @@
  *    low-pass of the A500 (one pole, 4.9 kHz) and the LED filter (two-pole Butterworth, 3.3 kHz;
  *    on while CIA-A PRA bit 1, /LED, is 0: Amiga Hardware Reference Manual, "Audio filter").
  * Cost: audio.c measures the VIA clocks spent in paula_render and paula_filter while a channel plays
- * and logs it per level (README.md "Paula levels"); a channel at volume 0 only advances its pointer. */
+ * and logs it per level (docs/bootmenu.md "Paula levels"); a channel at volume 0 only advances its pointer. */
 #include "vecs.h"
 
 typedef signed char s8;

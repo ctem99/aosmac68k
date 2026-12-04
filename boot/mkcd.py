@@ -124,7 +124,7 @@ def wb31_from_image(src, work, build):
 def make_wb31(adfs, work, build, pre):
     """Workbench 3.1 installed from the six ADFs onto a 64 MB volume, with the tools: tools/wb31_hdf_prep.py puts
     the Trashcan and the Installer's Storage.info from the pre-install image pre (.gz) on the formatted volume,
-    tools/wb31_hdf_install.py follows the hard disk path of Install3.1 (analysis/wb31_hdf_install.md)"""
+    tools/wb31_hdf_install.py follows the hard disk path of Install3.1 (DESIGN.md D6)"""
     img = os.path.join(work, 'wb31.hdf')
     if os.path.exists(img): os.remove(img)
     xdf(img, 'create', 'size=64Mi', '+', 'format', SYSTEMS['wb31'][2], 'ffs')

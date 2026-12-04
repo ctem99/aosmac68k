@@ -1,4 +1,4 @@
-/* crashtest: deliberate crashes for the crash capture (cart/crash.c, README.md "Machine reports").
+/* crashtest: deliberate crashes for the crash capture (cart/crash.c, docs/diagnostics.md "Machine reports").
  * On the first boot of a Mac startup (HWINFO[13], the boot count, = 1), run from S:User-Startup with
  * "Run >NIL: crashtest":
  *  1. a child process executes ILLEGAL (vector 4): DOS's trap handler ends it with its requester;

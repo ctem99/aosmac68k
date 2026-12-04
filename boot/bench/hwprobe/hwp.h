@@ -1,4 +1,4 @@
-/* Hardware probe: shared declarations (README.md "Hardware probe"). */
+/* Hardware probe: shared declarations (docs/diagnostics.md "Hardware probe"). */
 #ifndef HWP_H
 #define HWP_H
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;

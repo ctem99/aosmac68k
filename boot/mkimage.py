@@ -183,7 +183,7 @@ def hfs_extent(vol, name):
 
 def hfs_volume(s1, name, profile_always=False, hfs_blocks=HFS_BLOCKS, hfs_start=HFS_START, loader=None):
     """(HFS volume with the reserved report files and the boot blocks s1, report table block) (report.h,
-    README.md "Machine reports"). hfsutils keeps its mount state in $HOME/.hcwd: HOME is the temporary
+    docs/diagnostics.md "Machine reports"). hfsutils keeps its mount state in $HOME/.hcwd: HOME is the temporary
     directory, so parallel builds do not share it. Report file blocks are absolute: hfs_start + block.
     loader: stage 2 alone (whole blocks), stored as the invisible file "Loader" (stage1.S fallback; its
     extent: hfs_extent(hfs, 'Loader'))."""

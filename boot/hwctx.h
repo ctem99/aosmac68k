@@ -1,4 +1,4 @@
-/* Hand-over from stage 2 to the hardware test (hwtest/; README.md "Hardware test" and "Full check"):
+/* Hand-over from stage 2 to the hardware test (hwtest/; docs/diagnostics.md "Hardware test" and "Full check"):
  * stage2.c fills it and calls the test's entry with its address; hwtest/main.c reads it. The test
  * image (hwtest/mkimg.py) sits after the payload in the AOS31_Payload partition and is read, relocated
  * and started by stage 2 only when D or F is held at the Mac startup or the report table asks for the

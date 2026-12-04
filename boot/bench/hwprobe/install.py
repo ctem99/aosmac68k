@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""install.py <hdf>: put the hardware probe on an AmigaOS volume image as C:HWProbe (README.md "Hardware
-probe") and the line "HWProbe VALIDATE PENDING" into S:User-Startup (README.md "Full check": it runs
+"""install.py <hdf>: put the hardware probe on an AmigaOS volume image as C:HWProbe (docs/diagnostics.md "Hardware
+probe") and the line "HWProbe VALIDATE PENDING" into S:User-Startup (docs/diagnostics.md "Full check": it runs
 the Full Check's AmigaOS part only after the Mac part of the same Mac startup, and does nothing
 otherwise; added once). The reports go to S:Probe/, which the program creates when it first writes one.
 Usage: python3 -I bench/hwprobe/install.py work/test.hdf   (needs out/hwp/HWProbe: make hwprobe)
