@@ -44,9 +44,10 @@ ocs:
 $(O):
 	mkdir -p $(O)
 
-# Mac disk driver of the driver partition (README.md "Disk driver"): position independent, entered at 0
-$(O)/macdrv.bin: macdrv/macdrv.S | $(O)
-	$(CC) $(CFLAGS) -c macdrv/macdrv.S -o $(O)/macdrv.o
+# Mac disk driver of the driver partition (README.md "Disk driver"): position independent, entered at 0;
+# the ROM of every 68k Mac enters it, so it is assembled for the 68000
+$(O)/macdrv.bin: macdrv/macdrv.S Makefile | $(O)
+	$(CC) $(CFLAGS) $(M68000) -c macdrv/macdrv.S -o $(O)/macdrv.o
 	$(LD) -Ttext=0 -o $(O)/macdrv.elf $(O)/macdrv.o
 	$(OBJCOPY) -O binary $(O)/macdrv.elf $@
 

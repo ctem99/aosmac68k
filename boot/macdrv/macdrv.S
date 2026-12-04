@@ -225,7 +225,10 @@ x_try:	lea	G_CDB(%a3), %a2
 	move.w	#0x2A00, (%a2)
 1:	move.l	%d3, 2(%a2)
 	clr.b	6(%a2)
-	move.w	%d4, 7(%a2)
+	move.b	%d4, 8(%a2)		/* transfer length by bytes: on the 68000 a word at an odd address */
+	move.w	%d4, %d0		/* takes an address error (MC68000 User's Manual, "Address Error") */
+	lsr.w	#8, %d0
+	move.b	%d0, 7(%a2)
 	clr.b	9(%a2)
 	moveq	#2, %d0
 	lsl.l	#8, %d0
@@ -276,12 +279,20 @@ run:	movem.l	%d1-%d4/%d6/%a0-%a2, -(%sp)
 	lea	G_TIB(%a3), %a1
 	move.w	#1, (%a1)+		/* scInc a0, d0 */
 	move.l	%a0, (%a1)+
+	cmp.w	#7, %d5
+	bhs.s	5f
+	/* polled (SCSIRead, SCSIWrite): one scInc of every byte. The polled transfer waits for each byte,
+	 * and the Plus ROM's SCSI Manager ends an scLoop one byte short (MAME macplus: the second block of
+	 * a READ(10) waits for a byte the target never sends). */
+	mulu.w	%d2, %d0
 	move.l	%d0, (%a1)+
+	bra.s	6f
+5:	move.l	%d0, (%a1)+
 	move.w	#5, (%a1)+		/* scLoop -10, d2 */
 	moveq	#-10, %d0
 	move.l	%d0, (%a1)+
 	move.l	%d2, (%a1)+
-	move.w	#7, (%a1)+		/* scStop */
+6:	move.w	#7, (%a1)+		/* scStop */
 	clr.l	(%a1)+
 	clr.l	(%a1)
 	moveq	#40, %d3		/* SCSIGet again while the SCSI Manager is busy */
@@ -348,6 +359,21 @@ cmd_in:	movem.l	%d1-%d2/%d5/%d7/%a0, -(%sp)
 	tst.l	%d0
 	rts
 
+/* is_hfs: Z set when the map entry at a4 has pmSig 'PM' and pmParType (+48) "Apple_HFS"; d0 changed */
+is_hfs:	movem.l	%a0-%a1, -(%sp)
+	cmp.w	#0x504D, (%a4)
+	bne.s	2f
+	lea	48(%a4), %a0
+	lea	hfs_t(%pc), %a1
+	moveq	#9, %d0
+1:	cmpm.b	(%a0)+, (%a1)+
+	dbne	%d0, 1b
+2:	movem.l	(%sp)+, %a0-%a1		/* MOVEM to registers keeps the condition codes */
+	rts
+hfs_t:	.ascii	"Apple_HFS"
+	.byte	0
+	.align	2
+
 /* install: D5 = SCSI ID, A0 = the Apple_HFS partition map entry (the ROM's buffer). */
 install:
 	movem.l	%d1-%d7/%a0-%a6, -(%sp)
@@ -363,6 +389,14 @@ install:
 	move.l	%a0, %a3
 	move.w	%d6, G_ID(%a3)
 	move.l	#0x00080100, G_DQE(%a3)	/* not write protected, disk in place (fixed), installed */
+	/* the Plus ROM (version $0075, ROM header +8): polled transfers from the start. The Plus has no
+	 * /DRQ handshake for blind transfers (Guide to the Macintosh Family Hardware, SCSI chapter), and in
+	 * MAME's macplus a blind read of two blocks loses a byte at the block boundary without an error. */
+	move.l	0x2AE, %a0		/* ROMBase */
+	cmp.w	#0x0075, 8(%a0)
+	bne.s	9f
+	move.w	#1, G_POLLED(%a3)
+9:
 	/* INQUIRY, 5 bytes: peripheral device type 5 (CD-ROM) is write protected */
 	lea	G_CDB(%a3), %a2
 	move.l	#0x12000000, (%a2)
@@ -398,13 +432,49 @@ install:
 	bpl.s	4f
 	moveq	#2, %d1
 4:	move.w	%d1, G_SHIFT(%a3)
+	/* the Apple_HFS entry: the ROMs with partition map support pass it in A0 (SCSIBoot.a OpenIt); the
+	 * Plus ROM passes its buffer of the map's first block, whatever its type. Any other entry: the map's
+	 * blocks 1 to pmMapBlkCnt (+4) are read for the first Apple_HFS entry. */
+	sub.l	%a5, %a5		/* the map block buffer, when one is taken */
+	bsr	is_hfs
+	beq.s	12f
+	moveq	#2, %d0
+	lsl.l	#8, %d0
+	lsl.l	%d1, %d0
+	.short	0xA51E			/* _NewPtr SYS */
+	move.l	%a0, %d0
+	beq	i_end
+	move.l	%a0, %a5
+	move.l	4(%a4), %d3		/* pmMapBlkCnt */
+	moveq	#1, %d7
+11:	move.l	%d7, %d0
+	moveq	#1, %d1
+	move.l	%a5, %a0
+	moveq	#0, %d2
+	bsr	xfer
+	bne.s	13f
+	move.l	%a5, %a4
+	bsr	is_hfs
+	beq.s	12f
+	addq.l	#1, %d7
+	cmp.l	%d3, %d7
+	bls.s	11b
+13:	move.l	%a5, %a0
+	.short	0xA01F			/* _DisposPtr */
+	bra	i_end
+12:	move.w	G_SHIFT(%a3), %d1
 	move.l	8(%a4), %d0		/* pmPyPartStart, logical blocks */
 	lsl.l	%d1, %d0
 	move.l	%d0, G_START(%a3)
 	move.l	12(%a4), %d0		/* pmPartBlkCnt */
 	lsl.l	%d1, %d0
 	move.l	%d0, G_SIZE(%a3)
-	move.w	%d0, G_DQE+16(%a3)	/* dQDrvSz */
+	move.l	%a5, %d2
+	beq.s	14f
+	move.l	%a5, %a0
+	.short	0xA01F			/* _DisposPtr: d0 and a0 only (OS trap) */
+	move.l	G_SIZE(%a3), %d0
+14:	move.w	%d0, G_DQE+16(%a3)	/* dQDrvSz */
 	swap	%d0
 	move.w	%d0, G_DQE+18(%a3)	/* dQDrvSz2 */
 	move.w	#1, G_DQE+8(%a3)	/* qType 1: 32-bit size */
