@@ -505,6 +505,7 @@ static int complete_wbs(u32 frame, int skip_custom)
 
 static u16 snap[256];
 static u8 replay[256];
+static u32 tr_lo, tr_hi;            /* cells [tr_lo, tr_hi) of the traced custom-page write */
 u32 trfaults_c, rdfaults_c, lowfaults_c;
 /* Cells whose write matters even when it leaves the same value: they get a value no program writes
  * (*sent) before the traced instruction; a different value afterwards is a write to replay. The
@@ -667,9 +668,17 @@ int acc_fault_c(u32 frame)
 		complete_wbs(frame, 1);
 	}
 	/* Let the restarted instruction write the cells directly, traced, with interrupts masked;
-	 * trace_c() then replays what changed through custom_write(). */
+	 * trace_c() then replays what changed through custom_write(). Only the cells the access covers
+	 * (fault address and SSW SIZE: 0 long, 1 byte, 2 word) are snapped and compared; a MOVEM or a
+	 * line access (SIZE 3) takes the whole page. The whole page is about 30000 instructions
+	 * per write on qemu, whose 68040 restarts the instruction (HWProbe SPEED). */
 	sent5a = CR(0x040) & 0x00FF;
-	for (i = 0; i < 256; i++) { u16 sent; snap[i] = CR(i * 2); if (strobe(i * 2, &sent)) CW(i * 2) = sent; }
+	{
+		u32 o = fa & 0xFFF, sz = (ssw >> 5) & 3;
+		if ((ssw & 0x1000) || sz == 3) { tr_lo = 0; tr_hi = 256; }
+		else { tr_lo = o >> 1; tr_hi = ((o + (sz == 0 ? 4 : sz == 1 ? 1 : 2) - 1) >> 1) + 1; if (tr_hi > 256) tr_hi = 256; }
+	}
+	for (i = tr_lo; i < tr_hi; i++) { u16 sent; snap[i] = CR(i * 2); if (strobe(i * 2, &sent)) CW(i * 2) = sent; }
 	*pte_custom = PTE_CUS_RW;                    /* table page noncachable serialized: in RAM now */
 	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	cus_tr = 1;
@@ -732,7 +741,7 @@ int trace_c(u32 frame)
 	cus_restore();
 	/* two passes: every strobe cell gets its value back before any replay, since a replayed
 	 * write may read other cells (an INTREQ ack reads AUDxDAT, paula.c man_take) */
-	for (i = 0; i < 256; i++) {
+	for (i = tr_lo; i < tr_hi; i++) {
 		u16 v = CR(i * 2), off = (u16)(i * 2), sent;
 		if (strobe(off, &sent)) {
 			CW(off) = snap[i];
@@ -740,7 +749,7 @@ int trace_c(u32 frame)
 		} else replay[i] = v != snap[i];
 		snap[i] = v;
 	}
-	for (i = 0; i < 256; i++) if (replay[i]) custom_write(i * 2, snap[i]);
+	for (i = tr_lo; i < tr_hi; i++) if (replay[i]) custom_write(i * 2, snap[i]);
 	return 1;
 }
 
