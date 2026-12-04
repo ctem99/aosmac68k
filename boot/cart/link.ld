@@ -13,6 +13,7 @@ SECTIONS {
   /* crash report record (crash.c struct crec: 64-byte head, 8 KB text, 8 KB dump): outside the image,
    * so a ColdReboot or a dead-end alert's reset keeps a record that is still to be written */
   crash_buf = ALIGN(blog_buf + 32768, 16);
-  ASSERT(crash_buf + 16448 <= 0x00F4E000, "no room for the crash report record")
+  ASSERT(crash_buf + 16448 <= 0x00F4DC00, "no room for the crash report record")
+  /* $F4DC00-$F4DFFF: the Mac ROM's exception vectors (../memmap.h MM_ROMVEC, stage2.S takeover) */
   /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }
 }

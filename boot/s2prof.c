@@ -561,8 +561,9 @@ static u32 fsize(const char *pname)
 
 static const char pn_txt[] = "\x0FMac profile.txt", pn_bin[] = "\x0FMac profile.bin";
 
-/* P held now: KeyMap bit $23 (ADB key code of P; byte k >> 3, bit k & 7) */
-int key_p(void) { return (LM8(0x174 + (0x23 >> 3)) >> (0x23 & 7)) & 1; }
+/* a key held now: KeyMap ($174) bit of its ADB key code k (byte k >> 3, bit k & 7); P = $23 */
+int key_down(u32 k) { return (LM8(0x174 + (k >> 3)) >> (k & 7)) & 1; }
+int key_p(void) { return key_down(0x23); }
 
 /* report table flags (report.h): the block before the settings block; 0 when absent. 68000 code (the
  * gate calls it on every Mac): its own READ CAPACITY(10) and READ(10), not bootcfg.c's. A drive with
@@ -585,6 +586,23 @@ u32 rpt_flags(u32 scsi_id, u32 cfg_lba)
 	if (r[0] != RPT_MAGIC) return 0;
 	for (i = 0; i < 127; i++) s += r[i];
 	return r[127] == ~s ? r[3] : 0;
+}
+
+/* clears flags of the report table (rewrites the block with its checksum); 0 = written */
+long rpt_clear(u32 scsi_id, u32 cfg_lba, u32 mask)
+{
+	static u32 b[128];
+	u8 cdb[10];
+	u32 i, s = 0, lba = cfg_lba - 1;
+	if (!cfg_lba) return -1;
+	for (i = 0; i < 10; i++) cdb[i] = 0;
+	cdb[0] = 0x28; cdb[2] = (u8)(lba >> 24); cdb[3] = (u8)(lba >> 16); cdb[4] = (u8)(lba >> 8); cdb[5] = (u8)lba; cdb[8] = 1;
+	if (scsi_io(scsi_id, cdb, 10, b, 512, 0) || b[0] != RPT_MAGIC) return -1;
+	b[3] &= ~mask;
+	for (i = 0; i < 127; i++) s += b[i];
+	b[127] = ~s;
+	cdb[0] = 0x2A;
+	return scsi_io(scsi_id, cdb, 10, b, 512, 1);
 }
 
 static void unmount(long mounted)

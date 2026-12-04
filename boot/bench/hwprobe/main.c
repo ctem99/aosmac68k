@@ -3,7 +3,7 @@
 
 static const u16 kw_cmd[] = { K_RB, K_RW, K_RL, K_WB, K_WW, K_WL, K_DUMP, K_REGS, K_CPU, K_SCRIPT, K_HELP, K_FLOPPY,
 	K_SOUND, K_SERIAL, K_TIMERS, K_ADB, K_SCSI, K_DAYNA, K_CACHE, K_CART, K_SYSTEM, K_TEST, K_BOOTLOG, K_ALL,
-	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE };
+	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE, K_VALIDATE };
 
 static int tokenize(char *s, char **tok, int max)
 {
@@ -91,6 +91,9 @@ static int run_line(char *line, int depth)
 		else if (sieq(t, T(K_SCAN))) O.scan = 1;
 		else if (sieq(t, T(K_FILES))) O.files = 1;
 		else if (sieq(t, T(K_QUIET))) quiet = 1;
+		else if (sieq(t, T(K_POWEROFF))) O.poweroff = 1;
+		else if (sieq(t, T(K_PENDING))) O.pending = 1;
+		else if (sipre(t, T(K_KEYSK))) { if (numopt(t + slen(T(K_KEYSK)), &O.keys, t)) return 5; }
 		else if (sipre(t, T(K_TO))) O.to = t + slen(T(K_TO));
 		else if (sipre(t, T(K_WRITETEST))) O.wtest = t + slen(T(K_WRITETEST));
 		else if (sipre(t, T(K_CYL))) { if (numopt(t + slen(T(K_CYL)), &O.cyl, t)) return 5; }
@@ -134,6 +137,13 @@ static int run_line(char *line, int depth)
 	case K_REPORTS: run_set(cmd, set_reports, S_SET_REPORTS); break;
 	case K_SNAPSHOT: run_set(cmd, set_snapshot, S_SET_SNAPSHOT); if (!brk() && !O.to) snap_to_hfs(rep_path); break;
 	case K_PROFILE: cmd_profile(np ? pos[0] : 0); break;
+	case K_VALIDATE:
+		if (O.pending && !validate_pending()) break;    /* PENDING: only after the Mac part of this startup */
+		if (rep_open(T(S_SET_VALIDATE), 0)) break;
+		set_validate();
+		rep_close();
+		if (!brk() && !O.to) validate_finish(rep_path);
+		break;
 	}
 	out_flush();
 	O = keep;

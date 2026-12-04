@@ -6,15 +6,15 @@ Checked: the instructions inside the function symbols of the ELF symbol table (S
 function, libgcc's routines); objdump starts decoding afresh at every symbol, so each function is decoded from
 its first byte. The linked images keep code, strings and tables in one section; data between the functions
 (string literals, which have no symbols) is not read as instructions. Switch tables inside a function
-(m68k-elf-gcc: a bounds check "moveq #N,dX; cmp.l dI,dX; bcs" or "cmpi #N,dI", then "movea.w
-(T,pc,dI.l*2),aM; jmp (T,pc,aM.w)" and a table of N + 1 word offsets from T) are skipped; without a
+(m68k-elf-gcc: a bounds check "moveq #N,dX; cmp.l dI,dX; bcs" or "cmpi #N,dI" (.b, .w, .l), then "movea.w
+(T,pc,dI.l*2),aM; jmp (T,pc,aM.w)", or the offset in a data register: "move.w (T,pc,dI.l*2),dM; jmp (T,pc,dM.w)" and a table of N + 1 word offsets from T) are skipped; without a
 bound found, the table runs from T up to the nearest case. The code after a table is decoded again from the
 table's end (a linear decode runs across the table's last words into it misaligned). A file without function symbols
 (stripped) fails: nothing in it was checked."""
 import bisect, re, subprocess, sys
 
 PAT = re.compile(r'%(a[0-7]|sp)@[+-],.*%\1\b')
-JMPT = re.compile(r'jmp %pc@\(([0-9a-f]+) <[^>]*>,%a[0-7]:w\)')
+JMPT = re.compile(r'jmp %pc@\(([0-9a-f]+) <[^>]*>,%[ad][0-7]:w\)')
 
 
 def tables(lines):
@@ -33,7 +33,7 @@ def tables(lines):
             if j:
                 n = None
                 for ins in reversed(last[-4:]):
-                    b = re.match(r'(moveq|cmpi[lw]?) #(-?\d+),', ins)
+                    b = re.match(r'(moveq|cmpi[lwb]?) #(-?\d+),', ins)
                     if b: n = int(b.group(2)) + 1; break
                 jt.append((int(j.group(1), 16), n))
             last.append(f[-1])

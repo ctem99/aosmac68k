@@ -8,9 +8,11 @@ static const s8 sine[32] = { 0, 20, 38, 56, 71, 83, 92, 98, 100, 98, 92, 83, 71,
                              0, -20, -38, -56, -71, -83, -92, -98, -100, -98, -92, -83, -71, -56, -38, -20 };
 static void begin_io(u32 dev, u32 io) { lc(dev, -30, (u32[9]){ [RA1] = io }); }
 /* plays hz on channels 0 and 1 for ms; returns the io_Error, *meas = measured ms */
-s32 tone(u32 hz, u32 ms, u32 *meas)
+s32 tone(u32 hz, u32 ms, u32 *meas) { return tone_ch(hz, ms, 3, meas); }
+/* the same on the channels of mask: 1 = channel 0 (left), 2 = channel 1 (right), 3 = both */
+s32 tone_ch(u32 hz, u32 ms, u32 mask, u32 *meas)
 {
-	u8 io0[68], io1[68], map[1] = { 3 };
+	u8 io0[68], io1[68], map[1] = { (u8)mask };
 	u32 port = CreateMsgPort(), i, fq;
 	s32 e;
 	u64 e0;
@@ -24,8 +26,8 @@ s32 tone(u32 hz, u32 ms, u32 *meas)
 	e = (s32)(s8)OpenDevice(T(S_DEV_AUDIO), 0, (u32)io0, 0);
 	if (e) { DeleteMsgPort(port); FreeMem((u32)wave, 32); return e; }
 	mcpy(io1, io0, 68);
-	*(u32 *)(io0 + 24) = 1; *(u32 *)(io1 + 24) = 2;
-	for (i = 0; i < 2; i++) {
+	*(u32 *)(io0 + 24) = mask & 1 ? 1 : 2; *(u32 *)(io1 + 24) = 2;
+	for (i = 0; i < (mask == 3 ? 2u : 1u); i++) {
 		u8 *io = i ? io1 : io0;
 		*(u16 *)(io + 28) = 3; io[30] = 0x10;
 		*(u32 *)(io + 34) = (u32)wave; *(u32 *)(io + 38) = 32;
@@ -34,11 +36,18 @@ s32 tone(u32 hz, u32 ms, u32 *meas)
 	}
 	e0 = eclock(&fq);
 	begin_io(*(u32 *)(io0 + 20), (u32)io0);
-	begin_io(*(u32 *)(io1 + 20), (u32)io1);
-	WaitIO((u32)io0); WaitIO((u32)io1);
-	*meas = ms_since(e0, fq);
-	e = (s8)io0[31] ? (s8)io0[31] : (s8)io1[31];
-	*(u32 *)(io0 + 24) = 3;
+	if (mask == 3) begin_io(*(u32 *)(io1 + 20), (u32)io1);
+	{       /* at most three times the tone's length and 1 s: a write that does not end is aborted */
+		u32 t, lim = ms * 3 / 20 + 50;
+		int late = 0;
+		for (t = 0; t < lim && !(CheckIO((u32)io0) && (mask != 3 || CheckIO((u32)io1))); t++) Delay(1);
+		if (!CheckIO((u32)io0)) { AbortIO((u32)io0); late = 1; }
+		if (mask == 3 && !CheckIO((u32)io1)) { AbortIO((u32)io1); late = 1; }
+		WaitIO((u32)io0); if (mask == 3) WaitIO((u32)io1);
+		*meas = ms_since(e0, fq);
+		e = late ? -2 : (s8)io0[31] ? (s8)io0[31] : mask == 3 ? (s8)io1[31] : 0;    /* -2: IOERR_ABORTED */
+	}
+	*(u32 *)(io0 + 24) = mask;
 	CloseDevice((u32)io0);
 	DeleteMsgPort(port);
 	FreeMem((u32)wave, 32);

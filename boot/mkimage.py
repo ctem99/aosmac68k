@@ -15,11 +15,16 @@ Layout (absolute blocks):
            only by "Save" in the Early Startup Control (cart/bootmenu/)
 
 usage: mkimage.py driver stage1.bin stage2.bin cart.bin ks.rom alloc_bytes out.hda [amiga_partition.hdf] [--release]
-                  [--menu bootmenu.mod]
+                  [--menu bootmenu.mod] [--hwtest hwtest.img]
 
 driver: the driver binary (out/macdrv.bin); or a disk image with a driver descriptor map whose driver
 partition starts at block 64 (a donor disk, e.g. the A/UX 3.1 disk), copied with its map entry.
 Python: build_image() and the helpers below take the same inputs (mkcd.py uses them).
+
+--hwtest: the hardware test program (hwtest/, image made by hwtest/mkimg.py) after the menu module in
+the AOS31_Payload partition; stage 2 reads it from there when D or F is held at the Mac startup or the
+report table asks for the Full Check (stage 1 does not load it). The partition also holds the scratch
+area of the write tests after it (report.h RPT_SCRATCH_BLOCKS).
 
 --menu: the Early Startup Control module (cart/bootmenu/bm_calls.h), an AmigaDOS load file. It goes
 into the payload partition after the part stage 1 loads; the module table block (BMOD_TABLE = 2 blocks
@@ -43,6 +48,7 @@ HFS_START, HFS_BLOCKS = 96, 8192          # 4 MB HFS partition
 DRV_START, DRV_BLOCKS = 64, 32            # driver partition
 PROFILE_ROOM = 0x18000      # after the payload: buffers of the Mac profile (s2prof.c), part of stage 1's allocation
 RESERVED = 11               # 8 profiles, module table, report table, boot settings
+SCRATCH_BLOCKS = 1024       # report.h RPT_SCRATCH_BLOCKS: the write tests' scratch area
 
 
 def rd(p):
@@ -108,11 +114,13 @@ def load_driver(path):
 
 
 def text_file(size, slots, top):
-    """Mac text of size bytes: slots equal parts, each spaces after top (first part), ended with CR"""
+    """Mac text of size bytes: slots equal parts, each spaces after top (first part; a list: one per
+    part), ended with CR"""
     part = size // slots
     out = bytearray()
     for k in range(slots):
-        t = (top if k == 0 else '').replace('\n', '\r').encode('ascii')
+        t = top[k] if isinstance(top, list) else (top if k == 0 else '')
+        t = t.replace('\n', '\r').encode('ascii')
         out += t + b' ' * (part - 1 - len(t)) + b'\r'
     return bytes(out)
 
@@ -127,6 +135,11 @@ REPORTS = [  # (kind, name, bytes, slots, text head or None for a binary file)
         'Not run: diagnostics (Early Startup Control, Hardware Diagnostic...)\n'),
     (6, 'Diagnostics.bin', 65536, 1, None),
     (7, 'Snapshot.txt', 524288, 1, 'Snapshot (level 3: HWProbe under AmigaOS)\n\nNot taken: snapshot (HWProbe SNAPSHOT)\n'),
+    (8, 'Full check.txt', 65536, 2, ['Full check, Mac part (before AmigaOS starts)\n\n'
+        'Not run: Mac part (F not held at the Mac startup)\n',
+        'Full check, AmigaOS part (HWProbe VALIDATE)\n\nNot run: AmigaOS part (HWProbe VALIDATE)\n']),
+    (9, 'Hardware test.txt', 65536, 1, 'Hardware test (Mac hardware, without AmigaOS)\n\n'
+        'Not run: hardware test (D not held at the Mac startup)\n'),
 ]
 
 
@@ -206,9 +219,23 @@ def hfs_volume(s1, name, profile_always=False, hfs_blocks=HFS_BLOCKS, hfs_start=
     return hfs, rpt
 
 
-def payload(s2, cart, ks, alloc):
+def hw_room(hw):
+    """bytes stage 2 needs for the hardware test image hw (hwtest/mkimg.py: 32-byte header 'MHWT', version,
+    code bytes, bss bytes, relocation count, entry offset; code; relocation offsets): stage 2 loads it,
+    relocates it and clears its bss in place, so header + code + the larger of relocations and bss, in
+    whole 4 KB; 0 without it"""
+    if not hw: return 0
+    assert hw[:4] == b'MHWT', 'hwtest image magic'
+    _, _, code, bss, nrel, _ = struct.unpack('>6I', hw[:24])
+    assert len(hw) == 32 + code + 4 * nrel, 'hwtest image size'
+    return (32 + code + max(4 * nrel, bss) + 4095) & ~4095
+
+
+def payload(s2, cart, ks, alloc, hw=b''):
     """stage 2, then the cartridge and Kickstart after stage 2's bss (so stage 2's variables never overlap
-    them); the header fields of stage2.S filled (cfg_lba later). Returns (bytearray, cart_off, ks_off)."""
+    them); the header fields of stage2.S filled (cfg_lba and the hardware test's block later). Stage 1's
+    allocation (header +8) holds the payload, the Mac profile's buffers after it and the room of the
+    hardware test image hw after those. Returns (bytearray, cart_off, ks_off)."""
     assert s2[4:8] == b'AOSB', 'stage2 header magic'
     assert len(ks) == 0x80000, 'Kickstart must be 512K'
     def pad4(b): return b + b'\0' * (-len(b) % 4)
@@ -219,9 +246,13 @@ def payload(s2, cart, ks, alloc):
     p += pad4(cart)
     ks_off = len(p)
     p += ks
-    struct.pack_into('>IIIIII', p, 8, len(p) + 16 + PROFILE_ROOM, cart_off, len(cart), ks_off, len(ks), len(p))
+    hw_off = ((len(p) + 15) & ~15) + PROFILE_ROOM
+    room = hw_room(hw)
+    struct.pack_into('>IIIIII', p, 8, hw_off + room + 16, cart_off, len(cart), ks_off, len(ks), len(p))
     s2_len, alloc2 = stage2_alone(s2, cart_off)
     struct.pack_into('>II', p, 36, s2_len, alloc2)
+    # +44 hardware test: first block (absolute LBA, payload_part), image bytes, load offset, room
+    struct.pack_into('>IIII', p, 44, 0, len(hw), hw_off if hw else 0, room)
     return p, cart_off, ks_off
 
 
@@ -236,23 +267,29 @@ def loader_file(s2):
     return bytes(s2) + bytes(-len(s2) % B)
 
 
-def payload_part(pay, menu, pay_start, align=2048, end_align=None):
-    """payload partition contents from pay_start: payload, menu module, module table, report table and
-    settings block in its last three blocks; its size a multiple of align blocks, or (end_align) its end on
-    a multiple of end_align blocks. Returns (bytearray of the partition, dict of block numbers)."""
+def payload_part(pay, menu, pay_start, align=2048, end_align=None, hw=b''):
+    """payload partition contents from pay_start: payload, menu module, hardware test image hw and the
+    scratch area of the write tests (with hw), module table, report table and settings block in its last
+    three blocks; its size a multiple of align blocks, or (end_align) its end on a multiple of end_align
+    blocks. Returns (bytearray of the partition, dict of block numbers)."""
     file_len = len(pay)
     pay_blocks = (file_len + B - 1) // B
     menu_len = len(menu or b'')
     menu = (menu or b'') + b'\0' * (-menu_len % B)
     mod_blocks = len(menu) // B
-    need = pay_blocks + mod_blocks + RESERVED
+    hw_blocks = (len(hw) + B - 1) // B
+    scratch = SCRATCH_BLOCKS if hw else 0
+    need = pay_blocks + mod_blocks + hw_blocks + scratch + RESERVED
     if end_align:
         part_blocks = (pay_start + need + end_align - 1) // end_align * end_align - pay_start
     else:
         part_blocks = ((need + align - 1) // align) * align
     cfg = pay_start + part_blocks - 1
     lay = dict(start=pay_start, blocks=part_blocks, pay_blocks=pay_blocks, file_len=file_len, cfg=cfg,
-               rpt=cfg - 1, modt=cfg - 2, mod=pay_start + pay_blocks, mod_blocks=mod_blocks)
+               rpt=cfg - 1, modt=cfg - 2, mod=pay_start + pay_blocks, mod_blocks=mod_blocks,
+               hw=pay_start + pay_blocks + mod_blocks if hw else 0, hw_len=len(hw),
+               scratch=pay_start + pay_blocks + mod_blocks + hw_blocks if hw else 0, scratch_blocks=scratch,
+               alloc=struct.unpack_from('>I', pay, 8)[0])
     modt = bytearray(B)
     if menu:
         assert menu[:4] == struct.pack('>I', 0x3F3), 'menu module: not an AmigaDOS load file'
@@ -261,9 +298,11 @@ def payload_part(pay, menu, pay_start, align=2048, end_align=None):
         struct.pack_into('>I', modt, 508, ~sum(struct.unpack('>127I', modt[:508])) & 0xFFFFFFFF)
     p = bytearray(pay)
     struct.pack_into('>I', p, 32, cfg)
+    struct.pack_into('>I', p, 44, lay['hw'])
     part = bytearray(part_blocks * B)
     part[:file_len] = p
     part[pay_blocks * B:pay_blocks * B + len(menu)] = menu
+    if hw: part[(lay['hw'] - pay_start) * B:(lay['hw'] - pay_start) * B + len(hw)] = hw
     part[(lay['modt'] - pay_start) * B:(lay['modt'] - pay_start + 1) * B] = modt
     return part, lay
 
@@ -281,29 +320,34 @@ def boot_volume(s1, s2, cart_off, lay, name, profile_always=False, hfs_blocks=HF
     """(HFS volume with the report files and "Loader", its boot blocks stage 1 with every parameter; report
     table block): the payload at lay['start'] (payload_part's layout)"""
     s2_len, alloc2 = stage2_alone(s2, cart_off)
-    hfs, rpt = hfs_volume(stage1_params(s1, lay['start'], lay['pay_blocks'], stage1_alloc(lay['file_len'])),
+    a1 = stage1_alloc(lay['file_len'], lay.get('alloc', 0))
+    hfs, rpt = hfs_volume(stage1_params(s1, lay['start'], lay['pay_blocks'], a1),
                           name, profile_always, hfs_blocks, hfs_start, loader_file(s2))
     st, cnt = hfs_extent(hfs, 'Loader')
     assert cnt * B == s2_len and hfs[st * B:st * B + len(s2)] == bytes(s2), 'Loader: not one extent'
-    hfs[0:1024] = stage1_params(s1, lay['start'], lay['pay_blocks'], stage1_alloc(lay['file_len']), st * B, s2_len, alloc2)
+    hfs[0:1024] = stage1_params(s1, lay['start'], lay['pay_blocks'], a1, st * B, s2_len, alloc2)
+    if lay.get('scratch'):                  # report table words 6, 7: the write tests' scratch area (report.h)
+        struct.pack_into('>II', rpt, 24, lay['scratch'], lay['scratch_blocks'])
+        struct.pack_into('>I', rpt, 508, ~sum(struct.unpack('>127I', rpt[:508])) & 0xFFFFFFFF)
     return hfs, rpt
 
 
-def stage1_alloc(file_len):
-    """stage 1's allocation: the payload rounded up to 4096 bytes (a drive with 2048- or 4096-byte blocks
-    reads whole blocks) and 16 bytes for the alignment"""
-    return (file_len + 4095) // 4096 * 4096 + 16
+def stage1_alloc(file_len, alloc=0):
+    """stage 1's allocation: the payload, or stage 2's whole allocation alloc (header +8: the Mac profile's
+    buffers and the hardware test's room after the payload) when larger, rounded up to 4096 bytes (a drive
+    with 2048- or 4096-byte blocks reads whole blocks), and 16 bytes for the alignment"""
+    return (max(file_len, alloc) + 4095) // 4096 * 4096 + 16
 
 
 def build_image(driver, s1, s2, cart, ks, alloc, out=None, amiga=None, release=False, menu=None,
-                profile_always=False, amiga_name=b'WB31'):
+                profile_always=False, amiga_name=b'WB31', hw=b''):
     """the boot disk (README.md): returns (image bytes without the Amiga partition, layout dict); written to
     out (followed by the Amiga partition image file amiga) when out is given"""
     hfs_name, pay_name = (b'AmigaOS', b'AmigaOS Boot') if release else (b'aosmac68k', b'aosmac68k payload')
     drv_part, drv_entry, ddm_blk = load_driver(driver)
-    pay, cart_off, ks_off = payload(bytearray(s2), cart, ks, alloc)
+    pay, cart_off, ks_off = payload(bytearray(s2), cart, ks, alloc, hw)
     pay_start = HFS_START + HFS_BLOCKS
-    part, lay = payload_part(pay, menu, pay_start)
+    part, lay = payload_part(pay, menu, pay_start, hw=hw)
     total = pay_start + lay['blocks']
     ami_start = ami_blocks = 0
     if amiga:
@@ -354,15 +398,20 @@ def main(argv):
         i = argv.index('--menu')
         menu = rd(argv[i + 1])
         del argv[i:i + 2]
+    hw = b''
+    if '--hwtest' in argv:
+        i = argv.index('--hwtest')
+        hw = rd(argv[i + 1])
+        del argv[i:i + 2]
     profile_always = '--profile-always' in argv
     argv = [a for a in argv if a not in ('--release', '--profile-always')]
     driver, s1p, s2p, cartp, ksp, alloc_s, out = argv[1:8]
     amiga = argv[8] if len(argv) > 8 and argv[8] else None
     img, lay = build_image(driver, rd(s1p), rd(s2p), rd(cartp), rd(ksp), int(alloc_s, 0), out, amiga, release,
-                           menu, profile_always)
-    print('image %s: %d blocks (%.1f MB); HFS %d+%d; payload LBA %d, %d blocks, %d bytes; cart %d bytes at +%#x, ks at +%#x; menu module LBA %d, %d blocks; report table LBA %d; settings LBA %d%s'
+                           menu, profile_always, hw=hw)
+    print('image %s: %d blocks (%.1f MB); HFS %d+%d; payload LBA %d, %d blocks, %d bytes; cart %d bytes at +%#x, ks at +%#x; menu module LBA %d, %d blocks; hwtest LBA %d, %d bytes; scratch LBA %d; report table LBA %d; settings LBA %d%s'
           % (out, lay['total'], lay['total'] * B / 1048576, HFS_START, HFS_BLOCKS, lay['start'], lay['pay_blocks'], lay['file_len'],
-             lay['cart_len'], lay['cart_off'], lay['ks_off'], lay['mod'], lay['mod_blocks'], lay['rpt'], lay['cfg'],
+             lay['cart_len'], lay['cart_off'], lay['ks_off'], lay['mod'], lay['mod_blocks'], lay['hw'], lay['hw_len'], lay['scratch'], lay['rpt'], lay['cfg'],
              ('; AOS31_FFS partition LBA %d, %d blocks' % (lay['ami_start'], lay['ami_blocks'])) if amiga else ''))
 
 
