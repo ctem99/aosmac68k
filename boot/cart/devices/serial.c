@@ -251,7 +251,13 @@ int macser_irq(int ipl)
 	*un[0].ctl = 3; ip = *un[0].ctl;
 	for (k = 0; k < 2; k++) {
 		if (((ip >> (k ? 0 : 3)) & 7) && !un[k].on) { wreg(&un[k], 1, 0x00); *un[k].ctl = 0x10; *un[k].ctl = 0x30; (void)*un[k].dat; }
-		if (un[k].paula && ((ip >> (k ? 0 : 3)) & 2)) { *un[k].ctl = 0x28; ps_tbe(); }   /* Tx empty: reset Tx IP */
+		/* Tx empty: reset Tx IP. Also when RR3 does not show it but RR0 has the Tx buffer empty: qemu
+		 * (hw/char/escc.c set_txint) enters TXINTA in RR3 only when WR1 enabled the Tx interrupt at the
+		 * time the buffer emptied, yet raises the line for a Tx IP set before WR1 enabled it; RR3 then
+		 * stayed clear, the IP was never reset, and the interrupt came back at once for ever (Gloom
+		 * AGA sets SERPER at start: the game never got the CPU). On the Z85C30 the reset is a no-op
+		 * without a Tx IP. */
+		if (un[k].paula && (((ip >> (k ? 0 : 3)) & 2) || (*un[k].ctl & 4))) { *un[k].ctl = 0x28; ps_tbe(); }
 	}
 	if (++irq_tick > SCC_STORM && !storm) { storm = 1; wreg(&un[0], 9, 0x00); }
 	/* reset highest IUS, through both channels: qemu (hw/char/escc.c escc_update_irq) drives one line
