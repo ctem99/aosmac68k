@@ -41,6 +41,7 @@ volatile u16 *cw = (volatile u16 *)0x00DFF000;
  * a ColdReboot (cart_state) starts again from the real addresses, with the MMU off. */
 volatile u8 *ciaa_p = (volatile u8 *)0x00BFE001, *ciab_p = (volatile u8 *)0x00BFD000;
 static volatile u32 *pte_ciaa, *pte_ciab, *pte_vbr;
+extern u8 cia_none_page[];                        /* link.ld: RAM behind $BFF000 (mmu_enable) */
 #ifdef AKIKO
 void akiko_init(volatile u32 *pte);           /* akiko.c: Akiko register trace, test builds */
 int akiko_fault(u32 frame, u32 fa, u16 ssw);
@@ -813,6 +814,14 @@ int mmu_enable(void)
 	*pte_custom = PTE_CUS_WP;                        /* custom page: write protected */
 	pte_ciaa = mmu_pte(0x00BFE000); *pte_ciaa |= MM_WP;   /* CIA pages: write protected (cia_write) */
 	pte_ciab = mmu_pte(0x00BFD000); *pte_ciab |= MM_WP;
+	/* $BFF000-$BFFFFF: neither CIA decodes it (Amiga Hardware Reference Manual, appendix F: CIA-A is
+	 * selected while A12 is low, CIA-B while A13 is low), so nothing is trapped there; it is plain RAM
+	 * instead of the read-only zero page, since a program's supervisor stack can reach it (Turrican 3
+	 * under WHDLoad 18.2: SSP $BFF008), and an exception frame stacked into a write-protected page
+	 * halts the CPU (M68040 User's Manual, access error exception: a fault while
+	 * its frame is stacked is a double bus fault) */
+	for (i = 0; i < 1024; i++) ((volatile u32 *)cia_none_page)[i] = 0;
+	*mmu_pte(0x00BFF000) = mm_phys(r, (u32)cia_none_page) | pg_ram;
 	pte_low = mmu_pte(0); *pte_low |= MM_WP;          /* page 0: write protected (vbr.c vbr_guard_low; low_free) */
 #ifdef AKIKO
 	akiko_init(mmu_pte(0x00B80000));                 /* akiko.c, test builds */

@@ -9,6 +9,7 @@ SECTIONS {
   cart_copy = ALIGN(cart_end, 16);   /* link.ld */
   blog_buf = ALIGN(cart_copy + (cart_data_end - cart_data), 16);
   crash_buf = ALIGN(blog_buf + 32768, 16);   /* link.ld */
+  cia_none_page = ALIGN(crash_buf + 16448, 4096);   /* link.ld */
   . = 0x00F80000;
   .rom : { ks.o(.data) }
   /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }

@@ -576,7 +576,10 @@ bench):
   view there, and the next ColdReboot no longer found the cartridge.
 - Every other page below 16 MB maps the zero page: it reads as 0, and the full tables make it read
   only; the cartridge drops writes to it (cart/chip.c). Kickstart's probes of the Gayle, clock and
-  autoconfig addresses read zeros there, as before.
+  autoconfig addresses read zeros there, as before. Exception: $BFF000-$BFFFFF, which neither CIA
+  decodes (CIA-A is selected while A12 is low, CIA-B while A13 is low), is a page of RAM in the block
+  (cart/link.ld cia_none_page): a supervisor stack that reaches it (Turrican 3 under WHDLoad 18.2,
+  SSP $BFF008) takes exception frames there.
 - The cold start: stage 2 builds the layout record (handoff page $F7FC00) and the boot tables, and
   takeover copies cartridge, tables, handoff page and Kickstart into the block (the payload buffer
   first moves out of the way when it overlaps the block), switches translation on from the handoff
