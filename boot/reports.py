@@ -3,20 +3,23 @@
 BlueSCSI image file on the host, without mounting it: the report table (report.h) in the block before
 the boot settings block of the AOS31_Payload partition, then the reserved files at the blocks it names.
 
-usage: python3 -I reports.py <image> [--list] [--show NAME] [--crash] [--dump NAME] [--extract DIR]
+usage: python3 -I reports.py <image> [--list] [--show NAME] [--crash] [--dump NAME] [--extract DIR] [--summary]
   --list         the reserved files (default when nothing else is asked)
+  --summary      the item lines (PASS / FAIL / CHECK, measured value, expected range) of Full check.txt
+                 (Mac part, AmigaOS part) and Hardware test.txt, with their counts
   --show NAME    the text of a report file (CR line ends as LF, padding removed)
   --crash        the crash report entries, oldest first, with their dump records decoded
   --dump NAME    the records of a .bin file
   --extract DIR  every file into DIR (text with LF line ends, .bin as stored)
 Exit status: 0, or 2 when the image has no report table.
 """
-import os, struct, sys
+import os, re, struct, sys
 
 B = 512
 KINDS = {1: 'Mac profile (level 1)', 2: 'Mac profile dump (level 1)', 3: 'crash report (level 2)',
          4: 'crash dump (level 2)', 5: 'diagnostics (level 2)', 6: 'diagnostics dump (level 2)',
-         7: 'snapshot (level 3)'}
+         7: 'snapshot (level 3)', 8: 'full check (Mac part, AmigaOS part)', 9: 'hardware test'}
+STATUS = ('PASS  ', 'FAIL  ', 'CHECK ')
 
 
 def table(img):
@@ -32,7 +35,7 @@ def table(img):
                 if w[0] != 0x52505454 or w[127] != (~sum(w[:127])) & 0xFFFFFFFF:
                     return None, 0
                 ents = []
-                for i in range(min(w[2], 8)):
+                for i in range(min(w[2], 9)):
                     r = t[32 + 48 * i:80 + 48 * i]
                     lba, blocks, slots, kind = struct.unpack('>4I', r[:16])
                     ents.append(dict(name=r[16:48].split(b'\0')[0].decode('mac_roman'), lba=lba, blocks=blocks, slots=slots, kind=kind))
@@ -95,6 +98,30 @@ def show_dump(tag, d):
     return '%s: %d bytes' % (tag, len(d))
 
 
+def summary(img, ents):
+    """the item lines of the Full Check parts and the hardware test, as a table; returns the FAIL count"""
+    fails = 0
+    for kind in (8, 9):
+        e = next((e for e in ents if e['kind'] == kind), None)
+        if not e:
+            print('Not found: %s (an image older than the Full Check)' % KINDS[kind]); continue
+        for s in slots(read(img, e), e['slots']):
+            lines = text(s).split('\n')
+            title = lines[0] if lines else ''
+            items = [l for l in lines if l.startswith(STATUS)]
+            print('== %s ==' % title)
+            if not items:
+                print('\n'.join(l for l in lines[1:4] if l.strip()) or 'Not run'); print(); continue
+            print('%-6s %-38s  %-24s  %s' % ('Status', 'Item', 'Measured', 'Expected'))
+            for l in items:
+                f = re.split(r' {2,}', l[6:].strip(), maxsplit=2) + ['', '']
+                print('%-6s %-38s  %-24s  %s' % (l[:6].strip(), f[0], f[1], f[2]))
+            n = {k: sum(1 for l in items if l.startswith(k)) for k in STATUS}
+            fails += n['FAIL  ']
+            print('%d passed, %d failed, %d to check\n' % (n['PASS  '], n['FAIL  '], n['CHECK ']))
+    return fails
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0].startswith('-'):
@@ -139,6 +166,9 @@ def main():
                     while j < len(recs) and recs[j][0] == recs[k][0] and recs[k][0] not in ('REGS', 'HEAD'): j += 1
                     if j - k > 1: print('  %s: %d records, %d bytes' % (recs[k][0], j - k, sum(len(r[1]) for r in recs[k:j]))); k = j
                     else: print('  ' + show_dump(*recs[k])); k += 1
+        did = True
+    if '--summary' in opts:
+        summary(img, ents)
         did = True
     if '--extract' in opts:
         dst = opts[opts.index('--extract') + 1]

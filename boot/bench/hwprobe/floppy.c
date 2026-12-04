@@ -505,6 +505,75 @@ off:
 	w8(SW(W_PHASE), RELAX | PDIR);
 }
 
+/* VALIDATE (validate.c): controller, drive 1 lines, and with a disk the motor speed from the TACH line
+ * after SETMFM (300 rpm: the line is the index then, once a revolution; 60 pulses a revolution in GCR
+ * mode), recalibration, a seek to cylinder 79 and back, one ISM MFM capture of cylinder 0 (DD
+ * parameters); everything restored as by set_floppy. Never writes, never ejects. */
+int floppy_check(struct flck *r)
+{
+	u8 g[3], g2[3], via_a, setup0 = 0;
+	int ism0, i;
+	struct clk k;
+	mset(r, 0, sizeof *r);
+	via_a = r8(VIA1_ORA);
+	ism0 = ism_test(g);
+	if (!ism0) { sv(to_ism_sv, 0); if (!ism_test(g2)) return -1; }
+	setup0 = r8(SR_(R_SETUP));
+	w8(SW(W_MODE0), 0x00);
+	for (i = 0; i < 16; i++) prm0[i] = r8(SR_(R_PARAM));
+	sv(to_iwm_sv, 0);
+	r->swim2 = ism_test(g2);
+	if (!r->swim2) sv(to_ism_sv, 0);
+	fl_swim2 = r->swim2;
+	drive(1);
+	r->drive = rline(L_DRIVE); r->disk = r->drive && rline(L_DISKIN); r->hd = r->disk && rline(L_HD);
+	if (r->disk) {
+		u32 lt, c, cur = 0, steps;
+		u8 *b = (u8 *)AllocMem(CAP_MAX, MEMF_PUBLIC | MEMF_CLEAR), *ax = (u8 *)AllocMem(CAP_MAX, MEMF_PUBLIC | MEMF_CLEAR);
+		action(A_MOTORON);
+		for (i = 0; i < 100 && !rline(L_MOTORON); i++) Delay(1);
+		r->motor = rline(L_MOTORON);
+		if (r->motor) {
+			Delay(20);
+			action(A_SETMFM);
+			Delay(15);
+			lt = (u32)rline(L_TACHO);
+			clk_start(&k);
+			while (clk_poll(&k) < VIA_HZ) { c = (u32)rline(L_TACHO); if (c != lt) { if (c) r->edges++; lt = c; } }
+			action(A_SEEKNEG);
+			for (steps = 0; steps < 90 && !rline(L_TRACK0); steps++) {
+				action(A_STEP); spin_us(150);
+				clk_start(&k); while (rline(L_STEPPING) && clk_poll(&k) < VIA_HZ / 50) ;
+				Delay(1);
+			}
+			r->recal = rline(L_TRACK0); r->steps = steps;
+			if (r->recal) { step_to(&cur, CYLS - 1); step_to(&cur, 0); r->seek = rline(L_TRACK0); }
+			if (r->seek && b && ax) {
+				struct cap cp;
+				w8(SW(W_SETUP), 0x28);
+				w8(SW(W_MODE0), 0x00);
+				for (i = 0; i < 16; i++) w8(SW(W_PARAM), pt_dd16[i]);
+				mset(&cp, 0, sizeof cp);
+				cp.b = b; cp.ax = ax; cp.max = CAP_MAX; cp.ms = CAP_MS;
+				sv(ism_cap_sv, (u32)&cp);
+				r->bytes = cp.n;
+				for (i = 0; i < (int)cp.n; i++) if (ax[i] & 1) { r->marks++; if (b[i] == 0xA1) r->a1++; }
+			}
+		}
+		action(A_MOTOROFF);
+		if (b) FreeMem((u32)b, CAP_MAX);
+		if (ax) FreeMem((u32)ax, CAP_MAX);
+	}
+	drive(0);
+	w8(SW(W_MODE0), 0x00);
+	for (i = 0; i < 16; i++) w8(SW(W_PARAM), prm0[i]);
+	w8(SW(W_SETUP), setup0);
+	if (!ism0 && !r->swim2) sv(to_iwm_sv, 0);
+	w8(SW(W_PHASE), RELAX | PDIR);
+	w8(VIA1_ORA, (u8)((r8(VIA1_ORA) & ~HEADSEL) | (via_a & HEADSEL)));
+	return 0;
+}
+
 void set_floppy(void)
 {
 	u8 g[3], g2[3], via_a, setup0 = 0;

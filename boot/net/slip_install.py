@@ -26,7 +26,7 @@ import argparse, os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
 LHA = os.environ.get('LHA', 'lha')
-AMINET = '/Volumes/osport/resources/os/install/amigaos/aminet/'
+AMINET = '/Volumes/osport/resources/soft/amigaos/m68k/aminet/'
 MARK_B, MARK_E = ';BEGIN slip', ';END slip'
 
 def main():

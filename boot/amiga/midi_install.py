@@ -10,7 +10,7 @@ Usage: python3 -I amiga/midi_install.py work/test.hdf   (CAMD_LHA = the Aminet a
 import argparse, os, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AMINET = '/Volumes/osport/resources/os/install/amigaos/aminet/'
+AMINET = '/Volumes/osport/resources/soft/amigaos/m68k/aminet/'
 XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
 LHA = os.environ.get('LHA', 'lha')
 

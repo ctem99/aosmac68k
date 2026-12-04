@@ -227,7 +227,7 @@ def scan_own(out, layout, work):
 
 def build_cd(out, build, ks, systems, work, adfs=None, images=None, installer=None, pre=None, autorun=None):
     """the CD image at out. build: a release build directory (macdrv.bin, stage1.bin, stage2.bin, cart.bin,
-    bootmenu.mod, alloc.txt, p96/Mac.card); ks: the Kickstart ROM file; systems: keys of SYSTEMS in partition
+    bootmenu.mod, alloc.txt, p96/Mac.card, hwtest/hwtest.img when built); ks: the Kickstart ROM file; systems: keys of SYSTEMS in partition
     order; images: {key: volume image} for the systems not built from ADFs; adfs: the ADF drawer for wb31 (and
     the install system); installer: the installer program or None. Returns the layout."""
     images = images or {}
@@ -236,12 +236,14 @@ def build_cd(out, build, ks, systems, work, adfs=None, images=None, installer=No
     drv = rd(os.path.join(build, 'macdrv.bin'))
     s1, s2, cart = rd(os.path.join(build, 'stage1.bin')), rd(os.path.join(build, 'stage2.bin')), rd(os.path.join(build, 'cart.bin'))
     menu = rd(os.path.join(build, 'bootmenu.mod'))
+    hwp = os.path.join(build, 'hwtest', 'hwtest.img')
+    hw = rd(hwp) if os.path.exists(hwp) else b''
     alloc = int(open(os.path.join(build, 'alloc.txt')).read().strip(), 0)
     ksd = rd(ks)
     assert len(drv) <= CDB, 'driver larger than one 2048-byte block'
 
     # the Mac part of an installed disk: the boot image of mkimage.py without an Amiga partition
-    macboot, _ = MK.build_image(os.path.join(build, 'macdrv.bin'), s1, s2, cart, ksd, alloc, release=True, menu=menu)
+    macboot, _ = MK.build_image(os.path.join(build, 'macdrv.bin'), s1, s2, cart, ksd, alloc, release=True, menu=menu, hw=hw)
 
     # systems, full size first, then repacked
     wb31 = wb31_from_image(images['wb31'], work, build) if images.get('wb31') else make_wb31(adfs, work, build, pre or PRE)
@@ -265,8 +267,8 @@ def build_cd(out, build, ks, systems, work, adfs=None, images=None, installer=No
     # partition starts (512-byte blocks, multiples of 4)
     hfs_start = HFS_AT * 4
     pay_start = hfs_start + MK.HFS_BLOCKS
-    pay, cart_off, ks_off = MK.payload(bytearray(s2), cart, ksd, alloc)
-    part, lay = MK.payload_part(pay, menu, pay_start, end_align=ALIGN)
+    pay, cart_off, ks_off = MK.payload(bytearray(s2), cart, ksd, alloc, hw)
+    part, lay = MK.payload_part(pay, menu, pay_start, end_align=ALIGN, hw=hw)
     inst_start = pay_start + lay['blocks']
     # the install system needs the system starts (Systems file) before it is repacked; its size is that of the
     # Workbench 3.1 system plus the drawer Install: it is built, repacked, and the others follow it

@@ -13,9 +13,10 @@ SECTIONS {
   /* crash report record (crash.c struct crec: 64-byte head, 8 KB text, 8 KB dump): outside the image,
    * so a ColdReboot or a dead-end alert's reset keeps a record that is still to be written */
   crash_buf = ALIGN(blog_buf + 32768, 16);
-  ASSERT(crash_buf + 16448 <= 0x00F4E000, "no room for the crash report record")
+  ASSERT(crash_buf + 16448 <= 0x00F4DC00, "no room for the crash report record")
+  /* $F4DC00-$F4DFFF: the Mac ROM's exception vectors (../memmap.h MM_ROMVEC, stage2.S takeover) */
   /* RAM behind $BFF000, the page of the CIA area that neither CIA decodes (cart/chip.c mmu_enable) */
   cia_none_page = ALIGN(crash_buf + 16448, 4096);
-  ASSERT(cia_none_page + 4096 <= 0x00F4E000, "no room for the page at $BFF000")
+  ASSERT(cia_none_page + 4096 <= 0x00F4DC00, "no room for the page at $BFF000")
   /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }
 }

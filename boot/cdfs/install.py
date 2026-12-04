@@ -35,7 +35,7 @@ Usage: python3 -I install.py work/test.hdf   (AMICDROM_LHA, CDVDFS_LHA = the Ami
 import os, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AMINET = '/Volumes/osport/resources/os/install/amigaos/aminet/'
+AMINET = '/Volumes/osport/resources/soft/amigaos/m68k/aminet/'
 AMICDROM_LHA = os.environ.get('AMICDROM_LHA', AMINET + 'AmiCDROM-1.15.lha')
 CDVDFS_LHA = os.environ.get('CDVDFS_LHA', AMINET + 'CDVDFS-1.10-AmigaOS.lha')
 XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
