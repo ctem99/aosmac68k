@@ -46,6 +46,7 @@ def parse_icon(d):
     if select: p = image_end(p)
     def string(q):
         n = struct.unpack_from('>I', d, q)[0]
+        if q + 4 + n > len(d): raise ValueError('string past the end of the icon')
         return d[q + 4:q + 4 + n].split(b'\0')[0].decode('latin-1'), q + 4 + n
     tool = ''
     if dtool: tool, p = string(p)
@@ -99,7 +100,11 @@ def icons(hdf, t):
             f = os.path.join(t, 'i%d' % (i + k))
             if not os.path.exists(f): continue
             d = open(f, 'rb').read()
-            info = parse_icon(d)
+            try:
+                info = parse_icon(d)
+            except (struct.error, ValueError):
+                print('  %s: not read (icon layout outside workbench/workbench.h DiskObject)' % p)
+                continue
             if not info or os.path.basename(info['tool'].replace(':', '/')).lower() != 'whdload': continue
             have = [s.split('=')[0].strip().lower() for s in info['types']]
             add = [o for o in TOOLTYPES if o.lower() not in have]
