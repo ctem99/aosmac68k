@@ -402,12 +402,13 @@ files), macfs/handler.c the packet side, macfs/libc.c the C library subset the p
   the metadata files' protection bits and comments) and against fstool. Rounds run with fstool on the
   host: 120 (3000 to 5000 operations each on volumes of 3, 4, 10 and 40 MB; the small ones run full some
   hundred times a round), every one clean. Rounds run in qemu with bench/fstest: 4 of 3000 operations on
-  10 MB and 4 of 4000 operations on 4 MB (500 to 660 writes into a full volume each), every one clean and
-  with the same file and byte counts as the host's round of the same seed; the suite's macvol adds 600.
+  10 MB, 2 more of 3000 after the last change, and 5 of 4000 operations on 4 MB (500 to 660 writes into a
+  full volume each), every one clean and with the same file and byte counts as the host's round of the
+  same seed; the suite's macvol adds 600.
 - Read test: images made by hdiutil (ISO 9660 with Joliet; HFS+ with a partition map, bare and journaled,
   HFSX; an HFS+ and ISO 9660 hybrid) and by xorriso (ISO 9660 level 1, Rock Ridge, Rock Ridge with
   Joliet, Joliet, a symbolic link) from one tree, every name, size and CRC-32 equal to the tree's, the
-  resource fork included on HFS+; 27 disc images of the resource folders (AmigaOS 3.2 to 4.1, AROS, CD32
+  resource fork included on HFS+; 26 disc images of the resource folders (AmigaOS 3.2 to 4.1, AROS, CD32
   titles, Mac OS 7.6 to 8.6 HFS discs and hybrids) read in full without an error.
 - Speed against AmiCDROM 1.15 in qemu (-kernel bench, the same images, bench/fstest; two runs each):
 
