@@ -28,7 +28,7 @@ code, boot to the CD's DH0 9 s in both.
 `python3 -I diskimage/install.py <hdf>` (after cdfs/install.py) installs diskimage.device 52.35 (Aminet
 disk/misc/diskimage.m68k-aos.tar.bz2): DEVS:diskimage.device and plugins, LIBS:z.library and
 bzip2.library, C:MountDiskImage and C:MountHDF, and two entries mounted at boot, empty until an image is
-inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images with AmiCDROM).
+inserted: IDF0: (unit 0, floppy-sized FFS images) and ICD0: (unit 4, CD images with the filesystem handler).
 
     MountDiskImage DRIVE IDF0: Work:disk.adf
     MountHDF UNIT 8 HDF Work:partition.hdf      (mounts IHD8:, geometry from the file size)

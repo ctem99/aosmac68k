@@ -7,9 +7,10 @@ volume can be used as drives:
   LIBS:z.library, LIBS:bzip2.library                compressed images (.adz, .gz, .bz2)
   C:MountDiskImage, C:MountHDF                      insert/eject an image; mount a single-partition .hdf
   DEVS:DOSDrivers/IDF0 (+ .info)                    unit 0: floppy-sized images (.adf), FFS
-  DEVS:DOSDrivers/ICD0 (+ .info)                    unit 4: CD images (.iso), AmiCDROM of
-                                                    cdfs/install.py (L:cdrom-handler; if that is
-                                                    missing, L:CacheCDFS / L:CDFileSystem)
+  DEVS:DOSDrivers/ICD0 (+ .info)                    unit 4: CD images (.iso), the filesystem of
+                                                    cdfs/install.py (L:MacFileSystem; if that is
+                                                    missing, L:cdrom-handler, L:CacheCDFS or
+                                                    L:CDFileSystem)
 Not installed: DiskImageGUI (needs ReAction/ClassAct, screennotify.library, titlebar.image), the
 ENVARC:DiskImage unit prefs and the DMG plugin's expat.library.
 The archive's IDF0/ICD0 entries take Device and Unit from their icons' tooltypes; here they are lines of
@@ -39,6 +40,8 @@ def icd0(fs):
     base = [('FileSystem', 'L:' + fs), ('Device', 'diskimage.device'), ('Unit', '4'), ('Flags', '0'),
             ('Surfaces', '1'), ('BlocksPerTrack', '1'), ('Reserved', '0'), ('LowCyl', '0'), ('HighCyl', '0'),
             ('Buffers', '5'), ('BufMemType', '0'), ('GlobVec', '-1'), ('Activate', '1')]
+    if fs == 'MacFileSystem':
+        return base + [('StackSize', '8192'), ('Priority', '5'), ('DosType', '0x4D414300'), ('Control', '"LOWER"')]
     if fs == 'CacheCDFS':
         return base + [('StackSize', '8192'), ('Priority', '10'), ('DosType', '0x43443031'), ('Control', '"MD=0 LC=1 DC=8"')]
     return base + [('StackSize', '4096'), ('Priority', '10'), ('DosType', '0x43443031')]
@@ -76,7 +79,7 @@ def main():
         put(os.path.join(s, 'C', f), 'C/' + f)
     put(tmp('IDF0', entry_text(IDF0)), 'DEVS/DOSDrivers/IDF0')
     put(icon, 'DEVS/DOSDrivers/IDF0.info')
-    fs = next((f for f in ('cdrom-handler', 'CacheCDFS', 'CDFileSystem') if x('list', 'L/' + f, ok=True)), None)
+    fs = next((f for f in ('MacFileSystem', 'cdrom-handler', 'CacheCDFS', 'CDFileSystem') if x('list', 'L/' + f, ok=True)), None)
     if fs:
         put(tmp('ICD0', entry_text(icd0(fs))), 'DEVS/DOSDrivers/ICD0')
         put(icon, 'DEVS/DOSDrivers/ICD0.info')

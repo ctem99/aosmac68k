@@ -109,7 +109,7 @@ def add_tools(img, build, wb31):
     sh(PY + [os.path.join(HERE, 'p96', 'install.py'), img], env={'MAC_CARD': os.path.join(build, 'p96', 'Mac.card')})
     sh(PY + [os.path.join(HERE, 'amiga', 'install.py'), img])
     if wb31:
-        sh(PY + [os.path.join(HERE, 'cdfs', 'install.py'), img])
+        sh(PY + [os.path.join(HERE, 'cdfs', 'install.py'), img, '--handler', os.path.join(build, 'macfs', 'MacFileSystem')])
         sh(PY + [os.path.join(HERE, 'diskimage', 'install.py'), img])
 
 

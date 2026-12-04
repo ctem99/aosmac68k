@@ -10,9 +10,10 @@
  *    when the status phase starts, so the FIFO is drained after every interrupt in data-in.
  * Selection is "select without ATN" (no IDENTIFY), so targets never disconnect mid-command.
  *
- * Exec side: units 0-6 = SCSI IDs, unit 7 = first CD-ROM drive, units 8-15 = Mac HFS volumes (read-only
- * partition views, see make_pm); CMD_READ/CMD_WRITE (+TD_READ64/
- * TD_WRITE64 below 4 GB) in units of the drive's logical block size, TD_GETGEOMETRY, HD_SCSICMD,
+ * Exec side: units 0-6 = SCSI IDs, unit 7 = first CD-ROM drive, units 8-15 = Mac HFS and HFS+ volumes
+ * (partition views, see make_pm; writes only inside the volume); CMD_READ/CMD_WRITE and TD_READ64/
+ * TD_WRITE64 (high part of the byte offset in io_Actual, up to 2 TB) in units of the drive's logical
+ * block size, TD_GETGEOMETRY, HD_SCSICMD,
  * TD_CHANGENUM/TD_CHANGESTATE/TD_PROTSTATUS/TD_EJECT, TD_ADDCHANGEINT/
  * TD_REMCHANGEINT, and the usual no-op trackdisk commands. Requests run in the device task, one bus
  * command at a time under a SignalSemaphore. CD-ROM units are never mounted as AmigaDOS volumes.
@@ -693,18 +694,21 @@ static void perform(u32 io)
 	switch (cmd) {
 	case 2: case 3:                                   /* CMD_READ, CMD_WRITE */
 	case 24: case 25: {                               /* TD_READ64, TD_WRITE64 (high word in io_Actual) */
-		u32 m = u->bsize - 1;
-		if ((cmd >= 24 && IO_ACTUAL(io)) || ((IO_OFFSET(io) | IO_LENGTH(io)) & 511)) { err = 26 /* TDERR_SeekError */; break; }
-		if ((cmd == 3 || cmd == 25) && (u->type == 5 || u->macpart)) { err = 28 /* TDERR_WriteProt */; break; }
+		u32 m = u->bsize - 1, hi = cmd >= 24 ? IO_ACTUAL(io) : 0, b512 = (IO_OFFSET(io) >> 9) | (hi << 23), wr = cmd == 3 || cmd == 25;
+		if ((hi >> 9) || ((IO_OFFSET(io) | IO_LENGTH(io)) & 511)) { err = 26 /* TDERR_SeekError */; break; }
+		/* a Mac partition unit takes writes inside its volume only, and never to block 1, which it shows
+		 * as a partition map (make_pm) */
+		if (wr && (u->type == 5 || (u->macpart && (b512 < 2 || b512 < u->hstart || (IO_LENGTH(io) >> 9) > u->hcount ||
+		    b512 - u->hstart > u->hcount - (IO_LENGTH(io) >> 9))))) { err = 28 /* TDERR_WriteProt */; break; }
 		if (u->removable && !u->media) check_media(u);
 		if (u->removable && !u->media) { err = 29 /* TDERR_DiskChanged */; break; }
 		if ((IO_OFFSET(io) | IO_LENGTH(io)) & m) {
 			/* 512-byte blocks on a drive with larger blocks: an AmigaDOS partition there */
-			err = rw512(u, cmd == 3 || cmd == 25, IO_OFFSET(io) >> 9, IO_LENGTH(io) >> 9, (u8 *)IO_DATA(io), &act);
+			err = rw512(u, (int)wr, b512, IO_LENGTH(io) >> 9, (u8 *)IO_DATA(io), &act);
 			break;
 		}
 		{
-			u32 lba = IO_OFFSET(io) >> u->bshift, n = IO_LENGTH(io) >> u->bshift, have = n;
+			u32 lba = b512 >> (u->bshift - 9), n = IO_LENGTH(io) >> u->bshift, have = n;
 			/* CD-ROM: blocks past the end of the disc read as zeros. CD filesystems read ahead in
 			 * fixed chunks (CDVDFS 1.10 cdrom.c Read_Chunk: 16 blocks = 32 KB at a time) and fail
 			 * the whole chunk when the drive rejects a READ that runs past the last block (sense
@@ -718,8 +722,8 @@ static void perform(u32 io)
 				for (i = 0; i < ((n - have) << u->bshift); i++) z[i] = 0;
 				act = (n - have) << u->bshift;
 			}
-			if (have) err = rw_unit(u, cmd == 3 || cmd == 25, lba, have, (u8 *)IO_DATA(io), &act);
-			if (!err && (cmd == 2 || cmd == 24)) patch_map(u, IO_OFFSET(io), IO_LENGTH(io), (u8 *)IO_DATA(io));
+			if (have) err = rw_unit(u, (int)wr, lba, have, (u8 *)IO_DATA(io), &act);
+			if (!err && !wr && !hi) patch_map(u, IO_OFFSET(io), IO_LENGTH(io), (u8 *)IO_DATA(io));
 		}
 		break;
 	}
@@ -748,7 +752,7 @@ static void perform(u32 io)
 		u8 st = 0xff, fl, sense[18], *sb = 0;
 		int r;
 		if (!sc || IO_LENGTH(io) < 30 || (clen = W16(sc + 16)) == 0 || clen > 16) { err = -4 /* IOERR_BADLENGTH */; break; }
-		if (u->macpart) { err = -3 /* IOERR_NOCMD */; break; }   /* read-only view of a disk: no raw commands */
+		if (u->macpart) { err = -3 /* IOERR_NOCMD */; break; }   /* the view of one volume of a disk: no raw commands */
 		fl = B8(sc + 20);
 		slen = W16(sc + 26);
 		if (slen > 255) slen = 255;
@@ -804,7 +808,7 @@ static void perform(u32 io)
 		check_media(u);
 		act = (u->removable && !u->media) ? 1 : 0;
 		break;
-	case 15: act = (u->type == 5 || u->macpart) ? 1 : 0; break;   /* TD_PROTSTATUS: CD-ROM, Mac partition units */
+	case 15: act = u->type == 5 ? 1 : 0; break;       /* TD_PROTSTATUS: a CD-ROM is write protected */
 	case 17:                                          /* TD_EJECT: io_Length != 0 eject, 0 load (START STOP UNIT LoEj) */
 		if (u->removable) {
 			u8 cdb[6] = { 0x1B, 0, 0, 0, 0, 0 }, st;
@@ -926,8 +930,9 @@ static int mount_part1(int id, u32 start, u32 count, u32 dostype, int n)
 	return dn && cd;
 }
 
-/* Mac partition unit 8 + k for the k-th HFS volume found at boot: an Apple_HFS partition of a disk's
- * partition map, or a disk that is one bare HFS volume (master directory block 'BD' at block 2). */
+/* Mac partition unit 8 + k for the k-th Mac volume found at boot: an Apple_HFS or Apple_HFSX partition of
+ * a disk's partition map, or a disk that is one bare volume. Block 2 of the volume holds the HFS master
+ * directory block ('BD') or the HFS+ volume header ('H+', 'HX': Apple TN1150). */
 static void add_macpart(int id, u32 start, u32 count)
 {
 	struct unit *p, *d = &devb->u[id];
@@ -935,16 +940,16 @@ static void add_macpart(int id, u32 start, u32 count)
 	u8 mdb[512];
 	u32 a = 0;
 	if (devb->nmac >= NMACPART) return;
-	if (rw_blocks(id, 0, start + 2, 1, mdb, &a) || mdb[0] != 'B' || mdb[1] != 'D') return;
+	if (rw_blocks(id, 0, start + 2, 1, mdb, &a) || !((mdb[0] == 'B' && mdb[1] == 'D') || (mdb[0] == 'H' && (mdb[1] == '+' || mdb[1] == 'X')))) return;
 	p = &devb->u[8 + devb->nmac];
 	p->id = (s8)id; p->present = 1; p->type = 0; p->removable = 0; p->media = 1;
 	p->bsize = 512; p->bshift = 9; p->blocks = d->blocks; p->start = 0;
 	p->hstart = start; p->hcount = count; p->macpart = 1;
-	for (i = 0; i < 27 && mdb[36 + 1 + i] && i < mdb[36]; i++)        /* drVN: Pascal string at +36 */
+	for (i = 0; mdb[0] == 'B' && i < 27 && mdb[36 + 1 + i] && i < mdb[36]; i++)   /* drVN: Pascal string at +36 */
 		p->vendor[i] = (char)((mdb[37 + i] >= 32 && mdb[37 + i] < 127) ? mdb[37 + i] : '?');
 	p->vendor[i] = 0;
-	puts_("[scsi] unit "); hex(8 + devb->nmac, 2); puts_(" = HFS volume '"); puts_(p->vendor); puts_("' on id ");
-	hex((u32)id, 1); puts_(" start "); hex(start, 8); puts_(" "); hex(count, 8); puts_(" blocks (read only)\n");
+	puts_("[scsi] unit "); hex(8 + devb->nmac, 2); puts_(mdb[0] == 'B' ? " = HFS volume '" : " = HFS+ volume '"); puts_(p->vendor); puts_("' on id ");
+	hex((u32)id, 1); puts_(" start "); hex(start, 8); puts_(" "); hex(count, 8); puts_(" blocks\n");
 	devb->nmac++;
 }
 
@@ -1059,8 +1064,8 @@ void scsi_init(void)
 				for (j = 0; j < sizeof want; j++) if (blk[48 + j] != (u8)want[j]) { match = 0; break; }
 				if (!match) {
 					static const char hfs[] = "Apple_HFS";
-					for (j = 0; j < sizeof hfs; j++) if (blk[48 + j] != (u8)hfs[j]) break;
-					if (j == sizeof hfs && u->type == 0 && u->bsize == 512) add_macpart((int)i, st, cnt);
+					for (j = 0; j < sizeof hfs - 1; j++) if (blk[48 + j] != (u8)hfs[j]) break;
+					if (j == sizeof hfs - 1 && (!blk[57] || (blk[57] == 'X' && !blk[58])) && u->type == 0 && u->bsize == 512) add_macpart((int)i, st, cnt);
 					continue;
 				}
 				a2 = 0;
@@ -1071,7 +1076,7 @@ void scsi_init(void)
 			}
 		} else if (u->type == 5) {
 			continue;                                     /* a CD for a CD filesystem (unit 7) */
-		} else if (rw_blocks((int)i, 0, 2, 1, blk, &act) == 0 && blk[0] == 'B' && blk[1] == 'D') {
+		} else if (rw_blocks((int)i, 0, 2, 1, blk, &act) == 0 && ((blk[0] == 'B' && blk[1] == 'D') || (blk[0] == 'H' && (blk[1] == '+' || blk[1] == 'X')))) {
 			add_macpart((int)i, 0, u->blocks);
 		} else {
 			rw_blocks((int)i, 0, 0, 1, blk, &act);

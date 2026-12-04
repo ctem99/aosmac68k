@@ -45,3 +45,6 @@ RTGINFO
 [fdhw]
 [fdtest]
 [cputest]
+[fs]
+fstest
+fstool

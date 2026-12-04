@@ -44,6 +44,12 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
              writes); then C:Floppy, bench/fdtest (trackdisk.device commands, DOS on DF1:), the disk
              written back to its file, Floppy ... BOOT: the kept image boots after the ColdReboot
+  cdfs       bench: CD0: on the filesystem handler (macfs/): an ISO 9660 disc with Joliet names made by
+             hdiutil read in full (bench/fstest TREE, checksums against the host's tree), a second disc and
+             an HFS disc after medium changes, a Mac volume read and its write refused without WRITE
+  macvol     bench: an HFS+ volume made by hdiutil read with its resource fork; an HFS volume with the WRITE
+             option: Copy ALL CLONE both ways, Protect, Filenote, Rename, 600 random operations
+             (bench/fstest STRESS); fsck_hfs, hfsutils and macfs/host/fstool on the image afterwards
   ghost      rom: faked capabilities (no serial port, no video chip; make S2FLAGS=-DCAPS_FAKE=...):
              Serial Options... ghosted, Picasso96 Enabled ghosted and its click refused, Disabled applied
   fullcheck  rom: Early Startup Control, Full Check..., Restart: the Mac restarts, the Mac part runs before
@@ -96,7 +102,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   cpu        bench: bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a
              format error, vectors written at VBR, a program's own level-4 autovector
 """
-import argparse, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
+import argparse, random, unicodedata, zlib, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOOT = os.path.dirname(HERE)
@@ -1466,6 +1472,187 @@ def t_cpumenu(args, d):
 
 
 # ---- install CD (mkcd.py, amiga/installer.c)
+# ---- filesystem handler for Mac and CD volumes (macfs/, bench/fstest)
+def fs_make_tree(root, seed, many=40):
+    """a test tree with deterministic content: sizes around the 2048-byte sector, long and accented names,
+    a directory deeper than the eight levels of ISO 9660, a file with a resource fork, type and creator"""
+    rnd = random.Random(seed)
+    def put(rel, size):
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as f: f.write(rnd.randbytes(size))
+        return p
+    for name, size in (('empty', 0), ('one', 1), ('s2047.bin', 2047), ('s2048.bin', 2048), ('s2049.bin', 2049),
+                       ('Read Me', 70000), ('big.dat', (1 << 20) + 123)):
+        put(name, size)
+    put('Drawer/Sub/Deeper/Deepest/leaf.txt', 5000)
+    put('Drawer/A name of more than thirty-one characters.text', 4321)
+    put('Drawer/MixedCase.Info', 999)
+    put('Drawer/café über Ä', 777)
+    put('Drawer/' + 'L' * 59 + '.long', 1500)             # 64 characters: the longest Joliet name
+    put('d1/d2/d3/d4/d5/d6/d7/d8/d9/deep.txt', 1234)
+    for i in range(many): put('Many/file%03d.dat' % i, 100 + i * 7)
+    os.makedirs(os.path.join(root, 'EmptyDrawer'), exist_ok=True)
+    p = put('WithFork', 12345)
+    with open(p + '/..namedfork/rsrc', 'wb') as f: f.write(rnd.randbytes(6789))
+    sh(['xattr', '-wx', 'com.apple.FinderInfo', (b'TEXTttxt' + bytes(24)).hex(), p])
+
+
+def fs_host_tree(root, forks):
+    """{path in ISO Latin-1: (type, CRC-32, size)} of a directory of the host"""
+    lat = lambda s: unicodedata.normalize('NFC', s).encode('latin-1', 'replace').decode('latin-1')
+    want = {}
+    for d, ds, fs in os.walk(root):
+        rel = os.path.relpath(d, root)
+        rel = '' if rel == '.' else rel
+        for x in ds: want[lat(os.path.join(rel, x))] = ('D', 0, 0)
+        for x in fs:
+            if x.startswith('.'): continue
+            data = open(os.path.join(d, x), 'rb').read()
+            want[lat(os.path.join(rel, x))] = ('F', zlib.crc32(data), len(data))
+            try: r = open(os.path.join(d, x, '..namedfork', 'rsrc'), 'rb').read()
+            except OSError: r = b''
+            if r and forks: want[lat(os.path.join(rel, x)) + '.rsrc'] = ('R', zlib.crc32(r), len(r))
+    return want
+
+
+def fs_listing(path, forks=True, full=False):
+    """a listing of fstest TREE: {path: (type, CRC-32, size)}, or with protection bits, date and comment"""
+    got = {}
+    for line in open(path, 'rb').read().decode('latin-1').split('\n'):
+        if len(line) < 2 or line[0] not in 'DFR' or line[1] != ' ': continue
+        t, crc, size, prot, mtime, rest = line.split(' ', 5)
+        p, comment = rest.split('\t', 1)
+        if os.path.basename(p).startswith('.') or p.split('/')[0].startswith('.'): continue
+        if t == 'R' and not forks: continue
+        got[p] = (t, int(crc, 16), int(size)) + ((int(prot, 16), int(mtime), comment) if full else ())
+    return got
+
+
+def fs_same(want, got, what):
+    diff = sorted(k for k in set(want) | set(got) if want.get(k) != got.get(k))
+    check(not diff, 'Not equal: %s (%d of %d objects, first %r: %s on the host, %s listed)' %
+          (what, len(diff), len(want), diff[0] if diff else '', want.get(diff[0]) if diff else '', got.get(diff[0]) if diff else ''))
+
+
+def fs_install(hdf, *opt):
+    sh(PY + [os.path.join(BOOT, 'cdfs', 'install.py'), hdf] + list(opt))
+
+
+def fs_args(hdf):
+    """the bench with the test volume written in place: the listings of bench/fstest are read from it afterwards"""
+    return ['-kernel', os.path.join(OUT, 'vecs.elf'), '-g', '640x480x8'] + scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False)
+
+
+def fs_get(hdf, d, name):
+    dst = os.path.join(d, name)
+    sh([XDF, hdf, 'read', name, dst])
+    return dst
+
+
+def hfs_image(path, mb, label, files=()):
+    """a bare HFS volume made with hfsutils; files: (host file, Mac path)"""
+    with open(path, 'wb') as f: f.truncate(mb << 20)
+    env = dict(os.environ, HOME=os.path.dirname(path))
+    sh(['hformat', '-l', label, path], env=env)
+    for src, dst in files: sh(['hcopy', '-r', src, dst], env=env)
+    sh(['humount'], env=env)
+
+
+def fsck_hfs(img):
+    """macOS fsck_hfs on a raw volume image, attached without mounting"""
+    out = sh(['hdiutil', 'attach', '-nomount', '-imagekey', 'diskimage-class=CRawDiskImage', img])
+    dev = out.split()[0]
+    try:
+        r = subprocess.run(['/sbin/fsck_hfs', '-fn', dev], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    finally:
+        subprocess.run(['hdiutil', 'detach', dev], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    check('appears to be OK' in r.stdout, 'Not clean: %s (fsck_hfs: %s)' % (os.path.basename(img), ' / '.join(
+        l.strip() for l in r.stdout.split('\n') if l.strip() and not l.startswith('**'))[:300]))
+
+
+def t_cdfs(args, d):
+    """CD0: on the handler of Mac and CD volumes: an ISO 9660 disc with Joliet names made by hdiutil, read in
+    full; a second disc and an HFS disc after medium changes; a Mac volume without the WRITE option"""
+    t1, t2 = os.path.join(d, 'tree1'), os.path.join(d, 'tree2')
+    fs_make_tree(t1, 1); fs_make_tree(t2, 2, many=5)
+    cd1, cd2, cd3, mac = (os.path.join(d, n) for n in ('cd1.iso', 'cd2.iso', 'cd3.hda', 'mac.hda'))
+    sh(['hdiutil', 'makehybrid', '-quiet', '-iso', '-joliet', '-iso-volume-name', 'FIRST', '-joliet-volume-name', 'First', '-o', cd1, t1])
+    sh(['hdiutil', 'makehybrid', '-quiet', '-iso', '-joliet', '-iso-volume-name', 'SECOND', '-joliet-volume-name', 'Second', '-o', cd2, t2])
+    hfs_image(cd3, 4, 'HFSDisc', [(os.path.join(t1, 'Read Me'), ':Read Me'), (os.path.join(t1, 'big.dat'), ':big.dat')])
+    hfs_image(mac, 4, 'Locked', [(os.path.join(t1, 'one'), ':one')])
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'fstest'), 'c/fstest')],
+                   ['fstest TREE CD0: SYS:cd1.txt', 'fstest TREE MAC1: SYS:mac.txt', 'fstest STRESS MAC1:x 1 5',
+                    'fstest WAIT Second: 120', 'fstest TREE Second: SYS:cd2.txt',
+                    'fstest WAIT HFSDisc: 120', 'fstest TREE HFSDisc: SYS:cd3.txt'])
+    fs_install(hdf)
+    with Q.Qemu('cdfs', d, fs_args(hdf) + scsi(2, mac, snapshot=False) + cdrom(3, cd1), bios=False, console='A') as q:
+        check(q.wait_log(r'\[fstest\] tree CD0:: \d+ objects, \d+ bytes, 0 problems', 240), 'Not read: the first disc on CD0:')
+        check(q.wait_log(r'\[fstest\] not made: MAC1:x \(error 214\)', 60), 'Not refused: a write to a Mac volume without the WRITE option')
+        q.mon.cmd('eject -f cd3'); time.sleep(1); q.mon.cmd('change cd3 %s' % cd2)
+        check(q.wait_log(r'\[fstest\] tree Second:: \d+ objects, \d+ bytes, 0 problems', 200), 'Not read: the second disc after the medium change')
+        q.mon.cmd('eject -f cd3'); time.sleep(1); q.mon.cmd('change cd3 %s' % cd3)
+        check(q.wait_log(r'\[fstest\] tree HFSDisc:: \d+ objects, \d+ bytes, 0 problems', 200), 'Not read: the HFS disc after the medium change')
+        time.sleep(2)
+        no_bad(q)
+    fs_same(fs_host_tree(t1, False), fs_listing(fs_get(hdf, d, 'cd1.txt'), False), 'the first disc (Joliet names, checksums)')
+    fs_same(fs_host_tree(t2, False), fs_listing(fs_get(hdf, d, 'cd2.txt'), False), 'the second disc')
+    h = fs_host_tree(t1, False)
+    fs_same({k: h[k] for k in ('Read Me', 'big.dat')}, {k: v for k, v in fs_listing(fs_get(hdf, d, 'cd3.txt'), False).items() if not k.startswith('Desktop')}, 'the HFS disc')
+    fs_same({'one': h['one']}, {k: v for k, v in fs_listing(fs_get(hdf, d, 'mac.txt'), False).items() if not k.startswith('Desktop')}, 'the Mac volume')
+    return '3 discs read with equal checksums (ISO 9660 with Joliet twice, HFS), medium changes followed, write refused without WRITE'
+
+
+def t_macvol(args, d):
+    """Mac volumes on the handler: an HFS+ volume made by hdiutil read with its resource fork; an HFS volume
+    with the WRITE option: Copy, Protect, Filenote, Rename, then random operations (bench/fstest STRESS); the
+    volume checked on the host by fsck_hfs, hfsutils and the handler's own volume layer (macfs/host/fstool)"""
+    tree = os.path.join(d, 'tree')
+    fs_make_tree(tree, 3)
+    hfsp, hfs = os.path.join(d, 'hfsplus.dmg'), os.path.join(d, 'hfs.hda')
+    sh(['hdiutil', 'create', '-quiet', '-srcfolder', tree, '-fs', 'HFS+', '-volname', 'Plus', '-format', 'UDRW', '-layout', 'SPUD', hfsp])
+    hfs_image(hfs, 10, 'Stress')
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'fstest'), 'c/fstest')],
+                   ['fstest TREE MAC2: SYS:hfsp.txt', 'MakeDir MAC1:cmd', 'fstest NOTIFY MAC1:cmd',
+                    'Copy SYS:C MAC1:cmd/C ALL CLONE QUIET',
+                    'Protect MAC1:cmd/C/Dir +s', 'Filenote MAC1:cmd/C/List "a comment"', 'Filenote MAC1:cmd/C/Sort "TEXT/ttxt"',
+                    'Rename MAC1:cmd/C/Type MAC1:cmd/Typ2', 'Copy MAC1:cmd/C RAM:back ALL CLONE QUIET',
+                    'Copy SYS:C/Dir MAC1:cmd/C/Sort.rsrc', 'Relabel MAC1: Changed',
+                    'fstest TREE SYS:C SYS:c.txt', 'fstest TREE RAM:back SYS:back.txt', 'fstest STRESS MAC1:stress 5 600'])
+    fs_install(hdf, '--write')
+    with Q.Qemu('macvol', d, fs_args(hdf) + scsi(2, hfs, snapshot=False) + scsi(4, hfsp), bios=False, console='A') as q:
+        check(q.wait_log(r'\[fstest\] tree MAC2:: \d+ objects, \d+ bytes, 0 problems', 240), 'Not read: the HFS+ volume')
+        m = q.wait_log(r'\[fstest\] notify (passed|FAILED)', 60)
+        check(m and m.group(1) == 'passed', 'Not notified: a write to a file, a delete in a directory (StartNotify)')
+        m = q.wait_log(r'\[fstest\] stress (passed|FAILED)', 600)
+        check(m and m.group(1) == 'passed', 'Not passed: random operations on the HFS volume (%s)' %
+              ' / '.join(re.findall(r'\[fstest\] (?:MISMATCH|not)[^\n]*', q.log())[:3]))
+        st = re.search(r'\[fstest\] stress: (\d+) operations, 0 mismatches, (\d+) files', q.log())
+        time.sleep(2)
+        no_bad(q)
+    fs_same(fs_host_tree(tree, True), fs_listing(fs_get(hdf, d, 'hfsp.txt')), 'the HFS+ volume (names, checksums, resource fork)')
+    c, back = fs_listing(fs_get(hdf, d, 'c.txt'), full=True), fs_listing(fs_get(hdf, d, 'back.txt'), full=True)
+    check('Type' in c and 'Type' not in back and len(back) == len(c) - 1, 'Not renamed: C/Type on the HFS volume')
+    for k, v in back.items():
+        w = list(c[k])
+        if k == 'Dir': w[3] |= 0x40
+        if k == 'List': w[5] = 'a comment'
+        if k == 'Sort': w[5] = 'TEXT/ttxt'
+        check(tuple(w) == v, 'Not equal after Copy CLONE to the HFS volume and back: %s (%s, %s)' % (k, tuple(w), v))
+    fsck_hfs(hfs)
+    env = dict(os.environ, HOME=d)
+    vol = sh(['hmount', hfs], env=env)
+    ls = sh(['hls', '-l', ':cmd:C'], env=env)
+    sh(['humount'], env=env)
+    check('"Changed"' in vol, 'Not renamed: the HFS volume (Relabel; %s)' % vol.strip()[:80])
+    m = re.search(r'TEXT/ttxt\s+(\d+)\s+(\d+).* Sort', ls)
+    check(m, 'Not set: type and creator of C/Sort (%s)' % ls[:200])
+    check(int(m.group(1)) == c['Dir'][2] and int(m.group(2)) == c['Sort'][2], 'Not written: the resource fork of C/Sort as Sort.rsrc (%s bytes)' % m.group(1))
+    out = sh([os.path.join(OUT, 'macfs', 'fstool'), hfs, 'check', 'stress'])
+    check('all equal' in out, 'Not equal: the stress manifest read back on the host (%s)' % out.strip()[-200:])
+    return 'HFS+ read with equal checksums and resource fork; HFS: Copy CLONE both ways equal, notification, resource fork, Relabel, %s random operations (%s files), fsck_hfs clean' % (st.group(1), st.group(2))
+
+
 VENV_PY = os.path.join(os.path.dirname(XDF), 'python')
 
 
@@ -1753,6 +1940,7 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('midi', 'rom', t_midi), ('paulaser', 'rom', t_paulaser), ('camd', 'rom', t_camd),
          ('print', 'rom', t_print), ('xfer', 'rom', t_xfer), ('slip', 'rom', t_slip),
          ('cdinstall', 'rom', t_cdinstall), ('cdgui', 'rom', t_cdgui),
+         ('cdfs', 'bench', t_cdfs), ('macvol', 'bench', t_macvol),
          ('windows', 'bench', t_windows), ('vbr0', 'bench', t_vbr0),
          ('fullcheck', 'rom', t_fullcheck), ('validate', 'rom', t_validate), ('hwtest', 'rom', t_hwtest)]
 
@@ -1777,8 +1965,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'cputest', 'shutdown', 'installer', 'wintest', 'vbrtest', 'chkautoinc-test'],
+        print('build: make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'macfs', 'macfs-host', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'cputest', 'shutdown', 'installer', 'wintest', 'vbrtest', 'chkautoinc-test'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
