@@ -1,0 +1,49 @@
+qemu 11.1.2 (hw/display/macfb.c): the DAFB video base registers set the first displayed byte of
+VRAM. DAFB_MODE_VADDR1 holds bits 20:9 of the byte offset and DAFB_MODE_VADDR2 bits 8:5 (Apple
+HardwarePrivateEqu.a DAFB_VidBaseHi/Lo; DepVideoEqu.a DAFBSetVidBaseAddr; MAME dafb.cpp m_base).
+Stock qemu keeps the writes and displays from the mode's fixed offset. With the patch, a write to
+either register moves the display to that offset, for every depth, and redraws the screen; until
+the first write the mode's offset stays in effect (the -kernel bench without the Mac ROM). Mac.card's
+SetPanning shows the bitmap in front this way (bench/p96swap). Apply with patch -p1.
+
+--- a/hw/display/macfb.c	2026-12-04 17:34:10
++++ b/hw/display/macfb.c	2026-12-04 17:34:10
+@@ -307,7 +307,18 @@
+                                              DIRTY_MEMORY_VGA);
+ 
+     ymin = -1;
+-    page = s->mode->offset;
++    /*
++     * DAFB video base: byte offset of the first displayed pixel in VRAM, bits 20:9 in
++     * DAFB_MODE_VADDR1 and bits 8:5 in DAFB_MODE_VADDR2 (Apple HardwarePrivateEqu.a
++     * DAFB_VidBaseHi/Lo, DepVideoEqu.a DAFBSetVidBaseAddr). Until the guest writes it,
++     * the mode's own offset.
++     */
++    if (s->base_written) {
++        page = ((s->regs[DAFB_MODE_VADDR1 >> 2] & 0xfff) << 9) |
++               ((s->regs[DAFB_MODE_VADDR2 >> 2] & 0xf) << 5);
++    } else {
++        page = s->mode->offset;
++    }
+     for (y = 0; y < s->height; y++, page += macfb_stride) {
+         if (macfb_check_dirty(s, snap, page, macfb_stride)) {
+             uint8_t *data_display;
+@@ -565,6 +576,8 @@
+     case DAFB_MODE_VADDR1:
+     case DAFB_MODE_VADDR2:
+         s->regs[addr >> 2] = val;
++        s->base_written = true;
++        macfb_invalidate_display(s);
+         break;
+     case DAFB_MODE_CTRL1 ... DAFB_MODE_CTRL1 + 3:
+     case DAFB_MODE_CTRL2 ... DAFB_MODE_CTRL2 + 3:
+--- a/include/hw/display/macfb.h	2026-12-04 17:34:10
++++ b/include/hw/display/macfb.h	2026-12-04 17:34:10
+@@ -67,6 +67,7 @@
+ 
+     uint32_t regs[MACFB_NUM_REGS];
+     const MacFbMode *mode;
++    bool base_written;          /* DAFB video base set by the guest (VADDR1/VADDR2) */
+ 
+     QEMUTimer *vbl_timer;
+     qemu_irq irq;

@@ -1394,10 +1394,16 @@ void vecs_init(void)
 	 * loads it itself (clut_own, clut_load()). Not only the loader's CLUT: after a ColdReboot (Early
 	 * Startup Control "Use", chip set AGA -> ECS/OCS) the DAFB still held the AGA session's own palette,
 	 * so the ECS/OCS renderer's RGB332 pixels showed the wrong colours (Workbench background black). */
-	if (fbdepth == 8 && (fb >> 24) == 0xF9) {
+	if ((fb >> 24) == 0xF9) {
 		u32 m = have_hw ? HWINFO[11] : 35;
 		if (m == 20 || m == 22 || m == 26 || m == 30 || m == 35 || m == 36 || m == 52 || m == 53) {
-			clut_own = chip_aga; clut_mode = 1; clut_rgb332();
+			/* DAFB video base back at the frame buffer base: Mac.card's SetPanning moves it to the
+			 * bitmap in front (p96/card.c dafb_base), and a ColdReboot leaves it there. Byte offset
+			 * from the video RAM at $F9000000, bits 20:9 at $F9800000, bits 8:5 at $F9800004 (Apple
+			 * HardwarePrivateEqu.a DAFB_VidBaseHi/Lo). */
+			*(volatile u32 *)0xF9800000 = ((fb - 0xF9000000u) >> 9) & 0xFFF;
+			*(volatile u32 *)0xF9800004 = ((fb - 0xF9000000u) >> 5) & 15;
+			if (fbdepth == 8) { clut_own = chip_aga; clut_mode = 1; clut_rgb332(); }
 		}
 	}
 	RTGINFO[1] = fb; RTGINFO[2] = fbrow; RTGINFO[3] = fbw; RTGINFO[4] = fbh; RTGINFO[5] = fbdepth;   /* P96 Mac.card */

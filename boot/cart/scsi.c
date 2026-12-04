@@ -1,6 +1,6 @@
 /* aosmac68k: macscsi.device - Amiga exec device for the Macintosh Quadra 53C96 (ESP) SCSI bus.
  *
- * Hardware (polled, no interrupts, no pseudo-DMA yet):
+ * Hardware (no interrupts; block data by blind transfer through the pseudo-DMA port, esp_blind):
  *  - Linux drivers/scsi/mac_esp.c: Quadra ESP registers at $50F10000, one register every 16 bytes,
  *    chip clock 16.5 MHz; PIO through the 16-byte FIFO as esp_scsi.c esp_send_pio_cmd():
  *    data in = one byte per Transfer Information command, data out = up to 16 FIFO bytes per TI.
@@ -110,17 +110,81 @@ static void esp_init(void)
 #define E_TIMEOUT   -2
 #define E_PHASE     -3
 
-/* One command, polled. The data phase follows the target; dir limits what buf is used for:
+/* Blind transfer: the data phase of a block command through the 53C96's pseudo-DMA port, 512 bytes
+ * at a time (Linux drivers/scsi/mac_esp.c mac_esp_send_pdma_cmd: Quadra 800 class, MAC_SCSI_QUADRA,
+ * port at the chip's base + $100, word moves; qemu hw/m68k/q800.c ESP_PDMA). Transfer Information
+ * with the DMA bit and the transfer counter set; before each 512-byte block the FIFO shows the target's
+ * data (data in: 2 bytes or more) or has been emptied (data out), the same wait at every block boundary
+ * as the Mac's SCSIRBlind/SCSIWBlind with one scInc per block (macdrv/macdrv.S); inside a block the
+ * port's handshake paces the moves. An interrupt before the counter runs out (phase change, error)
+ * ends the blind part: the bytes the chip took or received are counted from the transfer counter and
+ * the FIFO, and the command goes on in the polled phase loop. Returns 0 (*st, *ir: the interrupt that
+ * ended the transfer; *moved: bytes moved to or from p) or -1 (no interrupt: bus timeout). */
+#define PDMA (*(volatile u16 *)0x50F10100)
+#define BLIND_MAX 0x8000u            /* bytes per Transfer Information: the 16-bit transfer counter */
+static int esp_blind(int write, u8 *p, u32 n, u32 *moved, u8 *st, u8 *ir)
+{
+	u16 *w = (u16 *)p;
+	u32 blk, nb, tc, ff, k;
+	if (n > BLIND_MAX) n = BLIND_MAX;
+	nb = n >> 9;
+	*moved = 0;
+	if (!write) EW(CMD, C_FLUSH);
+	EW(TCLOW, n); EW(TCMED, n >> 8);
+	EW(CMD, C_TI | 0x80);
+	for (blk = 0; blk < nb; blk++) {
+		u32 t = 4000000;
+		for (;;) {
+			if (ER(STATUS) & 0x80) goto early;
+			ff = ER(FFLAGS) & 0x1f;
+			if (write ? ff == 0 : ff >= 2) break;
+			if (!--t) return -1;
+		}
+		if (write) for (k = 0; k < 256; k += 8) {
+			PDMA = w[0]; PDMA = w[1]; PDMA = w[2]; PDMA = w[3];
+			PDMA = w[4]; PDMA = w[5]; PDMA = w[6]; PDMA = w[7];
+			w += 8;
+		}
+		else for (k = 0; k < 256; k += 8) {
+			w[0] = PDMA; w[1] = PDMA; w[2] = PDMA; w[3] = PDMA;
+			w[4] = PDMA; w[5] = PDMA; w[6] = PDMA; w[7] = PDMA;
+			w += 8;
+		}
+	}
+	if (esp_wait(st, ir)) return -1;
+	*moved = n;
+	return 0;
+early:
+	if (esp_wait(st, ir)) return -1;
+	tc = ER(TCLOW) | ((u32)ER(TCMED) << 8);
+	ff = ER(FFLAGS) & 0x1f;
+	if (write) {
+		k = n - tc;                                  /* bytes pushed into the chip */
+		*moved = k > ff ? k - ff : 0;                /* minus those still in the FIFO */
+		EW(CMD, C_FLUSH);
+	} else {
+		k = blk << 9;                                /* bytes read through the port */
+		while (ff-- && k < n) p[k++] = ER(FIFO);     /* the rest of what the chip received */
+		*moved = k;
+	}
+	return 0;
+}
+
+/* One command. The data phase follows the target; dir limits what buf is used for:
  * DIR_ANY both ways (block I/O), DIR_IN data-out sends zeros, DIR_OUT data-in is discarded.
+ * DIR_BLIND (with any of them; data in the direction dir allows): data of whole 512-byte blocks moves by blind transfer (esp_blind), the
+ * rest of it, a phase the target changes to and every other phase polled.
  * Returns 0 and the SCSI status byte, or E_*. *actual = bytes moved to/from buf. */
 #define DIR_ANY 0
 #define DIR_IN  1
 #define DIR_OUT 2
+#define DIR_BLIND 4
 static int esp_cmd_dir(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *actual, u8 *status, int dir)
 {
 	u8 st, ir;
 	u32 done = 0;
-	int i, guard = 0;
+	int i, guard = 0, blind = dir & DIR_BLIND;
+	dir &= 3;
 	*status = 0xff;
 	EW(CMD, C_FLUSH);
 	EW(BUSID, id & 7);
@@ -134,6 +198,13 @@ static int esp_cmd_dir(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *a
 		u8 ph = st & 7;
 		if (++guard > 2000000) goto timeout;
 		if (ir & I_DC) break;                       /* target let go of the bus */
+		if (blind && ((ph == PH_DI && dir != DIR_OUT) || (ph == PH_DO && dir != DIR_IN)) && done < len && len - done >= 512) {
+			u32 m;
+			if (esp_blind(ph == PH_DO, buf + done, (len - done) & ~511u, &m, &st, &ir)) goto timeout;
+			done += m;
+			if (!m) blind = 0;                      /* nothing moved: polled from here on */
+			continue;
+		}
 		if (ph == PH_DI) {
 			u32 n;
 			EW(CMD, C_TI);
@@ -219,7 +290,7 @@ struct unit {
 	u32 changenum, notified;
 	u32 chgint[NCHGINT];       /* pending TD_ADDCHANGEINT requests */
 	u32 hstart, hcount;        /* Mac partition unit: the Apple_HFS partition shown in its map */
-	u8 macpart, pad3[3];
+	u8 macpart, polled, pad3[2];   /* polled: a blind transfer failed on this drive (rw_unit) */
 	char vendor[29];
 };
 
@@ -243,7 +314,7 @@ struct dev {
 #define CHG_POLL_SECS 2
 static struct dev *devb;
 static const char devname[] = "macscsi.device";
-static const char devid[] = "macscsi.device 40.2 (30.11.2026) Quadra 53C96 polled\r\n";
+static const char devid[] = "macscsi.device 40.3 (4.12.2026) Quadra 53C96\r\n";
 
 static void set_media(struct unit *u, int m)
 {
@@ -281,19 +352,23 @@ static int scsi_once(struct unit *u, const u8 *cdb, int clen, u8 *buf, u32 len, 
 
 /* CHECK CONDITION: fetch the sense data (clears UNIT ATTENTION after reset or media change; a media
  * change on a removable unit is counted) and retry, up to 3 times. */
-static int do_scsi_u(struct unit *u, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *act, u8 *stat)
+static int do_scsi_ud(struct unit *u, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *act, u8 *stat, int dir)
 {
 	int r, tries = 0;
 	for (;;) {
 		u8 sense[18];
 		u32 sa;
-		r = scsi_once(u, cdb, clen, buf, len, act, stat, sense, 18, &sa, DIR_ANY);
+		r = scsi_once(u, cdb, clen, buf, len, act, stat, sense, 18, &sa, dir);
 		if (r || *stat != 2) break;
 		note_sense(u, sense, sa);
 		if ((sense[2] & 15) == 2 && u->removable) break;  /* NOT READY: no medium, retry is useless */
 		if (++tries > 3) break;
 	}
 	return r;
+}
+static int do_scsi_u(struct unit *u, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *act, u8 *stat)
+{
+	return do_scsi_ud(u, cdb, clen, buf, len, act, stat, DIR_ANY);
 }
 static int do_scsi(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *act, u8 *stat)
 {
@@ -377,7 +452,15 @@ static int rw_unit(struct unit *u, int write, u32 lba, u32 count, u8 *buf, u32 *
 		cdb[0] = write ? 0x2A : 0x28; cdb[1] = 0;
 		cdb[2] = (u8)(l >> 24); cdb[3] = (u8)(l >> 16); cdb[4] = (u8)(l >> 8); cdb[5] = (u8)l;
 		cdb[6] = 0; cdb[7] = (u8)(n >> 8); cdb[8] = (u8)n; cdb[9] = 0;
-		r = do_scsi_u(u, cdb, 10, buf + done * bs, n * bs, &a, &st);
+		/* blind transfer of the blocks (esp_blind); a command that fails with it is sent again polled,
+		 * and the drive stays polled, as macdrv does with SCSIRBlind/SCSIWBlind */
+		r = do_scsi_ud(u, cdb, 10, buf + done * bs, n * bs, &a, &st, u->polled ? DIR_ANY : DIR_ANY | DIR_BLIND);
+		if (!u->polled && (r == E_TIMEOUT || r == E_PHASE || (r == 0 && st == 0 && a != n * bs))) {
+			u->polled = 1;
+			puts_("[scsi] id "); hex((u32)u->id & 7, 1); puts_(": blind transfer failed, polled from now on\n");
+			a = 0;
+			r = do_scsi_u(u, cdb, 10, buf + done * bs, n * bs, &a, &st);
+		}
 		*act += a;
 		if (r == E_NOTARGET) return u->removable ? 29 /* TDERR_DiskChanged */ : -1 /* IOERR_OPENFAIL */;
 		if (r || st != 0) return (u->removable && !u->media) ? 29 : 45 /* HFERR_BadStatus */;
@@ -587,6 +670,20 @@ void scsi_task(void)
 	}
 }
 
+/* HD_SCSICMD with blind transfer: a READ or WRITE (6), (10) or (12) to a block device (peripheral type 0,
+ * 5 or 7) whose scsi_Length is exactly the blocks the command names. Anything else, a DaynaPORT (type 3)
+ * among them, moves polled, so the target's own length decides (scsi_Actual). Sent once either way. */
+static int blind_cdb(struct unit *u, const u8 *c, u32 clen, u32 len)
+{
+	u32 n;
+	if (u->polled || (u->type != 0 && u->type != 5 && u->type != 7) || !u->bsize) return 0;
+	if ((c[0] == 0x08 || c[0] == 0x0A) && clen >= 6) n = c[4] ? c[4] : 256;
+	else if ((c[0] == 0x28 || c[0] == 0x2A) && clen >= 10) n = ((u32)c[7] << 8) | c[8];
+	else if ((c[0] == 0xA8 || c[0] == 0xAA) && clen >= 12) n = ((u32)c[6] << 24) | ((u32)c[7] << 16) | ((u32)c[8] << 8) | c[9];
+	else return 0;
+	return n && n <= (0xFFFFFFFFu >> u->bshift) && n << u->bshift == len;
+}
+
 static void perform(u32 io)
 {
 	struct unit *u = (struct unit *)IO_UNIT(io);
@@ -659,7 +756,8 @@ static void perform(u32 io)
 		if ((fl & 2) && L32(sc + 22) && slen)                     /* SCSIF_AUTOSENSE */
 			sb = slen < 18 ? sense : (u8 *)L32(sc + 22);
 		r = scsi_once(u, (const u8 *)L32(sc + 12), clen, (u8 *)L32(sc + 0), L32(sc + 4), &a, &st,
-		              sb, sb == sense ? 18 : slen, &sa, (fl & 1) ? DIR_IN : DIR_OUT);   /* SCSIF_READ : SCSIF_WRITE */
+		              sb, sb == sense ? 18 : slen, &sa, ((fl & 1) ? DIR_IN : DIR_OUT) |   /* SCSIF_READ : SCSIF_WRITE */
+		              (blind_cdb(u, (const u8 *)L32(sc + 12), clen, L32(sc + 4)) ? DIR_BLIND : 0));
 		if (sa) {
 			note_sense(u, sb, sa);
 			if (sa > slen) sa = slen;
@@ -879,7 +977,7 @@ void scsi_init(void)
 	B8(base + 8) = 3;                                     /* NT_DEVICE */
 	L32(base + 10) = (u32)devname;
 	B8(base + 14) = 6;                                    /* LIBF_SUMUSED | LIBF_CHANGED */
-	W16(base + 20) = 40; W16(base + 22) = 1;
+	W16(base + 20) = 40; W16(base + 22) = 3;
 	L32(base + 24) = (u32)devid;
 	call(SYSBASE, -558, 0, 0, (u32)devb->sem, 0, 0);      /* InitSemaphore */
 	esp_init();
