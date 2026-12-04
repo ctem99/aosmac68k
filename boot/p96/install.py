@@ -16,7 +16,7 @@ P96_INSTALL = the Picasso96Install drawer of the Picasso96 2.0 archive."""
 import os, re, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-P96 = os.environ.get('P96_INSTALL', '/Volumes/osport/resources/os/install/amigaos/Picasso96-2.0/Picasso96Install')
+P96 = os.environ.get('P96_INSTALL', '/Volumes/osport/resources/soft/amigaos/m68k/Picasso96-2.0/Picasso96Install')
 XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
 
 # InstallPicasso96 P_InstallCard (new install): the shipped icon plus these tooltypes; SettingsFile is left

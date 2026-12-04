@@ -797,7 +797,7 @@ def t_print(args, d):
     return 'ImagewriterII codes and text received (%d bytes)' % len(data)
 
 
-KERMIT_LHA = os.environ.get('KERMIT_LHA', '/Volumes/osport/resources/os/install/amigaos/aminet/C-Kermit-5A.lha')
+KERMIT_LHA = os.environ.get('KERMIT_LHA', '/Volumes/osport/resources/soft/amigaos/m68k/aminet/C-Kermit-5A.lha')
 
 
 def t_xfer(args, d):

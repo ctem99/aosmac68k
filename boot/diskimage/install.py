@@ -23,7 +23,7 @@ are mounted at boot (Activate = 1) and stay empty until an image is inserted:
 Usage: python3 -I install.py work/test.hdf   (DISKIMAGE_TBZ = the Aminet archive)"""
 import os, shutil, subprocess, sys, tarfile, tempfile
 
-TBZ = os.environ.get('DISKIMAGE_TBZ', '/Volumes/osport/resources/os/install/amigaos/aminet/diskimage.m68k-aos.tar.bz2')
+TBZ = os.environ.get('DISKIMAGE_TBZ', '/Volumes/osport/resources/soft/amigaos/m68k/aminet/diskimage.m68k-aos.tar.bz2')
 XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
 ICONTOOL = os.environ.get('ICONTOOL', '/Volumes/osport/common/venv/bin/icontool')
 
