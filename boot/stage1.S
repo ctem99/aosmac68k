@@ -279,6 +279,6 @@ p_s2len:	.long	0		/* its bytes (whole blocks) */
 p_alloc2:	.long	0		/* bytes to allocate when the payload does not fit */
 p_lba:		.long	0		/* patched by mkimage.py: absolute LBA of the payload */
 p_blocks:	.long	0		/* payload blocks */
-p_alloc:	.long	0		/* bytes to allocate (payload + bss + 16) */
+p_alloc:	.long	0		/* bytes to allocate: the payload and the room stage 2 uses after it (mkimage.py stage1_alloc) */
 p_unit:		.short	0		/* fallback SCSI ID */
 p_sig:		.short	0x414F		/* 'AO' */
