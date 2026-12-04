@@ -453,6 +453,19 @@ $(O)/Install: amiga/installer.c bench/hwprobe/hwprobe.ld p96/elf2hunk.py | $(O)
 	$(SCAN) $@
 .PHONY: installer
 
+# Filesystem handler for Mac and CD volumes (macfs/, README.md "Filesystem handler"): out/macfs/MacFileSystem;
+# install: python3 -I cdfs/install.py <hdf>. bench/fstest: its test program (random operations, tree
+# checksums, read timing through dos.library); "make -C macfs host": the host test tool out/macfs/fstool
+macfs: out/fstest
+	$(MAKE) -C macfs O=$(abspath $(O))/macfs RELEASE=$(RELEASE)
+	$(SCAN) $(O)/macfs/MacFileSystem
+out/fstest: bench/fstest.c macfs/stress.h bench/hwprobe/hwprobe.ld p96/elf2hunk.py | out
+	$(CC) $(CFLAGS) -fno-auto-inc-dec -fomit-frame-pointer -c bench/fstest.c -o out/fstest.o
+	$(LD) -q -T bench/hwprobe/hwprobe.ld -o out/fstest.elf out/fstest.o $($(CC) -mcpu=68040 -print-libgcc-file-name)
+	$(CHKAI) out/fstest.elf
+	$(PY) p96/elf2hunk.py out/fstest.elf $@ > /dev/null
+.PHONY: macfs
+
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot
 out/reboot: bench/reboot.c bench/mkhunk.py stage2.ld | out
