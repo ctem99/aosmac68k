@@ -58,6 +58,17 @@ power-on, the CD32 boot animation) is not covered.
   reading high, CD registers without interrupts) make the page $B80000 invalid: every access by a program
   is logged ("[akiko] read/write", then counts per register) and carried out once on the page made valid,
   traced (cart/akiko.c).
+- Discs that take over the machine: a program that clears ExecBase and reads the disc through Akiko's CD
+  controller itself (command and status rings, DMA buffers and interrupt flags at $B80004-$B80024) gets no
+  answer, because no CD controller is behind $B80000. Last Ninja 3 (System 3, 1994) is one: its NINJA3,
+  started by the disc's S:Startup-Sequence, writes $0 to address 4, sets SR to $2700, reads the pad through
+  CIA-A PRA bit 7 and POTGO, then opens "cd0:" and loads NINJA.A with its own CD driver, repeating each
+  call until it succeeds, so the screen stays black. Traced with `make AKIKO=2`:
+  writes to $B80010, $B80014, $B8001D, $B8001F, $B80024, $B80008 and $B80020, reads of the ring indices
+  $B80019, $B8001A and $B8001F. Its NVRAM routine uses $B80030. Such discs need
+  Akiko's CD controller on macscsi.device, a part of the CD32 Kickstart profile (../../LATER.md
+  "Kickstart profiles"). The WHDLoad install LastNinja3CD32 runs the same game files (its Disk.1 and
+  Disk.2 are the disc's NINJA.A and NINJA.B, byte for byte).
 - Not covered: Akiko in normal builds; the CD32 controller's serial protocol (programs that clock the pad
   through CIA-A PRA bit 7 and POTGO, WHDLoad CD32 installs among them); CD audio as digital samples.
 
