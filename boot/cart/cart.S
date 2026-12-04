@@ -88,8 +88,9 @@ rt_init:
 /* Own interrupt stack: the handlers below run their C code on istack (vbr.c), not on the stack of
  * the interrupted code. A program that took the machine over keeps its supervisor stack where it
  * wants (Laser Squad: at $690, below its own code at $400); the C code of a VIA1 tick (renderer,
- * floppy DMA, diagnostics) needs hundreds of bytes and wrote over that program. Only the exception
- * frame and the 16 bytes of saved registers stay on the interrupted stack. ISTACK reg: reg = the
+ * floppy DMA, diagnostics) needs hundreds of bytes and wrote over that program. With ISTACK, the
+ * exception frame and the 16 bytes of saved registers stay on the interrupted stack; with ISTACKM
+ * (below), the frame alone. ISTACK reg: reg = the
  * stack pointer before; sp moves to istack unless it is there already (nested), the old sp is
  * pushed there; "move.l (%sp), %sp" goes back. */
 .macro ISTACK reg
@@ -100,13 +101,28 @@ rt_init:
 8:	lea	istack + ISTACK_SIZE, %sp
 9:	move.l	\reg, -(%sp)
 .endm
+/* ISTACKM tmp: the same without a register: the old sp goes through the long tmp, one per handler
+ * (a handler of another level may take over only before the handler's first instruction). The
+ * handlers that use it keep their saved registers on istack, so that only the exception frame
+ * goes on the interrupted stack: a program that points sp at its data (Turrican 3's sound mixer
+ * at IPL 4: sp on a volume table, its saved sp 148 bytes below the table, its level 6 handler
+ * using 80 of them) has room for no more than the hardware would put there. The access fault
+ * frame (format 7, 60 bytes; M68040 User's Manual 8.4.6) is already more than a 68000 stacks. */
+.macro ISTACKM tmp
+	move.l	%sp, \tmp
+	cmp.l	#istack, %sp
+	blo.s	8f
+	cmp.l	#istack + ISTACK_SIZE, %sp
+	bls.s	9f
+8:	lea	istack + ISTACK_SIZE, %sp
+9:	move.l	\tmp, -(%sp)
+.endm
 	.equ	ISTACK_SIZE, 16384
 
 	.globl	l6_handler
 l6_handler:
-	movem.l	%d0-%d1/%a0-%a1, -(%sp)		/* interrupted stack: 16 | SR 16, PC 18, format/vector 22 */
-	move.l	%sp, %a1
-	ISTACK	%a1
+	ISTACKM	l6_sp				/* interrupted stack: the frame alone (SR 0, PC 2, format/vector 6) */
+	movem.l	%d0-%d1/%a0-%a1, -(%sp)		/* istack: 16 | the interrupted sp */
 	lea	VIA1, %a0
 	move.b	vIFR(%a0), %d0
 	btst	#2, %d0			/* VIA1 shift register: ADB byte done */
@@ -117,20 +133,17 @@ l6_handler:
 	lea	VIA1, %a0
 	move.b	vIFR(%a0), %d0
 	btst	#6, %d0
-	bne.s	1f
-	move.l	(%sp), %sp
-	movem.l	(%sp)+, %d0-%d1/%a0-%a1
-	rte
+	beq.w	.Ldone
 1:	btst	#6, %d0
 	beq.w	.Lother
 	move.b	vT1CL(%a0), %d1		/* reading T1C-L clears the T1 flag */
-	move.l	(%sp), %a1
+	move.l	16(%sp), %a1
 	movem.l	%d2-%d7/%a2-%a6, -(%sp)
 	moveq	#0, %d2
-	move.w	22(%a1), %d2
-	move.l	18(%a1), %d3
+	move.w	6(%a1), %d2
+	move.l	2(%a1), %d3
 	moveq	#0, %d4
-	move.w	16(%a1), %d4
+	move.w	(%a1), %d4
 	lsr.w	#8, %d4
 	and.l	#7, %d4				/* IPL of the interrupted code */
 	move.l	%d2, -(%sp)
@@ -139,15 +152,16 @@ l6_handler:
 	jsr	vecs_service		/* (ipl, pc, fv): d0 = INTREQ bit to dispatch, or -1 */
 	lea	12(%sp), %sp
 	movem.l	(%sp)+, %d2-%d7/%a2-%a6
-	move.l	(%sp), %sp
 	tst.l	%d0
 	bmi.w	.Ldone
-/* dispatch of INTREQ bit d0 into the Amiga level (disp_sr, disp_vec, disp_prog set): the saved
- * d0-d1/a0-a1 on top of the interrupt frame; also entered from scc_irq */
+/* dispatch of INTREQ bit d0 into the Amiga level (disp_sr, disp_vec, disp_prog set): on istack, the
+ * saved d0-d1/a0-a1 on top of the interrupted sp, the interrupt frame alone on the interrupted
+ * stack; also entered from scc_irq */
 	.globl	l6_disp
 l6_disp:
 	move.w	%d0, disp_bit
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	move.l	(%sp), %sp
 	tst.l	disp_prog
 	bne.w	.Lprog
 	/* enter exec's dispatch for that bit exactly as exec's DOINT/IFINT would */
@@ -183,9 +197,9 @@ l6_disp:
 .Lother:
 	and.b	#0x7f, %d0
 	move.b	%d0, vIFR(%a0)		/* clear any other VIA1 flag (1 bits clear) */
-	move.l	(%sp), %sp
 .Ldone:
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	move.l	(%sp), %sp
 	rte
 
 /* ICR read-clear stubs (8520 ICR reads clear the flags; RAM cells cannot).
@@ -382,38 +396,34 @@ goaway:
 	.globl	acc_fault, acc_orig
 acc_fault:
 	ori.w	#0x0700, %sr
+	ISTACKM	acc_sp
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
-	move.l	%sp, %a1
-	ISTACK	%a1
-	pea	16(%a1)
+	move.l	16(%sp), -(%sp)			/* the frame */
 	jsr	acc_fault_c
 	addq.l	#4, %sp
-	move.l	(%sp), %sp
 	tst.l	%d0
-	beq.s	1f
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	move.l	(%sp), %sp
+	beq.s	1f
 	rte
-1:	movem.l	(%sp)+, %d0-%d1/%a0-%a1
-	move.l	acc_orig, -(%sp)
+1:	move.l	acc_orig, -(%sp)
 	rts
 
 /* trace (vector 9): end of a traced write to the custom page or a CIA page (IPL 7 as above) */
 	.globl	trace_hook, trace_orig
 trace_hook:
 	ori.w	#0x0700, %sr
+	ISTACKM	trace_sp
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
-	move.l	%sp, %a1
-	ISTACK	%a1
-	pea	16(%a1)
+	move.l	16(%sp), -(%sp)			/* the frame */
 	jsr	trace_c
 	addq.l	#4, %sp
-	move.l	(%sp), %sp
 	tst.l	%d0
-	beq.s	1f
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	move.l	(%sp), %sp
+	beq.s	1f
 	rte
-1:	movem.l	(%sp)+, %d0-%d1/%a0-%a1
-	move.l	trace_orig, -(%sp)
+1:	move.l	trace_orig, -(%sp)
 	rts
 
 /* u32 lvo_call(u32 base, s32 lvo, u32 regs[6] = d0, d1, a0, a1, a2, a3) */
@@ -616,20 +626,20 @@ l5_handler:
 	.globl	scc_irq
 scc_irq:
 	move.w	#0x2700, %sr
+	ISTACKM	scc_sp
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
-	move.l	%sp, %a1
-	ISTACK	%a1
+	move.l	16(%sp), %a1
 	moveq	#0, %d0
-	move.w	16(%a1), %d0
+	move.w	(%a1), %d0
 	lsr.w	#8, %d0
 	and.l	#7, %d0				/* IPL of the interrupted code */
 	move.l	%d0, -(%sp)
 	jsr	scc_service
 	addq.l	#4, %sp
-	move.l	(%sp), %sp
 	tst.l	%d0
 	bpl.w	l6_disp
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
+	move.l	(%sp), %sp
 	rte
 
 /* Mac device interrupts at levels 2-4 (GLUE A/UX mapping): count, try to silence, return */
@@ -692,6 +702,10 @@ super_orig:	.long	0
 	.globl	super_probe_c
 super_probe_c:	.long	0
 trace_orig:	.long	0
+l6_sp:		.long	0			/* ISTACKM: the interrupted sp of each handler */
+acc_sp:		.long	0
+trace_sp:	.long	0
+scc_sp:		.long	0
 	.globl	disp_bit, disp_vec, disp_prog
 disp_bit:	.word	0
 disp_vec:	.word	0
