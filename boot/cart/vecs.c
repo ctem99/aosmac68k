@@ -248,7 +248,8 @@ static void scc_init(void)
 struct ciat { u8 run; u16 last, lat; };
 static struct ciat ta_a = { 0, 0, 0xffff }, tb_a = { 0, 0, 0xffff }, ta_b = { 0, 0, 0xffff }, tb_b = { 0, 0, 0xffff };
 
-static void tick_timer(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struct ciat *t, u8 *pend, u8 flag, u16 dec)
+/* inlined: four calls a tick, whose seven arguments each cost more than a running timer's count */
+static inline __attribute__((always_inline)) void tick_timer(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struct ciat *t, u8 *pend, u8 flag, u16 dec)
 {
 	u16 v = (u16)((*hi << 8) | *lo);
 	u8 c = *cr;
@@ -572,7 +573,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		static u32 hb_frame;
 		if (frames_c - hb_frame >= 250) { hb_frame = frames_c; heartbeat(pc, (u32)ipl); }   /* every 5 s (50 Hz) */
 	}
-	crash_tick();                        /* crash.c: a crash report waiting for the SCSI bus */
+	if (!(ticks_c & 255)) crash_tick();  /* crash.c: a crash report waiting for the SCSI bus (every 256th tick) */
 	icr_track(&CIAA(0xD), &mask_a, lastw_a);
 	icr_track(&CIAB(0xD), &mask_b, lastw_b);
 	/* A delivered flag is dropped once the ICR read stub reports it consumed (icr_taken_*), or after

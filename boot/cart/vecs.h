@@ -53,6 +53,7 @@ void paula_dmacon(u16 old, u16 now);
 void paula_reg(u32 off, u16 v);                  /* AUDxPER, AUDxVOL, AUDxDAT */
 void paula_ack(u16 intreq_clr);
 int  paula_busy(void);
+extern u8 paula_busy_tick;
 void paula_render(s16 *l, s16 *r, int n);        /* add n samples at 22254.5 Hz (l = 0: advance only) */
 extern u8 paula_mixer, paula_level;          /* paula_level: autocfg.h PAULA_* */
 void paula_filter(s16 *l, s16 *r, int n);        /* Maximum: the Amiga's output filters */

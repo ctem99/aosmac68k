@@ -1,44 +1,44 @@
-Tick cost: 26103 ns per tick
-Tick share: 101 per mille
-Interrupt share: 115 per mille
-INTENA write: 16812 ns per write
-BLTAFWM word write: 16179 ns per write
-BLTAFWM long write: 19109 ns per write
-BLTAFWM MOVEM write: 19166 ns per write
-CIA-A DDRB write: 10084 ns per write
-Renderer, lores 32 colours, unchanged: 4019 us per render
-Renderer, lores 32 colours, redrawn row: 112525 ns per row
-Renderer, hires 16 colours, unchanged: 4084 us per render
-Renderer, hires 16 colours, redrawn row: 88513 ns per row
-Renderer, hires interlace 16 colours, unchanged: 4733 us per render
-Renderer, hires interlace 16 colours, redrawn row: 170393 ns per row
-Renderer, super-hires 4 colours, unchanged: 5260 us per render
-Renderer, super-hires 4 colours, redrawn row: 182635 ns per row
-Renderer, lores 256 colours, unchanged: 5855 us per render
-Renderer, lores 256 colours, redrawn row: 116409 ns per row
-Renderer, lores HAM6, unchanged: 5633 us per render
-Renderer, lores HAM6, redrawn row: 304985 ns per row
-Renderer, hires HAM8, unchanged: 7924 us per render
-Renderer, hires HAM8, redrawn row: 497397 ns per row
-Renderer, lores EHB, unchanged: 4155 us per render
-Renderer, lores EHB, redrawn row: 112978 ns per row
-Mac.card fill 256 x 256: 2009 us per operation
-Mac.card copy 256 x 256: 2008 us per operation
-Mac.card screen scroll: 8680 us per operation
-Mac.card planar 256 x 256: 64358 us per operation
-Mac.card text 64 characters: 868 us per operation
-Mac.card pixel: 5013 ns per operation
-SCSI read 64 KB: 32504 KB/s
-SCSI write 64 KB: 35467 KB/s
-SCSI read 512 bytes: 11514 commands per second
-Paula mixer, Disabled: 340 ns per sample
-Paula mixer, Minimum: 2649 ns per sample
-Paula mixer, Standard: 4977 ns per sample
-Paula mixer, Maximum: 6307 ns per sample
-Workbench window drag: 1184 us per step
-Workbench drawer shown, first opening: 90 ms
-Workbench drawer opened, first opening: 90 ms
+Tick cost: 18597 ns per tick
+Tick share: 72 per mille
+Interrupt share: 86 per mille
+INTENA write: 16276 ns per write
+BLTAFWM word write: 15696 ns per write
+BLTAFWM long write: 18501 ns per write
+BLTAFWM MOVEM write: 18575 ns per write
+CIA-A DDRB write: 9722 ns per write
+Renderer, lores 32 colours, unchanged: 3915 us per render
+Renderer, lores 32 colours, redrawn row: 108915 ns per row
+Renderer, hires 16 colours, unchanged: 3973 us per render
+Renderer, hires 16 colours, redrawn row: 85872 ns per row
+Renderer, hires interlace 16 colours, unchanged: 4586 us per render
+Renderer, hires interlace 16 colours, redrawn row: 165080 ns per row
+Renderer, super-hires 4 colours, unchanged: 5095 us per render
+Renderer, super-hires 4 colours, redrawn row: 177175 ns per row
+Renderer, lores 256 colours, unchanged: 5698 us per render
+Renderer, lores 256 colours, redrawn row: 112659 ns per row
+Renderer, lores HAM6, unchanged: 5473 us per render
+Renderer, lores HAM6, redrawn row: 294853 ns per row
+Renderer, hires HAM8, unchanged: 7683 us per render
+Renderer, hires HAM8, redrawn row: 483211 ns per row
+Renderer, lores EHB, unchanged: 4007 us per render
+Renderer, lores EHB, redrawn row: 109363 ns per row
+Mac.card fill 256 x 256: 1945 us per operation
+Mac.card copy 256 x 256: 1949 us per operation
+Mac.card screen scroll: 8406 us per operation
+Mac.card planar 256 x 256: 62963 us per operation
+Mac.card text 64 characters: 842 us per operation
+Mac.card pixel: 4835 ns per operation
+SCSI read 64 KB: 33672 KB/s
+SCSI write 64 KB: 36817 KB/s
+SCSI read 512 bytes: 11885 commands per second
+Paula mixer, Disabled: 830 ns per sample
+Paula mixer, Minimum: 3073 ns per sample
+Paula mixer, Standard: 5303 ns per sample
+Paula mixer, Maximum: 6721 ns per sample
+Workbench window drag: 1152 us per step
+Workbench drawer shown, first opening: 85 ms
+Workbench drawer opened, first opening: 85 ms
 Workbench drawer shown, second opening: 82 ms
 Workbench drawer opened, second opening: 82 ms
-CIA-A PRA read: 6640 ns per read
-VHPOSR read: 7798 ns per read
+CIA-A PRA read: 6419 ns per read
+VHPOSR read: 7530 ns per read

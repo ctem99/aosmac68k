@@ -56,11 +56,13 @@ extern void pra_apply(void);            /* vecs.c: CIA-A PRA input bits from the
 /* ---------------- tracks ---------------- */
 static int head_track(const struct fdrive *f) { return f->cyl * 2 + f->side; }
 
+static u8 dirty_m;                     /* units with mfm_dirty set: fd_tick looks at none while it is 0 */
 static void commit(struct fdrive *f)    /* decode a written track into the image */
 {
 	u16 found[FD_SECS];
 	int t = f->mfm_track, n;
 	f->mfm_dirty = 0;
+	dirty_m &= (u8)~(1u << (f - fd));
 	if (t < 0 || t >= FD_TRACKS || !f->inserted || !f->adf || f->wprot) return;
 	n = mfm_decode_track(f->mfm, f->adf + t * FD_TRACK_SIZE, t, found);
 	if (n && !f->modified) { f->modified = 1; fd_handoff_write((int)(f - fd)); }   /* kept as modified across a ColdReboot */
@@ -140,6 +142,7 @@ u8 fd_pra(void)
 {
 	u8 v = 0x3C;
 	int u;
+	if (!sel_mask) return v;                             /* no drive selected: every line high */
 	for (u = 0; u < FD_UNITS; u++) {
 		struct fdrive *f = &fd[u];
 		if (!f->present || !((sel_mask >> u) & 1)) continue;
@@ -224,7 +227,7 @@ static void dma_run(u32 budget)
 			if (wr) t[dma.pos] = w;
 			if (++dma.pos == FD_TRACK_WORDS) dma.pos = 0;
 		}
-		if (wr) f->mfm_dirty = 1;
+		if (wr) { f->mfm_dirty = 1; dirty_m |= (u8)(1u << dma.unit); }
 		if (!dma.left) { if (wr) commit(f); dma_done(); }
 	} else {
 		if (dma.waitsync) {
@@ -259,7 +262,7 @@ u8 fd_tick(u32 via_clocks)
 			if (fd[u].present && ((sel_mask >> u) & 1) && fd[u].motor && fd[u].inserted) flg = 0x10;   /* ICR FLG */
 	}
 	if (!dev_lock) {
-		for (u = 0; u < FD_UNITS; u++) if (fd[u].mfm_dirty && !(dma.on && dma.unit == u)) commit(&fd[u]);
+		if (dirty_m) for (u = 0; u < FD_UNITS; u++) if (fd[u].mfm_dirty && !(dma.on && dma.unit == u)) commit(&fd[u]);
 		if (dma.on && (dmacon & 0x0210) == 0x0210) dma_run(FD_BURST);
 	}
 	pos = fd_rot_pos();
@@ -280,7 +283,7 @@ void fd_insert(int u, u8 *adf, int wprot, int src, int srcid, const char *name, 
 	dev_enter();
 	f->adf = adf; f->inserted = 1; f->wprot = (u8)(wprot != 0); f->modified = 0;
 	f->src = (u8)src; f->srcid = (u8)srcid; f->kept = (u8)(kept != 0);
-	f->mfm_track = -1; f->mfm_dirty = 0;
+	f->mfm_track = -1; f->mfm_dirty = 0; dirty_m &= (u8)~(1u << u);
 	f->counter++;
 	f->place[0] = f->place[1] = f->place[2] = 0;
 	for (i = 0; i < FD_NAME_LEN - 1 && name && name[i]; i++) f->name[i] = name[i];
@@ -299,7 +302,7 @@ u8 *fd_eject(int u, int *kept)
 	*kept = f->kept;
 	f->adf = 0; f->inserted = 0; f->chng = 1; f->modified = 0; f->kept = 0;
 	f->src = FD_SRC_NONE; f->name[0] = 0;
-	f->mfm_track = -1; f->mfm_dirty = 0;
+	f->mfm_track = -1; f->mfm_dirty = 0; dirty_m &= (u8)~(1u << u);
 	f->counter++;
 	dev_leave();
 	fd_handoff_write(u);
