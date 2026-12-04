@@ -1741,16 +1741,44 @@ static void ham_line(const u8 *idx, int n, int ham8, const u32 *p24, u32 *out)
 #define MAXSP 1024                              /* visible sprite pixels in one line (8 sprites x 64 x 2 hires pixels) */
 #define MAXW 2048                                /* pixels in one fetched line (super-hires overscan is < 1500) */
 
-/* plane byte -> 8 pixels with bit 0 set where the bit is set (vecs_render fills it) */
-static u32 c2p_t[256][2];
-/* planar -> chunky, a byte (8 pixels) of planes p0, p0 + step, ... at a time: n8 bytes from each base */
+/* Planar -> chunky, 32 pixels at a time: a long of each plane (planes p0, p0 + step, ... below
+ * planes; the others 0), transposed as a bit matrix by 5 rounds of merges. A merge swaps a bit of
+ * the long's number with a bit of the bit position: plane bits 0, 1, 2 with position bits 0, 1, 2
+ * (the pixel in its byte), then the pixel's bits 1, 0 (now in the long's number) with position
+ * bits 4, 3 (its byte). Longs that start as 0 (above the planes taken: up to 2 planes 2-7, up to
+ * 4 planes 4-7) stay 0 through the rounds before the one that copies into them. n8 bytes from each base, rounded up to 4 (the line buffers
+ * have room for it). */
+#define C2P_MRG(a, b, s, m) do { u32 t_ = (((a) >> (s)) ^ (b)) & (m); (b) ^= t_; (a) ^= t_ << (s); } while (0)
+#define C2P_SPL(a, b, s, m) do { (b) = ((a) >> (s)) & (m); (a) &= ~((m) << (s)); } while (0)
+static u32 c2p_zero[64];                         /* the planes not taken: never written */
 static void c2p_line(u32 *out, const u32 *base, int p0, int step, int planes, int n8, u32 x32)
 {
-	int i, p;
-	for (i = 0; i < n8; i++) {
-		u32 a = 0, b = 0;
-		for (p = p0; p < planes; p += step) { u8 v = ((volatile u8 *)base[p])[i]; a |= c2p_t[v][0] << p; b |= c2p_t[v][1] << p; }
-		out[2 * i] = a ^ x32; out[2 * i + 1] = b ^ x32;
+	const volatile u32 *q[8];
+	int i, p, n = (n8 + 3) >> 2;
+	for (p = 0; p < 8; p++) q[p] = c2p_zero;
+	for (p = p0; p < planes; p += step) q[p] = (const volatile u32 *)base[p];
+	for (i = 0; i < n; i++) {
+		u32 a0 = q[0][i], a1 = q[1][i], a2, a3, a4, a5, a6, a7;
+		C2P_MRG(a0, a1, 1, 0x55555555u);
+		if (planes <= 2) { C2P_SPL(a0, a2, 2, 0x33333333u); C2P_SPL(a1, a3, 2, 0x33333333u); }
+		else {
+			a2 = q[2][i]; a3 = q[3][i];
+			C2P_MRG(a2, a3, 1, 0x55555555u);
+			C2P_MRG(a0, a2, 2, 0x33333333u); C2P_MRG(a1, a3, 2, 0x33333333u);
+		}
+		if (planes <= 4) {
+			C2P_SPL(a0, a4, 4, 0x0F0F0F0Fu); C2P_SPL(a1, a5, 4, 0x0F0F0F0Fu); C2P_SPL(a2, a6, 4, 0x0F0F0F0Fu); C2P_SPL(a3, a7, 4, 0x0F0F0F0Fu);
+		} else {
+			a4 = q[4][i]; a5 = q[5][i]; a6 = q[6][i]; a7 = q[7][i];
+			C2P_MRG(a4, a5, 1, 0x55555555u); C2P_MRG(a6, a7, 1, 0x55555555u);
+			C2P_MRG(a4, a6, 2, 0x33333333u); C2P_MRG(a5, a7, 2, 0x33333333u);
+			C2P_MRG(a0, a4, 4, 0x0F0F0F0Fu); C2P_MRG(a1, a5, 4, 0x0F0F0F0Fu); C2P_MRG(a2, a6, 4, 0x0F0F0F0Fu); C2P_MRG(a3, a7, 4, 0x0F0F0F0Fu);
+		}
+		C2P_MRG(a0, a2, 16, 0x0000FFFFu); C2P_MRG(a1, a3, 16, 0x0000FFFFu); C2P_MRG(a4, a6, 16, 0x0000FFFFu); C2P_MRG(a5, a7, 16, 0x0000FFFFu);
+		C2P_MRG(a0, a1, 8, 0x00FF00FFu); C2P_MRG(a2, a3, 8, 0x00FF00FFu); C2P_MRG(a4, a5, 8, 0x00FF00FFu); C2P_MRG(a6, a7, 8, 0x00FF00FFu);
+		out[0] = a7 ^ x32; out[1] = a3 ^ x32; out[2] = a6 ^ x32; out[3] = a2 ^ x32;
+		out[4] = a5 ^ x32; out[5] = a1 ^ x32; out[6] = a4 ^ x32; out[7] = a0 ^ x32;
+		out += 8;
 	}
 }
 
@@ -1931,7 +1959,6 @@ void vecs_render(void)
 	static u32 fpal[256], pal0[256], refpal[256], pal[256];
 	static u16 spx[MAXSP];
 	static u8 spc[MAXSP];
-	static int c2p_ok;
 	static const u8 bwsh[4] = { 0, 1, 1, 2 };
 	u8 *raw = (u8 *)raw32;
 	u32 nev, e = 0, y, p, i, cop = CRL(0x080), pt[8], sig = 2166136261u, esig = 2166136261u;
@@ -1940,15 +1967,6 @@ void vecs_render(void)
 	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb;
 	int lace_frame = 0, shf = 0, firstp, lastp, hl = 1;
 	u16 dmac;
-
-	if (!c2p_ok) {
-		for (i = 0; i < 256; i++) {
-			u32 a = 0, b = 0, j;
-			for (j = 0; j < 4; j++) { a |= ((i >> (7 - j)) & 1) << (24 - 8 * j); b |= ((i >> (3 - j)) & 1) << (24 - 8 * j); }
-			c2p_t[i][0] = a; c2p_t[i][1] = b;
-		}
-		c2p_ok = 1;
-	}
 
 	/* P96 Mac.card: while its RTG screen is switched in, the framebuffer (and the CLUT) is not ours;
 	 * when it is switched back out, force one full redraw (background fill and CLUT included). */
