@@ -9,7 +9,7 @@
 #   qemu-scsi-daynaport.patch     device scsi-daynaport (BlueSCSI DaynaPORT emulation)
 #   qemu-bluescsi-toolbox.patch   BlueSCSI Toolbox commands on scsi-hd (toolbox-dir)
 #   qemu-macfb-dafb-base.patch    the display starts at the DAFB video base registers (Mac.card SetPanning)
-#   qemu-coreaudio-volume.patch   sound output at QEMU_AUDIO_VOLUME per cent (default 2), so test runs stay quiet
+#   qemu-coreaudio-volume.patch   sound output at QEMU_AUDIO_VOLUME per cent (default 0: silent; sound is checked from WAV captures)
 # The source tarball is fetched once into PREFIX/src and checked against SHA below. Build tree:
 # PREFIX/build; the record of the build (version, patches with their sha256): PREFIX/BUILD.txt.
 # Needs: Xcode command line tools, glib, pixman, pkg-config, ninja (Homebrew), python3.

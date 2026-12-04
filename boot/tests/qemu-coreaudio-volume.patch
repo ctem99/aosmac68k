@@ -1,5 +1,5 @@
 --- a/audio/coreaudio.m	2026-12-04 20:00:02
-+++ b/audio/coreaudio.m	2026-12-04 20:00:02
++++ b/audio/coreaudio.m	2026-12-04 20:01:52
 @@ -311,6 +311,8 @@
  {
      UInt32 frame_size, pending_frames;
@@ -13,11 +13,11 @@
          out += write_len;
      }
  
-+    /* output volume in per cent from QEMU_AUDIO_VOLUME (default 2): this build runs test machines
-+     * beside other work, so their sound stays quiet unless asked for */
++    /* output volume in per cent from QEMU_AUDIO_VOLUME (default 0, silent): sound is checked from WAV
++     * captures, so the speakers stay quiet unless asked for */
 +    if (vol < 0) {
 +        const char *v = getenv("QEMU_AUDIO_VOLUME");
-+        vol = (v ? atof(v) : 2.0f) / 100.0f;
++        vol = (v ? atof(v) : 0.0f) / 100.0f;
 +    }
 +    if (vol != 1.0f) {
 +        size_t n = (frame_size * hw->info.bytes_per_frame) / sizeof(float), i;
