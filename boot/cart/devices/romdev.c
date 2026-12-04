@@ -1,4 +1,4 @@
-/* aos31mac68k: framework for Mac-native replacements of hardware-dependent Kickstart modules.
+/* aosmac68k: framework for Mac-native replacements of hardware-dependent Kickstart modules.
  *
  * A replacement lives in cart/devices/ and brings its own RomTag (romtags.S) under the SAME name as
  * the Kickstart module. romdev_patch() runs at cold start from vecs_early(), after Kickstart was
@@ -96,7 +96,7 @@ void dev_core_init(void)
 #ifdef RELEASE
 	dev_is.n.name = "Mac devices";
 #else
-	dev_is.n.name = "aos31mac68k devices";
+	dev_is.n.name = "aosmac68k devices";
 #endif
 	dev_is.code = dev_srv;
 	ex(-168, 3, 0, 0, (u32)&dev_is);                 /* AddIntServer(INTB_PORTS) */

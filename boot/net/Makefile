@@ -1,4 +1,4 @@
-# aos31mac68k networking over the BlueSCSI DaynaPORT (Wi-Fi):
+# aosmac68k networking over the BlueSCSI DaynaPORT (Wi-Fi):
 #   ../out/net/daynaport.device   SANA-II driver (DEVS:Networks), linked like p96/Mac.card (one hunk + RELOC32)
 #   ../out/net/dhcpc, httpget     AmiTCP tools (position independent, one code hunk each, as bench/)
 # Installed with install.py (AmiTCP/IP 3.0b2 comes from its Aminet archive).

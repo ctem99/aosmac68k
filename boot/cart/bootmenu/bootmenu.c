@@ -1,4 +1,4 @@
-/* aos31mac68k: fork of the AmigaOS 3.1 Early Startup Control (v40_src/kickstart/bootmenu/bootmenu.c,
+/* aosmac68k: fork of the AmigaOS 3.1 Early Startup Control (v40_src/kickstart/bootmenu/bootmenu.c,
  * 40.x), built with GCC (bm_gcc.h, bm_lvo.h) as a module on the boot disk: the extension's resident
  * stub "bootmenu" (bm_stub.c, bm_tag.S: the name, priority -50 and RTF_COLDSTART of the ROM's module,
  * which cart/devices/romdev.c disables) loads it only when the mouse button is held or the menu left
@@ -7,7 +7,7 @@
  * it (the Mac has one button), the main page holds three more buttons, and three pages were added
  * in the same style: Hardware Options (chip set, memory, Picasso96), Memory Options (reached from
  * Hardware Options: installed RAM and the fast RAM limit), Joystick Options (cart/adb.c joystick
- * layer: layer, layout, keys) and Serial Options (HWINFO[48]); see "aos31mac68k additions". */
+ * layer: layer, layout, keys) and Serial Options (HWINFO[48]); see "aosmac68k additions". */
 
 
 /* Define the symbol NO_DIAGNOSTIC to compile a version of this file that
@@ -258,9 +258,9 @@ static const struct TextAttr topazAttr =
 /*****************************************************************************/
 
 
-static BOOL joyPage;        /* aos31mac68k: the Joystick Options page is up (raw keys assign keys) */
-static UWORD ghostN;        /* aos31mac68k: entries ghosted on this page (GhostEntries) */
-static struct Gadget *serGad;  /* aos31mac68k: main page, Serial Options... */
+static BOOL joyPage;        /* aosmac68k: the Joystick Options page is up (raw keys assign keys) */
+static UWORD ghostN;        /* aosmac68k: entries ghosted on this page (GhostEntries) */
+static struct Gadget *serGad;  /* aosmac68k: main page, Serial Options... */
 static BOOL capVideo(VOID), capSerial(VOID);
 
 #define WIDTH  640
@@ -304,7 +304,7 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_DOBOOT             "Boot"
 #define MSG_DOBOOTNOSTARTUP    "Boot With No Startup-Sequence"
 
-/* aos31mac68k additions, in the wording of the strings above */
+/* aosmac68k additions, in the wording of the strings above */
 #define MSG_HW                 "Hardware Options..."
 #define MSG_JOY                "Joystick Options..."
 #define MSG_SER                "Serial Options..."
@@ -460,7 +460,7 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define GFX_CHIPTYPE_ID       13
 #define GFX_DISPLAYTYPE_ID    14
 #define DIAG_CONTINUE_ID      15
-#define MAIN_HW_ID            16      /* aos31mac68k additions */
+#define MAIN_HW_ID            16      /* aosmac68k additions */
 #define MAIN_JOY_ID           17
 #define MAIN_SER_ID           18
 #define HW_USE_ID             19      /* Use, Save, Cancel: consecutive (OurButtons) */
@@ -829,7 +829,7 @@ static VOID PreparePage(struct GlobalData *gd, struct NewGadget *ng, STRPTR titl
 /*****************************************************************************/
 
 
-/* aos31mac68k: ghosting, for every page (README.md "Ghosting and Automatic"). What this machine or
+/* aosmac68k: ghosting, for every page (README.md "Ghosting and Automatic"). What this machine or
  * configuration cannot do is ghosted:
  *  - a whole gadget: GhostGadget, gadtools' own rendering (GA_Disabled);
  *  - single entries of an MX or cycle gadget, which gadtools cannot ghost one by one: GhostEntries
@@ -1008,7 +1008,7 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_DOBOOTNS_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
-    /* two columns (aos31mac68k): Kickstart's entries and the diagnostics on the left, the port's
+    /* two columns (aosmac68k): Kickstart's entries and the diagnostics on the left, the port's
      * settings pages on the right; Optimal Settings below. Row 124 is kept free in both columns. */
     ng.ng_LeftEdge   = 40;
     ng.ng_TopEdge    = 56;
@@ -1313,7 +1313,7 @@ ULONG            i;
 
 /*****************************************************************************/
 
-/* aos31mac68k additions: Hardware Options, Joystick Options and Serial Options. They edit the
+/* aosmac68k additions: Hardware Options, Joystick Options and Serial Options. They edit the
  * cartridge's settings in the handoff page HWINFO ($F7F000, stage2.c / bootcfg.h / cart/vecs.c
  * boot_settings), which a ColdReboot keeps; like the Display Options above they take effect with the
  * ColdReboot that ends this menu. "Save" also writes them to the settings block of the boot disk
@@ -1363,7 +1363,7 @@ volatile ULONG *c = BMC_HAS(caps) ? (volatile ULONG *)bmc->caps : NULL;
     return c && c[CAPS_ID] == CAPS_MAGIC && c[CAPS_VER] >= 1 ? c : NULL;
 }
 
-/* aos31mac68k: Automatic, for every page (README.md "Ghosting and Automatic"; autocfg.h). Every
+/* aosmac68k: Automatic, for every page (README.md "Ghosting and Automatic"; autocfg.h). Every
  * setting has an entry "Automatic (<what it resolves to on this machine>)" first; the automatic mask
  * in HWX[2] holds one bit per setting (AUTO_*), and HWINFO/HWX hold the resolved value. A manual
  * choice clears the bit of its setting; Optimal Settings sets every bit. */
@@ -2858,7 +2858,7 @@ static BOOL BuildSettings(struct GlobalData *gd, ULONG *b)
 #ifdef RELEASE
 static const char tag[] = "Boot settings (Early Startup Control)";
 #else
-static const char tag[] = "aos31mac68k boot settings (Early Startup Control)";
+static const char tag[] = "aosmac68k boot settings (Early Startup Control)";
 #endif
 ULONG            i, l, s = 0, s2 = 0;
 struct PickRec   *pr;
@@ -2916,7 +2916,7 @@ LONG   err = -1;
     puts_("\n");
 }
 
-/* aos31mac68k: profiles (README.md "Profiles"). Up to 8 named full configurations per disk, each a
+/* aosmac68k: profiles (README.md "Profiles"). Up to 8 named full configurations per disk, each a
  * settings block (bootcfg.h, version 4) with its name at byte 128, profile n at the settings
  * block's LBA - 2 - n; "Automatic" is built in (every setting automatic) and cannot be renamed or
  * deleted. Set As Default writes the profile into the settings block ([51] = n). A number key 1-8
@@ -3606,12 +3606,12 @@ struct BMConfig          *config;
     WaitTOF();
     WaitTOF();
 
-    /* check right mouse button: aos31mac68k fork, the left (= the Mac's only) button alone opens
+    /* check right mouse button: aosmac68k fork, the left (= the Mac's only) button alone opens
      * the menu, so the right one is read but not required */
     reg = *((UWORD *)0xDFF016);
     (void)reg;
 
-    /* if we can find this rom tag, then we've been here before! aos31mac68k fork: unless the mouse
+    /* if we can find this rom tag, then we've been here before! aosmac68k fork: unless the mouse
      * button is held through the reboot that ended the menu (Boot after Use): then the user asks for
      * the menu again, as a button held at any other reset does; that pass's choices are dropped (the
      * cartridge settings in HWINFO stay) and the menu starts afresh */
@@ -3806,7 +3806,7 @@ struct BMConfig          *config;
 /*****************************************************************************/
 
 
-/* aos31mac68k: the module's entry, called by the stub (bm_stub.c) at the first byte of the load file
+/* aosmac68k: the module's entry, called by the stub (bm_stub.c) at the first byte of the load file
  * (bm_mod.ld puts .text.entry first) with the extension's call table */
 __attribute__((section(".text.entry"))) ULONG bm_main(const struct bm_calls *t)
 {

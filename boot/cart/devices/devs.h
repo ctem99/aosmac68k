@@ -1,4 +1,4 @@
-/* aos31mac68k: shared declarations of the Mac-native device replacements (cart/devices/).
+/* aosmac68k: shared declarations of the Mac-native device replacements (cart/devices/).
  * Structure layouts: exec/nodes.h, exec/ports.h, exec/io.h (m68k: 2-byte alignment). */
 #include "../vecs.h"
 

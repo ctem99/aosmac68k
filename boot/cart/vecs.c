@@ -1,4 +1,4 @@
-/* aos31mac68k "virtual ECS/CIA v0": bootinfo, SCC console, VIA1 timer service, virtual CIA timers/TOD,
+/* aosmac68k "virtual ECS/CIA v0": bootinfo, SCC console, VIA1 timer service, virtual CIA timers/TOD,
  * interrupt selection, copper/bitplane renderer. boot/cart fork: real-Mac handoff (HWINFO), dual SCC,
  * exception/Alert/heartbeat diagnostics, depth-aware pixels.
  * Custom register offsets: AmigaOS 3.1 v40/include/hardware/custom.i (vposr 4, vhposr 6, cop1lc $80,
@@ -1155,7 +1155,7 @@ static void install_diag(void)
 #ifdef RELEASE
 static const char fast_name[] = "Fast Memory";
 #else
-static const char fast_name[] = "aos31mac68k fast memory";
+static const char fast_name[] = "aosmac68k fast memory";
 #endif
 #define MAXRES 24
 static u32 res_lo[MAXRES], res_hi[MAXRES];

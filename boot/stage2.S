@@ -1,4 +1,4 @@
-/* aos31mac68k stage 2 entry + takeover (position independent; loaded anywhere by stage 1).
+/* aosmac68k stage 2 entry + takeover (position independent; loaded anywhere by stage 1).
  * Header layout is read by stage1.S (magic at +4) and filled by mkimage.py.
  * Entered with JSR from the boot blocks: a0 = base, d0 = SCSI ID, d1 = 1 when only stage 2 was read,
  * d2 = stage 1's error then. gate.c (68000 code) decides first; s2_exit returns to the boot blocks,

@@ -1,4 +1,4 @@
-/* httpget - fetch a URL path over HTTP/1.0 with bsdsocket.library (AmiTCP), aos31mac68k.
+/* httpget - fetch a URL path over HTTP/1.0 with bsdsocket.library (AmiTCP), aosmac68k.
  * httpget HOST/A,PATH,PORT/K/N,TO/K
  *   HOST dotted address or name, PATH default "/", PORT default 80, TO file for the body
  *   (default: the body goes to the console). Prints the status line and the byte count.

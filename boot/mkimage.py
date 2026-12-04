@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Build the aos31mac68k BlueSCSI disk image (Apple Partition Map, 512-byte blocks).
+"""Build the aosmac68k BlueSCSI disk image (Apple Partition Map, 512-byte blocks).
 
 Layout (absolute blocks):
   0        DDM (from the donor disk, sbBlkCount updated)
   1..63    partition map: Apple_partition_map, Apple_Driver (donor), Apple_HFS, payload
   64..95   driver partition "Macintosh" (Apple_Driver): macdrv/macdrv.S, or the driver of a donor disk
-  96..     Apple_HFS "aos31mac68k" (hformat'ed, boot blocks = stage1.bin; the invisible file "Loader" is a
+  96..     Apple_HFS "aosmac68k" (hformat'ed, boot blocks = stage1.bin; the invisible file "Loader" is a
            copy of stage 2 alone, read by stage 1 through the boot drive's driver when the SCSI Manager
            read of the payload fails)
-  ...      "aos31mac68k payload" (stage2 + cartridge + Kickstart), read by stage 1 with SCSI READ(10);
+  ...      "aosmac68k payload" (stage2 + cartridge + Kickstart), read by stage 1 with SCSI READ(10);
            then the Early Startup Control module (--menu); its last eleven blocks are 8 profile blocks
            (zero = empty; written by the Early Startup Control's Profiles page), the module table,
            the report table and the boot settings block (bootcfg.h; zero = nothing saved), written
@@ -299,7 +299,7 @@ def build_image(driver, s1, s2, cart, ks, alloc, out=None, amiga=None, release=F
                 profile_always=False, amiga_name=b'WB31'):
     """the boot disk (README.md): returns (image bytes without the Amiga partition, layout dict); written to
     out (followed by the Amiga partition image file amiga) when out is given"""
-    hfs_name, pay_name = (b'AmigaOS', b'AmigaOS Boot') if release else (b'aos31mac68k', b'aos31mac68k payload')
+    hfs_name, pay_name = (b'AmigaOS', b'AmigaOS Boot') if release else (b'aosmac68k', b'aosmac68k payload')
     drv_part, drv_entry, ddm_blk = load_driver(driver)
     pay, cart_off, ks_off = payload(bytearray(s2), cart, ks, alloc)
     pay_start = HFS_START + HFS_BLOCKS

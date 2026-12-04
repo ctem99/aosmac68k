@@ -1,4 +1,4 @@
-/* aos31mac68k boot settings (stage 2, bootcfg.c): the settings block on the boot disk and the HWINFO
+/* aosmac68k boot settings (stage 2, bootcfg.c): the settings block on the boot disk and the HWINFO
  * words that hand the settings to the cartridge. They are edited in Kickstart's Early Startup
  * Control (the cartridge's fork, cart/bootmenu/: hold the mouse button while Kickstart starts),
  * which keeps them in HWINFO across its ColdReboot and writes this block on "Save".

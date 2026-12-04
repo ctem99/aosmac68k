@@ -1,4 +1,4 @@
-/* aos31mac68k stage 1: Macintosh boot blocks (1024 bytes, logical blocks 0-1 of the Apple_HFS partition).
+/* aosmac68k stage 1: Macintosh boot blocks (1024 bytes, logical blocks 0-1 of the Apple_HFS partition).
  *
  * Model: EMILE first/first.S + first/scsi.i (tools/macintosh/emile): read the payload with the ROM's
  * SCSI Manager (absolute READ(10)), so the partition driver is not involved; then jump to it.
@@ -65,7 +65,7 @@ bbPageFlags:	.short	0
 	pstr	"Finder"
 	pstr	"Clipboard"
 #else
-	pstr	"aos31mac68k"
+	pstr	"aosmac68k"
 	pstr	"stage1"
 	pstr	"Kickstart 3.1"
 	pstr	"on Macintosh"
