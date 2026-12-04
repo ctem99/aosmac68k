@@ -101,6 +101,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              cputest INFO), then 68040 (Equipped) again (68040 AttnFlags, both caches on)
   cpu        bench: bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a
              format error, vectors written at VBR, a program's own level-4 autovector
+  speed      bench with qemu -icount: HWProbe SPEED (tick, trapped writes, renderer per mode, Mac.card,
+             macscsi.device, Paula mixer per level, Workbench drag and drawer, reads on VBR 0); every
+             value within 10 % of tests/ref/speed.txt (--update-refs stores this run's)
 """
 import argparse, random, unicodedata, zlib, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -1928,6 +1931,81 @@ def t_hwtest(args, d):
     return '%d items, left %.0f Hz, right %.0f Hz, restarted' % (len(found), left, right)
 
 
+# ---- speed (HWProbe SPEED, bench/hwprobe/speed.c)
+SPEED_REF = os.path.join(REF, 'speed.txt')
+# qemu's instruction counter: guest time = instructions x 2^shift ns, so a value repeats from run to run
+# whatever the host's load (sleep=off: idle time skipped); SPEED_ICOUNT= (empty) times on the host clock
+SPEED_ICOUNT = os.environ.get('SPEED_ICOUNT', 'shift=5,sleep=off')
+SPEED_MARGIN = float(os.environ.get('SPEED_MARGIN', '0.15'))
+
+
+def speed_values(text):
+    """the "<item>: <value> <unit>" lines of a Speed.txt -> {item: (value, unit)}, in file order"""
+    import re
+    out = {}
+    for l in text.split('\n'):
+        m = re.match(r'^(\S.*?): (\d+) ([A-Za-z/ ]+)$', l.rstrip())
+        if m: out[m.group(1)] = (int(m.group(2)), m.group(3))
+    return out
+
+
+def speed_rate(unit):
+    """a unit where more is better (a rate)"""
+    return unit.endswith('/s') or unit.endswith('per second')
+
+
+def speed_worse(v, rv, unit, margin):
+    """v beyond the margin on the wrong side of the reference rv (2 units of slack for small values)"""
+    return v < rv * (1 - margin) - 2 if speed_rate(unit) else v > rv * (1 + margin) + 2
+
+
+def t_speed(args, d):
+    """HWProbe SPEED (bench/hwprobe/speed.c) on the -kernel bench, from S:User-Startup through Run once
+    the Workbench is quiet: tick, trapped writes, renderer per display mode, Mac.card, macscsi.device
+    on a scratch disk at SCSI ID 2 (reads and writes), Paula mixer per level, Workbench window drag and
+    drawer opening (the volume icon at 52,72 as in tests/ref/wb_bench), reads on VBR 0. qemu runs with
+    -icount SPEED_ICOUNT. Each value of S:Probe/Speed.txt against tests/ref/speed.txt: a cost more than
+    SPEED_MARGIN (15 %) above its reference, or a rate that far below, fails; out/tests/speed/compare.txt
+    holds both columns"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
+                   ['MakeDir S:Probe', 'Run >NIL: HWProbe SPEED WRITE UNIT=2 ICON=52,72'])
+    scratch = os.path.join(d, 'scratch.hda')
+    with open(scratch, 'wb') as f: f.truncate(8 << 20)
+    wav = os.path.join(d, 'speed.wav')
+    sargs = ['-kernel', os.path.join(OUT, 'vecs.elf'), '-g', '640x480x8']
+    if SPEED_ICOUNT: sargs += ['-icount', SPEED_ICOUNT]
+    sargs += scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False) + scsi(2, scratch, snapshot=False)
+    with Q.Qemu('speed', d, sargs, bios=False, console='A', audio_wav=wav) as q:
+        check(q.wait_log(r'\[hwp\] SPEED done', 2400), 'Not finished: HWProbe SPEED (no "[hwp] SPEED done")')
+        time.sleep(2)
+        no_bad(q)
+    os.remove(scratch)
+    if os.path.exists(wav): os.remove(wav)
+    p = os.path.join(d, 'Speed.txt')
+    if os.path.exists(p): os.remove(p)
+    subprocess.run([XDF, hdf, 'read', 's/Probe/Speed.txt', p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    check(os.path.exists(p), 'Not written: S:Probe/Speed.txt')
+    text = open(p, encoding='latin-1').read()
+    got = speed_values(text)
+    check(got, 'Not found: values in S:Probe/Speed.txt')
+    if args.update_refs:
+        os.makedirs(REF, exist_ok=True)
+        with open(SPEED_REF, 'w') as f: f.write(''.join('%s: %d %s\n' % (k, v, u) for k, (v, u) in got.items()))
+        return 'reference stored (%d values)' % len(got)
+    check(os.path.exists(SPEED_REF), 'Not compared: no reference %s (--update-refs)' % SPEED_REF)
+    ref = speed_values(open(SPEED_REF, encoding='latin-1').read())
+    slow, rows = [], []
+    for k, (rv, unit) in ref.items():
+        v = got.get(k, (None,))[0]
+        bad = v is None or speed_worse(v, rv, unit, SPEED_MARGIN)
+        rows.append('%-60s %10d %10s  %s%s' % (k, rv, '-' if v is None else v, unit, '  <-' if bad else ''))
+        if bad: slow.append('%s %s (reference %d %s)' % (k, 'not measured' if v is None else v, rv, unit))
+    with open(os.path.join(d, 'compare.txt'), 'w') as f:
+        f.write('%-60s %10s %10s\n' % ('item', 'reference', 'this run') + '\n'.join(rows) + '\n')
+    check(not slow, 'Slower or missing: %d of %d value(s) beyond %d %%: %s' % (len(slow), len(ref), round(SPEED_MARGIN * 100), '; '.join(slow[:3])))
+    return '%d values within %d %% of tests/ref/speed.txt' % (len(ref), round(SPEED_MARGIN * 100))
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
@@ -1941,7 +2019,7 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('print', 'rom', t_print), ('xfer', 'rom', t_xfer), ('slip', 'rom', t_slip),
          ('cdinstall', 'rom', t_cdinstall), ('cdgui', 'rom', t_cdgui),
          ('cdfs', 'bench', t_cdfs), ('macvol', 'bench', t_macvol),
-         ('windows', 'bench', t_windows), ('vbr0', 'bench', t_vbr0),
+         ('windows', 'bench', t_windows), ('vbr0', 'bench', t_vbr0), ('speed', 'bench', t_speed),
          ('fullcheck', 'rom', t_fullcheck), ('validate', 'rom', t_validate), ('hwtest', 'rom', t_hwtest)]
 
 

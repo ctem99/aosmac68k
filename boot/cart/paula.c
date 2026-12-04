@@ -311,5 +311,6 @@ static const struct dx_ent dx_paula[] = {
 	DX_F(D_P_VOL, pc, vol, DG_PAULA), DX_F(D_P_MODE, pc, mode, DG_PAULA), DX_F(D_P_STARVED, pc, starved, DG_PAULA),
 	DX_F(D_P_MQR, pc, mq_r, DG_PAULA), DX_F(D_P_MQW, pc, mq_w, DG_PAULA), DX_V(D_PAULA_MIXER, paula_mixer, DG_PAULA),
 	DX_V(D_PAULA_LAG, lag, DG_PAULA), DX_V(D_AUD_IRQS, aud_irqs_c, DG_PAULA), DX_V(D_PAULA_UNDER, paula_under_c, DG_PAULA),
+	DX_V(D_PAULA_LEVEL, paula_level, DG_PAULA),
 };
 const struct dx_part dx_part_paula = { dx_paula, DX_N(dx_paula) };

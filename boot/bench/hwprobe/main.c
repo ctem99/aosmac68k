@@ -3,7 +3,7 @@
 
 static const u16 kw_cmd[] = { K_RB, K_RW, K_RL, K_WB, K_WW, K_WL, K_DUMP, K_REGS, K_CPU, K_SCRIPT, K_HELP, K_FLOPPY,
 	K_SOUND, K_SERIAL, K_TIMERS, K_ADB, K_SCSI, K_DAYNA, K_CACHE, K_CART, K_SYSTEM, K_TEST, K_BOOTLOG, K_ALL,
-	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE, K_VALIDATE };
+	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE, K_VALIDATE, K_SPEED };
 
 static int tokenize(char *s, char **tok, int max)
 {
@@ -94,6 +94,14 @@ static int run_line(char *line, int depth)
 		else if (sieq(t, T(K_POWEROFF))) O.poweroff = 1;
 		else if (sieq(t, T(K_PENDING))) O.pending = 1;
 		else if (sipre(t, T(K_KEYSK))) { if (numopt(t + slen(T(K_KEYSK)), &O.keys, t)) return 5; }
+		else if (sipre(t, T(K_ICON))) {
+			char *c = tok[i] + slen(T(K_ICON)), *s = c;
+			while (*s && *s != ',') s++;
+			if (!*s) { P(S_BADNUM, t); return 5; }
+			*s = 0;
+			if (numopt(c, &O.icon_x, t) || numopt(s + 1, &O.icon_y, t)) return 5;
+			O.icon_set = 1;
+		}
 		else if (sipre(t, T(K_TO))) O.to = t + slen(T(K_TO));
 		else if (sipre(t, T(K_WRITETEST))) O.wtest = t + slen(T(K_WRITETEST));
 		else if (sipre(t, T(K_CYL))) { if (numopt(t + slen(T(K_CYL)), &O.cyl, t)) return 5; }
@@ -134,6 +142,17 @@ static int run_line(char *line, int depth)
 	case K_BOOTLOG: set_bootlog(); break;
 	case K_ALL: O.all = 1; run_set(cmd, set_all, S_SET_ALL); if (!brk()) set_bootlog(); break;
 	case K_SOFTWARE: run_set(cmd, set_software, S_SET_SOFTWARE); break;
+	case K_SPEED: {
+		static const u16 kp[8] = { K_SP_TICK, K_SP_WRITES, K_SP_RENDER, K_SP_MACCARD, K_SP_SCSI, K_SP_PAULA, K_SP_WB, K_SP_VBR0 };
+		int j, k;
+		for (j = 0; j < np; j++) {
+			for (k = 0; k < 8 && !sieq(pos[j], T(kp[k])); k++) ;
+			if (k == 8) { P(S_BADARG, tok[0], pos[j]); return 5; }
+			O.speed_parts |= 1u << k;
+		}
+		run_set(cmd, set_speed, S_SET_SPEED);
+		break;
+	}
 	case K_REPORTS: run_set(cmd, set_reports, S_SET_REPORTS); break;
 	case K_SNAPSHOT: run_set(cmd, set_snapshot, S_SET_SNAPSHOT); if (!brk() && !O.to) snap_to_hfs(rep_path); break;
 	case K_PROFILE: cmd_profile(np ? pos[0] : 0); break;
