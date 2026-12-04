@@ -359,7 +359,7 @@ def run_mame(run, args):
     boot_copy(boot, args.profile)
     cmd = [MAME, run['set'], '-rompath', MAME_ROMPATH, '-cfg_directory', os.path.join(d, 'cfg'),
            '-nvram_directory', os.path.join(d, 'nvram'), '-snapshot_directory', d, '-snapname', 'shot%i',
-           '-window', '-nomaximize', '-skip_gameinfo', '-nothrottle', '-sound', 'none',
+           '-window', '-nomaximize', '-skip_gameinfo', '-nothrottle', '-sound', 'none', '-volume', '-34',
            '-seconds_to_run', str(run['secs']), '-autoboot_script', LUA]
     if run['ram']: cmd += ['-ramsize', run['ram']]
     bus, ser = slots(run['set'])

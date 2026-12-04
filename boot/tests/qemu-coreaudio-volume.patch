@@ -1,0 +1,31 @@
+--- a/audio/coreaudio.m	2026-12-04 20:00:02
++++ b/audio/coreaudio.m	2026-12-04 20:00:02
+@@ -311,6 +311,8 @@
+ {
+     UInt32 frame_size, pending_frames;
+     void *out = outOutputData->mBuffers[0].mData;
++    float *out0 = outOutputData->mBuffers[0].mData;
++    static float vol = -1;
+     HWVoiceOut *hw = hwptr;
+     CoreaudioVoiceOut *core = hwptr;
+     size_t len;
+@@ -351,6 +353,19 @@
+         out += write_len;
+     }
+ 
++    /* output volume in per cent from QEMU_AUDIO_VOLUME (default 2): this build runs test machines
++     * beside other work, so their sound stays quiet unless asked for */
++    if (vol < 0) {
++        const char *v = getenv("QEMU_AUDIO_VOLUME");
++        vol = (v ? atof(v) : 2.0f) / 100.0f;
++    }
++    if (vol != 1.0f) {
++        size_t n = (frame_size * hw->info.bytes_per_frame) / sizeof(float), i;
++        for (i = 0; i < n; i++) {
++            out0[i] *= vol;
++        }
++    }
++
+     coreaudio_voice_out_buf_unlock(core, "out_device_ioproc");
+     return 0;
+ }
