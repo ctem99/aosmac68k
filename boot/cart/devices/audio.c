@@ -118,7 +118,7 @@ static void cycle_end(struct chan *p)
 
 /* CPU cost of Paula's level: the VIA clocks spent rendering (and filtering) while a channel plays,
  * against the time those samples last (35.2 VIA clocks per sample: 783360 / 22254.5), logged in per
- * mille of the CPU after each stretch of at least 2 s of playing (README.md "Paula levels") */
+ * mille of the CPU after each stretch of at least 2 s of playing (docs/bootmenu.md "Paula levels") */
 static u32 dith = 1, pc_clk, pc_smp;
 u32 paula_cost_pm;                       /* the last stretch's cost, per mille */
 static void paula_cost(u32 clk, int n)

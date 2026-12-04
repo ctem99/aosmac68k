@@ -1,4 +1,4 @@
-/* Hardware probe: VALIDATE, the AmigaOS part of the Full Check (README.md "Full check"). One item line
+/* Hardware probe: VALIDATE, the AmigaOS part of the Full Check (docs/diagnostics.md "Full check"). One item line
  * each: status (PASS, FAIL, CHECK = to be judged by the user or not measurable here), measured value,
  * expected range. Read-only by default; WRITE adds the SCSI write test on the scratch area (report.h),
  * POWEROFF switches the Mac off at the end (soft power, VIA2 port B bit 2 as amiga/shutdown.c), KEYS=n

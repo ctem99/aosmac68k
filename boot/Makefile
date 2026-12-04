@@ -44,7 +44,7 @@ ocs:
 $(O):
 	mkdir -p $(O)
 
-# Mac disk driver of the driver partition (README.md "Disk driver"): position independent, entered at 0;
+# Mac disk driver of the driver partition (docs/loader.md "Disk driver"): position independent, entered at 0;
 # the ROM of every 68k Mac enters it, so it is assembled for the 68000
 $(O)/macdrv.bin: macdrv/macdrv.S Makefile | $(O)
 	$(CC) $(CFLAGS) $(M68000) -c macdrv/macdrv.S -o $(O)/macdrv.o
@@ -170,7 +170,7 @@ $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
 	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
-# hardware test (hwtest/, README.md "Hardware test"): linked at 0, relocated and started by stage 2 when D
+# hardware test (hwtest/, docs/diagnostics.md "Hardware test"): linked at 0, relocated and started by stage 2 when D
 # or F is held at the Mac startup; placed after the payload in the AOS31_Payload partition (mkimage.py)
 HWT_SRC = $(wildcard hwtest/*.c) hwtest/hwtest.S
 HWT_OBJ = $(patsubst hwtest/%,$(O)/hwtest/%.o,$(HWT_SRC)) $(O)/hwtest/font.o
@@ -202,7 +202,7 @@ single: $(SINGLE)
 $(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py $(HWT)
 	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod --hwtest $(HWT)
 
-# Install CD (mkcd.py, README.md "Install CD"): the boot pieces of this build, Workbench 3.1 from the six ADFs in
+# Install CD (mkcd.py, docs/install.md "Install CD"): the boot pieces of this build, Workbench 3.1 from the six ADFs in
 # CD_ADFS, ClassicWB ADVSP and ClassicWB OS 3.9 from the volume images CD_ADVSP and CD_OS39 when given;
 # $(O)/Install.iso, with RELEASE=1 the trace scan up to the first ClassicWB partition. CD_WB31_PRE: the
 # pre-install image of tools/wb31_hdf_prep.py (default: analysis/evidence/wb31_hdf_install/)
@@ -238,12 +238,12 @@ scan:
 	  $(wildcard $(O)/HD0_512-single.hda) $(wildcard $(O)/Install) $(SCAN_EXTRA)
 .PHONY: release scan
 
-# Test suite (tests/run.py; README.md "Test suite"): make test TEST_HDF=<Workbench 3.1 + Picasso96 2.0 hdf>
+# Test suite (tests/run.py; docs/tests.md "Test suite"): make test TEST_HDF=<Workbench 3.1 + Picasso96 2.0 hdf>
 test:
 	$(PY) tests/run.py $(if $(TEST_HDF),--hdf "$(TEST_HDF)")
 .PHONY: test
 
-# Layout test (tests/layout.py; README.md "Test suite"): tests of the suite (serial by default) on cartridges
+# Layout test (tests/layout.py; docs/tests.md "Test suite"): tests of the suite (serial by default) on cartridges
 # with perturbed memory layouts: make layouttest TEST_HDF=<hdf>
 layouttest:
 	$(PY) tests/layout.py $(if $(TEST_HDF),--hdf "$(TEST_HDF)")
@@ -276,7 +276,7 @@ out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/sprtest.bin $@
 .PHONY: sprtest
 
-# bench/hwprobe: hardware probe and monitor (README.md "Hardware probe"); several C files linked at 0,
+# bench/hwprobe: hardware probe and monitor (docs/diagnostics.md "Hardware probe"); several C files linked at 0,
 # one HUNK_CODE with RELOC32 (p96/elf2hunk.py). -fno-auto-inc-dec: m68k-elf-gcc 16.2 -O2 miscompiles
 # "move.b (a0)+,0(a0,a5.l)" byte copies (net/chkautoinc.py checks the output).
 HWP_SRC = $(wildcard bench/hwprobe/*.c) bench/hwprobe/rt.S

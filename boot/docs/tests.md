@@ -1,0 +1,110 @@
+# Tests
+
+The test suite, the project's qemu build, the layout test, the model test bed, the build checks and the
+bench command. Index: ../README.md.
+
+## Test suite
+
+    make test TEST_HDF=<hdf>              # = python3 -I tests/run.py --hdf <hdf>
+    python3 -I tests/run.py --list        # tests and their boot path
+    python3 -I tests/run.py --hdf <hdf> --mem 8 --only wb_rom   # every qemu run with that many MB of RAM (default 64)
+
+<hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
+tests/run.py builds everything (make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test; the release test also
+make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
+expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
+Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
+
+| Test | Path | Expected |
+|---|---|---|
+| wb_rom | Mac ROM, single image | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_rom.ppm.gz (1 % of the pixels, title bar masked), S:Boot.log starts with the cartridge's first line and holds every console line |
+| wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
+| menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Memory Options..., 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
+| sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
+| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS; a quarter of the characters or more taken by the receive interrupt (the rest by the VIA tick), fewer interrupts than twice the characters |
+| joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
+| multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
+| reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
+| sprites | -kernel | bench/sprtest: all 8 sprites with DMA (reuse in one list) and in manual mode (copper and CPU writes), an attached pair, BPLCON2 priorities in single and dual playfield (PF2H scroll), AGA BPLCON4 colour banks and 32-pixel sprites; every display pixel of each phase and the CLXDAT values equal bench/check_sprtest.py's model |
+| release | Mac ROM, single image | make RELEASE=1 with the trace scan clean (binaries and image), Workbench screen = tests/ref/release.ppm.gz, no serial output |
+| hwprobe | Mac ROM | bench/hwprobe SYSTEM, CART, TEST and SCSI from S:User-Startup: the four reports in S:Probe, all 10 blitter patterns pass, serial.device answers afterwards, no [alert]/[exc] |
+| profile | Mac ROM | P held during the stage 2 countdown: Mac profile.txt with every section (ROM checksum matching), Mac profile.bin records, the HFS volume readable by hfsutils, the takeover after it |
+| crash | Mac ROM | bench/crashtest: three crash report entries, written at once (illegal instruction), after 10 s with the SCSI bus held (zero divide) and at the next start (dead-end Alert()) |
+| diag | Mac ROM | Early Startup Control, Hardware Diagnostic...: the page, Diagnostics.txt with every section and no RAM test error, Diagnostics.bin records |
+| snapshot | Mac ROM | HWProbe SOFTWARE, REPORTS, SNAPSHOT and PROFILE (P held): S:Probe/Software.txt and Snapshot.txt, the level 1 copies, Snapshot.txt on the HFS partition |
+| floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
+| fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
+| ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip, no sound chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Automatic (Disabled) chosen, the Paula levels but Disabled ghosted, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
+| auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A; with $3000, MIDI Clock and Paula Serial, which a version 4 block does not hold); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
+| profiles | Mac ROM | Joystick Options Layer Enabled, Use; Profiles...: Save As "game" and "gamex", Delete profile 2, Rename profile 1 to "games"; Optimal Settings, Boot: layer off; a new qemu run on the same disk with key 1 held through the countdown: profile 1 in effect without the menu, layer on |
+| paula | Mac ROM | one boot per Paula level (settings block written by the test): bench/paulatest with the WAV capture; Disabled silent on the left, Minimum/Standard/Maximum at 554.2 Hz (2 %) with the high-frequency ratio falling from level to level; each level's CPU cost from the cartridge log |
+| fpu | Mac ROM | stage 2: FRESTORE of a null frame, then FSAVE: a null frame ("[s2] FPU reset state: FSAVE frame 00000000"), as on a 68040 |
+| traps | Mac ROM | bench/traptest: VBR 0, then "move.w $DFF006,$3FC.w" (a custom-page read, trapped on VBR 0, and a write into page 0, trapped again): the IPL after it is the one before it (0); then BPLCON0 with LACE: VPOSR LOF takes both values; a trapped custom-register write at IPL 7 writes at most 60 bytes below sp (its format 7 frame); CIA-B timer B one-shot: TB seen in ICR, gone at the next read; at task level SERPER written, then 50 frames counted (no SCC interrupt storm with the console on channel B); Workbench, no [alert]/[exc] |
+| cpu | -kernel | bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a format error (entered through vector 14: qemu's RTE takes any format), vectors written at VBR (TRAP #15, level 4), every check ok, no [alert]/[exc] |
+| cpumenu | Mac ROM | Early Startup Control, CPU Options...: 68000 (CPU Caches and 68000 Compatibility follow on Automatic), Use, Boot: the settings line, AttnFlags $8000 set by the cartridge, and "cputest INFO REBOOT" on Workbench reports AttnFlags with no CPU or FPU bit and CacheControl with no cache on, then ColdReboot; with the mouse button held the menu opens again: CPU Automatic (68040), Use, Boot: the CPU equipped with Copyback, AttnFlags of a 68040 and both caches on |
+| midi | Mac ROM | stage 2 measures no TRxC clock on qemu's SCC; Serial Options shows MIDI Clock Automatic (None) and Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save, Boot; after the ColdReboot serial.device has the clock for both ports and sertest_host.py scenario midi passes (31250 accepted, 30000 refused, 2048 bytes each way and MIDI messages at 31250: qemu ignores the clock source, so the data path at the nominal rate); the saved block is version 5 and the next Mac startup hands the setting over |
+| paulaser | Mac ROM | bench/paulaser (Paula's serial registers on the modem port) against bench/paulaser_host.py, with a version 5 settings block that sets MIDI Clock 1 MHz: polled SERDAT/SERDATR at 9600, 1024 bytes in through the RBF interrupt (CRC-32) and echoed through the TBE interrupt, ADKCON UARTBRK on WR5, SERPER 112 in MIDI mode with a MIDI stream echoed, 100 bytes into the 64-character queue (the rest lost, OVRUN) |
+| camd | Mac ROM | amiga/midi_install.py (camd.library 40.5, DEVS:Midi/macmidi), MIDI Clock 1 MHz in a version 5 settings block; bench/camdtest against bench/camdtest_host.py: plain interface (note on, note off and SysEx out, a note on in), MIDI Timepiece (smart routing mode at the first open; $F5 port selection with the status byte again after a change; input from ports 1 and 3 into separate links, a timing clock included) |
+| print | Mac ROM | amiga/printer_prefs.py (ImagewriterII, serial port, unit 0); `Copy S:print.txt PRT:` with ANSI sequences: the host receives the driver's initialisation (ESC c ESC l0 ESC A), underline (ESC X / ESC Y), bold (ESC ! / ESC ") and the text |
+| xfer | Mac ROM | C-Kermit 5A on the Amiga: 6 KB to the host (bench/kermit_rx.py; the host's C-Kermit 9.0.302 refuses received files on macOS) and 6 KB from the host's C-Kermit over a raw TCP socket; both files equal |
+| slip | Mac ROM | net/slip_install.py --test (AmiTCP/IP 3.0b2, rhslip.device, unit 0 at 38400): ping -c 3 to the far end played by bench/slip_peer.py; 3 of 3 answered in SYS:slip-ping.txt |
+| cdinstall | Mac ROM, CD | the install CD (mkcd.py: the test volume as Workbench 3.1 and install system) at SCSI ID 3 with an empty 512 MB disk at ID 0: Install DISK=0 SYSTEMS=1 from S:User-Startup returns 0 (on SER:); the disk alone then boots Workbench (SetSwitch on, DH0 on unit 0), no [alert]/[exc] |
+| cdgui | Mac ROM, CD | the same CD with the installer from WBStartup: its window = tests/ref/cdgui.ppm.gz; Install..., Install in the requester; the last requester = tests/ref/cdgui_done.ppm.gz; the disk alone boots Workbench |
+| windows | -kernel | bench/wintest: a 5-line hires bar whose DIWHIGH window ends at line $23, then a lores view in a second window (lines $2A-$121): the view fills the screen (green at the centre and the sides); past line 255: WAIT $FF07 then WAIT $FE,$DF (passed at once) and colour 1 blue, WAIT $FF,$DF then WAIT $10,$07 (line $110) and colour 1 magenta, both at the bottom of the screen; no [alert]/[exc] |
+| vbr0 | -kernel | bench/vbrtest installed as C:WHDLoad: after a write into page 0 above the vectors, its MOVEC to VBR is rerouted (control register $FFF), MOVEC 0 to VBR then VBR read back gives 0 with the CPU on the cartridge's table, a TRAP #0 with its handler at $80 and the supervisor stack at $600 is taken, VBR set back; Workbench, no [alert]/[exc] |
+| fullcheck | Mac ROM | Early Startup Control ▸ Full Check..., Restart: the Mac restarts, stage 2 runs the Mac part, AmigaOS starts and S:User-Startup's `HWProbe VALIDATE PENDING` the AmigaOS part; both parts' items in Full check.txt (reports.py --summary, 14 Mac and 38 AmigaOS items with their expected status), the one-shot flag cleared |
+| validate | Mac ROM | F held: the Mac part; `HWProbe VALIDATE PENDING KEYS=20 WRITE POWEROFF` with F11 and Shift sent: F11, key-up loss and the scratch write test pass, left-only 440 Hz and right-only 880 Hz on qemu's WAV output (±10 %), qemu ends (soft power off) |
+| hwtest | Mac ROM | D held: the hardware test; Hardware test.txt with 32 items passing, the tones per channel on the WAV output, a key restarts the Mac (a second stage 2 start) |
+
+qemu: the project's build, `sh tests/build_qemu.sh`: qemu 11.1.2 with the patches of tests/ (list in the
+script's header) in /Volumes/osport/common/qemu-aos/bin/qemu-system-m68k. tests/qemu.py runs it when it
+exists; the QEMU environment variable overrides it. tests/qemu-m68k-fsave.patch (test fpu): stock qemu writes an idle FSAVE frame in the
+FPU reset state; exec then stores the FPU registers at every task switch of every task, and the ROM
+FastFileSystem's 512-byte coroutine stacks overflow: access faults at $FAEA60, $FAEA12 or $FAAB14 in
+the task "DH0" (8 of 18 boots with file activity; 0 of 36 with the patch).
+tests/qemu-m68k-movec-68040.patch: WHDLoad's CPU probe. tests/qemu-macfb-dafb-base.patch: the DAFB video
+base registers move the displayed picture (Mac.card SetPanning, bench/p96swap). tests/qemu-darwin-poll.patch (optional, macOS
+hosts): the main loop waits in whole milliseconds there, so the VIA1 tick reaches the guest at about
+22 % of its 3916.8 Hz; with the patch 97 %. tests/qemu-scsi-daynaport.patch: device scsi-daynaport
+(net/). tests/qemu-bluescsi-toolbox.patch: the BlueSCSI Toolbox commands (bench/hwprobe SCSI).
+
+The qemu helpers (start with -display cocoa, monitor kept busy with 'info status' every 0.3 s,
+screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
+tests/qemu.py. A failed test runs once more (--retries; the Mac ROM boot on qemu stops at the
+happy Mac now and then, more often with several Mac ROM runs starting together); the failed run's
+files stay in out/tests/<test>.run1/. --update-refs stores new reference screens.
+
+Layout test: `make layouttest TEST_HDF=<hdf>` (= python3 -I tests/layout.py) runs tests of the suite (--only,
+serial by default) on cartridges with perturbed memory layouts: base, N bytes of code in cart/vecs.c, and an
+N-byte array at the end of the cartridge's .bss, N = 16, 32, 64, 4096 (--pads). Each layout is built and
+tested in its own copy of boot/ (out/layout/<layout>/); out/layout/summary.txt holds the result and the
+addresses of cart_data, vbr_tab, istack and cart_bss_end per layout. A result that differs between layouts
+points at a memory fault (a variable on a write-protected page, a stack running into its neighbour, a read
+of memory never written) rather than at timing.
+
+Model test bed: `python3 -I tests/models.py [--sys <Mac OS disk>] [--hdf <hdf>] [--db]` boots the image on every
+68k Mac ROM in qemu's q800 machine and on every 68k Mac set of MAME 0.289 (tests/models_mame.lua reads
+the status long and takes the screens), three at a time in visible windows, with the report table's
+flag set (Mac profile at every start). It records how far each run gets (ROM, stage 1, stage 2,
+message, returned to the ROM, takeover, Kickstart, Workbench), a screen per status change, the Mac
+profile, and whether the Mac OS disk at the next SCSI ID starts after the return. Output:
+out/models/summary.md, out/models/sheet.png and out/models/<run>/; --db writes the Mac profiles to
+analysis/machines-db/ as emulated data. MAME ROM sets: MAME_ROMPATH (the non-merged sets of the Mac
+drivers, device ROMs included).
+
+Build checks: net/chkautoinc.py checks every compiled binary (cartridge, stage 2, Mac.card, the net and bench
+programs) for the m68k-elf-gcc 16.2 -O2 auto-increment miscompile, in the functions of its symbol table only.
+Switch tables (after gcc's dispatch "jmp (2,pc,Xn.w)") are not read as code: a table ends at the nearest
+address a branch or one of its entries reaches, and the code after it is decoded from there. Self test:
+`make chkautoinc-test` (part of the suite's build): a table word $2060 ("movea.l -(a0),a0") is not reported,
+the same pattern in real code is.
+
+## Bench
+
+The same image on qemu with the real ROM:
+
+    qemu-system-m68k -M q800 -m 32 -bios "<Quadra 800 ROM F1ACAD13>" \
+      -device scsi-hd,scsi-id=0,drive=hd0 -drive if=none,id=hd0,file=out/HD00_512.hda,format=raw,snapshot=on \
+      -serial file:A.log -serial file:B.log -display cocoa
+
+Runs are in runs/ (drive.py layout).

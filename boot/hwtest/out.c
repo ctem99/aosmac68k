@@ -1,7 +1,7 @@
 /* Hardware test: output to the screen (8x8 Topaz text, font.c from mkfont.py; every depth of the Mac
  * video driver: 1, 2, 4, 8 bits indexed, 16 bits x1-5-5-5, 32 bits x-8-8-8), to the serial console
  * (both SCC channels, polled; stage 2 set them up at 9600 8N1) and into the report text (Mac text,
- * CR line ends). Item lines: status, name, measured value, expected range (README.md "Full check").
+ * CR line ends). Item lines: status, name, measured value, expected range (docs/diagnostics.md "Full check").
  * Colours per CLUT: the Mac's default CLUTs (Inside Macintosh: Imaging With QuickDraw, "Color
  * Manager", standard 2/4/8-bit tables: index 0 white, the last black; 8 bits: 6x6x6 cube first,
  * index = 36 * (5 - r) + 6 * (5 - g) + (5 - b)), stage 2's RGB332 table, a grey ramp, or the test's

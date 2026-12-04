@@ -1,4 +1,4 @@
-/* Cartridge diagnostic table, read by the hardware probe (bench/hwprobe/hwprobe.c, README.md "Hardware
+/* Cartridge diagnostic table, read by the hardware probe (bench/hwprobe/hwprobe.c, docs/diagnostics.md "Hardware
  * probe"). RTGINFO[15] ($00F7F13C, the handoff page of vecs.c) holds the address of struct dx_tab;
  * 0 = no table. The table holds numbers only: an entry names a cell by id (enum dx_id below), and the
  * probe's string table gives each id its label.

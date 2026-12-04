@@ -1,5 +1,5 @@
 /* Reserved report files on the HFS partition of the boot disk (mkimage.py writes them and their
- * table; README.md "Machine reports"). Each file is contiguous and keeps its size: the writers
+ * table; docs/diagnostics.md "Machine reports"). Each file is contiguous and keeps its size: the writers
  * (stage 2 through the Mac ROM File Manager, the Kickstart extension and HWProbe through SCSI block
  * writes) never change its length, so its blocks stay where the table says.
  *
@@ -10,7 +10,7 @@
  * from byte 32 one struct rpt_ent per file; [127] ~(sum of longs [0..126]).
  * Text files: Mac text (CR line ends, type TEXT, creator ttxt); a slotted file holds "slots" equal
  * parts, each padded with spaces and ended with CR; a dump file (.bin) holds binary records
- * (README.md "Machine reports" gives their layouts). */
+ * (docs/diagnostics.md "Machine reports" gives their layouts). */
 #ifndef REPORT_H
 #define REPORT_H
 #define RPT_MAGIC   0x52505454          /* 'RPTT' */

@@ -536,7 +536,7 @@ def report(args, runs, results):
             slug = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')
             with open(os.path.join(DB, '%s_%s.txt' % (slug, emu)), 'w') as o:
                 o.write('Emulated data: %s%s, not a real machine. Collected by boot/tests/models.py (Mac profile of\n'
-                        'the loader, README.md "Machine reports"); the emulator\'s model can differ from the machine.\n\n'
+                        'the loader, boot/docs/diagnostics.md "Machine reports"); the emulator\'s model can differ from the machine.\n\n'
                         % (r['emulator'], ', ROM ' + r['rom'] if r['rom'] else ''))
                 o.write(text)
     print('summary: %s' % os.path.join(OUT, 'summary.md'))

@@ -1,4 +1,4 @@
-/* Full Check, Mac part (README.md "Full check"): what is measured before AmigaOS starts, read-only,
+/* Full Check, Mac part (docs/diagnostics.md "Full check"): what is measured before AmigaOS starts, read-only,
  * while the Mac ROM runs; one item line each (status, measured value, expected range). Sources:
  * GestaltEqu.a (selectors; 'hdwr' bit 19 = soft power off), Guide to the Macintosh Family Hardware (ROM
  * checksum: sum of the 16-bit words after the first long), SysEqu.a (MemTop $108, Time $20C, SPValid

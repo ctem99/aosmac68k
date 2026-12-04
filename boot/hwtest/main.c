@@ -1,4 +1,4 @@
-/* Hardware test (README.md "Hardware test" and "Full check"): started by stage 2 (stage2.c hwtest_run,
+/* Hardware test (docs/diagnostics.md "Hardware test" and "Full check"): started by stage 2 (stage2.c hwtest_run,
  * hwctx.h) while the Mac ROM still runs.
  *  - HWC_CHECK (F held, or the Early Startup Control's Full Check): the Mac part of the Full Check
  *    (check.c), read-only, into slot 0 of "Full check.txt"; back to stage 2, which goes on to AmigaOS.

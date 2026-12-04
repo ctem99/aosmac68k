@@ -1,4 +1,4 @@
-/* Mac profile (level 1 of the machine reports; README.md "Machine reports"): what only the Mac ROM can
+/* Mac profile (level 1 of the machine reports; docs/diagnostics.md "Machine reports"): what only the Mac ROM can
  * tell about the machine, collected by stage 2 before the takeover and written through the ROM File
  * Manager to "Mac profile.txt" and "Mac profile.bin" on the HFS partition of the boot disk, so Mac OS
  * and the host read it without AmigaOS. Started by P held at the Mac startup (KeyMap, SysEqu.a $174)
@@ -162,7 +162,7 @@ static void hexrow(const u8 *p, u32 n, u32 addr)
 	nl();
 }
 
-/* dump record: tag, length, data padded to a long (README.md "Machine reports") */
+/* dump record: tag, length, data padded to a long (docs/diagnostics.md "Machine reports") */
 static void drec(u32 tag, const void *p, u32 n)
 {
 	const u8 *s = (const u8 *)p;

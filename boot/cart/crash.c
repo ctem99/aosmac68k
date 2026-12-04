@@ -1,4 +1,4 @@
-/* Crash capture (level 2 of the machine reports; README.md "Machine reports"). Every exception that
+/* Crash capture (level 2 of the machine reports; docs/diagnostics.md "Machine reports"). Every exception that
  * reaches exec's handler and ends a program or the system, and every dead-end Alert(), is recorded
  * with registers, exception frame, stack, code bytes, task or process, the loaded segment holding the
  * PC and the tail of the RAM log, into "Crash report.txt" (text, one 8 KB slot per entry) and "Crash

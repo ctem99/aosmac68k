@@ -311,7 +311,7 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_JOY                "Joystick Options..."
 #define MSG_SER                "Serial Options..."
 #define MSG_HWD                "Hardware Diagnostic..."      /* machine reports, level 2 (cart/diagrun.c) */
-#define MSG_CHK                "Full Check..."               /* Full Check, Mac part at the next Mac startup (README.md) */
+#define MSG_CHK                "Full Check..."               /* Full Check, Mac part at the next Mac startup (docs/diagnostics.md "Full check") */
 #define MSG_CHK_TITLE          "Full Check"
 #define MSG_CHK_TEXT1          "The Mac restarts and runs the Mac part of the Full Check"
 #define MSG_CHK_TEXT2          "before AmigaOS starts; HWProbe VALIDATE PENDING in"
@@ -842,7 +842,7 @@ static VOID PreparePage(struct GlobalData *gd, struct NewGadget *ng, STRPTR titl
 /*****************************************************************************/
 
 
-/* aosmac68k: ghosting, for every page (README.md "Ghosting and Automatic"). What this machine or
+/* aosmac68k: ghosting, for every page (docs/bootmenu.md "Ghosting and Automatic"). What this machine or
  * configuration cannot do is ghosted:
  *  - a whole gadget: GhostGadget, gadtools' own rendering (GA_Disabled);
  *  - single entries of an MX or cycle gadget, which gadtools cannot ghost one by one: GhostEntries
@@ -1331,7 +1331,7 @@ ULONG            i;
 
 /*****************************************************************************/
 
-/* Full Check (README.md "Full check"): Restart sets the report table's one-shot flag (report.h
+/* Full Check (docs/diagnostics.md "Full check"): Restart sets the report table's one-shot flag (report.h
  * RPT_F_CHECK_ONCE, the table in the block before the settings block, its checksum long [127] =
  * ~sum of [0..126]) and restarts the Mac through its ROM (ShutDownMgr.a ShutRestart: JMP to ROMBase
  * $40800000 + $0A) with caches, MMU and VBR as at a reset and low memory $0-$FFFF cleared, so that
@@ -1511,7 +1511,7 @@ volatile ULONG *c = BMC_HAS(caps) ? (volatile ULONG *)bmc->caps : NULL;
     return c && c[CAPS_ID] == CAPS_MAGIC && c[CAPS_VER] >= 1 ? c : NULL;
 }
 
-/* aosmac68k: Automatic, for every page (README.md "Ghosting and Automatic"; autocfg.h). Every
+/* aosmac68k: Automatic, for every page (docs/bootmenu.md "Ghosting and Automatic"; autocfg.h). Every
  * setting has an entry "Automatic (<what it resolves to on this machine>)" first; the automatic mask
  * in HWX[2] holds one bit per setting (AUTO_*), and HWINFO/HWX hold the resolved value. A manual
  * choice clears the bit of its setting; Optimal Settings sets every bit. */
@@ -3064,7 +3064,7 @@ LONG   err = -1;
     puts_("\n");
 }
 
-/* aosmac68k: profiles (README.md "Profiles"). Up to 8 named full configurations per disk, each a
+/* aosmac68k: profiles (docs/bootmenu.md "Profiles"). Up to 8 named full configurations per disk, each a
  * settings block (bootcfg.h, version 4) with its name at byte 128, profile n at the settings
  * block's LBA - 2 - n; "Automatic" is built in (every setting automatic) and cannot be renamed or
  * deleted. Set As Default writes the profile into the settings block ([51] = n). A number key 1-8

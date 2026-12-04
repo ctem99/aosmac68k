@@ -1,4 +1,4 @@
-/* Diagnostic run (level 2 of the machine reports; README.md "Machine reports"): started from the
+/* Diagnostic run (level 2 of the machine reports; docs/diagnostics.md "Machine reports"): started from the
  * Early Startup Control (Hardware Diagnostic..., cart/bootmenu/bootmenu.c) before DOS starts. It
  * runs the Kickstart extension's own probes and writes "Diagnostics.txt" and "Diagnostics.bin" on the
  * HFS partition of the boot disk through the 53C96 (scsi.c scsi_diag), as the crash capture does.

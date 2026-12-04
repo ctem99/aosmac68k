@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scans floppy track captures for Amiga and IBM MFM sectors (README.md "Hardware probe").
+"""Scans floppy track captures for Amiga and IBM MFM sectors (docs/diagnostics.md "Hardware probe").
 
 Usage: python3 -I mfmscan.py [--adf FILE] [--out FILE] FILE...
 
