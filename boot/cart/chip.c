@@ -350,9 +350,11 @@ static u32 wb1_align(u32 a, u32 d, u32 size)     /* M68040 UM Table 8-5: WB1D is
 
 /* the bytes [a, a + n) written to a CIA page (b: 0 = CIA-A $BFE000, 1 = CIA-B $BFD000) are in the
  * cells now: each register among them (CIA-A odd, CIA-B even addresses, every $100) to cia_write */
+extern u8 pra_dirty;                    /* vecs.c pra_apply */
 static void cia_wrote(int b, u32 a, u32 n)
 {
 	u32 x;
+	if (!b) pra_dirty = 1;
 	for (x = a; x < a + n; x++)
 		if ((x & 0xFF) == (b ? 0x00u : 0x01u)) cia_write(b, (x >> 8) & 15, (b ? ciab_p : ciaa_p)[x & 0xF00]);
 }

@@ -293,15 +293,20 @@ u8 pra_pins = 0xC0;                     /* /FIR1, /FIR0 pin levels (1 = released
 /* Bits 5-2 (/RDY, /TK0, /WPRO, /CHNG) are the floppy drive lines (cart/floppy/drive.c fd_pra), high
  * without the floppy model. Bits 1-0 (/LED, OVL) are outputs. */
 extern u8 fd_pra(void) __attribute__((weak));
+u8 pra_dirty = 1;                       /* a CIA-A write since the aliases were last set (chip.c cia_wrote) */
 void pra_apply(void)
 {
+	static u8 last;
 	u8 ddr = CIAA(2), pins = (u8)(pra_pins | (fd_pra ? fd_pra() : 0x3C)), v;
 	volatile u8 *pra = &CIAA(0);
 	int i;
 	v = (u8)((*pra & ddr) | (pins & ~ddr & 0xFC) | (*pra & ~ddr & 0x03));
 	/* CIA-A decodes A11-A8 only on odd addresses: $BFE003 ... $BFE0FF read as PRA as well (programs
 	 * poll the fire buttons and the drive lines there); the cells are plain RAM, so every alias gets
-	 * the read value */
+	 * the read value. Only when it changed, or a write may have landed on an alias: the 128 cells on
+	 * every tick are a third of the tick's time (HWProbe SPEED). */
+	if (v == last && !pra_dirty) return;
+	last = v; pra_dirty = 0;
 	for (i = 0; i < 0x100; i += 2) pra[i] = v;
 }
 
