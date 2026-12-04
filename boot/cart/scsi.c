@@ -1,4 +1,4 @@
-/* aos31mac68k: macscsi.device - Amiga exec device for the Macintosh Quadra 53C96 (ESP) SCSI bus.
+/* aosmac68k: macscsi.device - Amiga exec device for the Macintosh Quadra 53C96 (ESP) SCSI bus.
  *
  * Hardware (polled, no interrupts, no pseudo-DMA yet):
  *  - Linux drivers/scsi/mac_esp.c: Quadra ESP registers at $50F10000, one register every 16 bytes,
@@ -235,6 +235,7 @@ struct dev {
 	u8 treq[40];               /* struct timerequest (devices/timer.h) */
 	s8 cdunit;                 /* unit 7 maps to u[cdunit] */
 	u8 timer_open, timer_busy, nmac;
+	u8 *bounce;                /* one logical block of up to 4096 bytes (rw512) */
 };
 #define TASK_SIGBIT 16
 #define TIMER_SIGBIT 17
@@ -387,6 +388,40 @@ static int rw_unit(struct unit *u, int write, u32 lba, u32 count, u8 *buf, u32 *
 static int rw_blocks(int id, int write, u32 lba, u32 count, u8 *buf, u32 *act)
 {
 	return rw_unit(&devb->u[id], write, lba, count, buf, act);
+}
+
+/* 512-byte blocks on a drive with larger logical blocks (CD-ROM 2048, magneto-optical 1024/2048/4096):
+ * whole logical blocks straight to or from buf, the parts of a logical block through the bounce buffer
+ * (read, and for a write changed and written back). AmigaDOS partitions on such a drive (the install CD)
+ * have 512-byte blocks in their DosEnvec. *act counts the bytes of buf moved. */
+static int rw512(struct unit *u, int write, u32 lba, u32 count, u8 *buf, u32 *act)
+{
+	u32 s = u->bshift - 9, mask = (1u << s) - 1;
+	int r;
+	if (!s) return rw_unit(u, write, lba, count, buf, act);
+	if (!devb->bounce) return 45;
+	while (count) {
+		u32 off = lba & mask, a = 0, i;
+		if (!off && count > mask) {
+			u32 n = count >> s;
+			r = rw_unit(u, write, lba >> s, n, buf, act);
+			if (r) return r;
+			n <<= s;
+			lba += n; count -= n; buf += n << 9;
+			continue;
+		}
+		{
+			u32 m = mask + 1 - off;
+			u8 *b = devb->bounce + (off << 9);
+			if (m > count) m = count;
+			if ((r = rw_unit(u, 0, lba >> s, 1, devb->bounce, &a)) != 0) return r;
+			for (i = 0; i < (m << 9); i++) { if (write) b[i] = buf[i]; else buf[i] = b[i]; }
+			if (write && (r = rw_unit(u, 1, lba >> s, 1, devb->bounce, &a)) != 0) return r;
+			*act += m << 9;
+			lba += m; count -= m; buf += m << 9;
+		}
+	}
+	return 0;
 }
 
 /* ---------------- exec device entry points (called from cart.S stubs) ---------------- */
@@ -562,10 +597,15 @@ static void perform(u32 io)
 	case 2: case 3:                                   /* CMD_READ, CMD_WRITE */
 	case 24: case 25: {                               /* TD_READ64, TD_WRITE64 (high word in io_Actual) */
 		u32 m = u->bsize - 1;
-		if ((cmd >= 24 && IO_ACTUAL(io)) || (IO_OFFSET(io) & m) || (IO_LENGTH(io) & m)) { err = 26 /* TDERR_SeekError */; break; }
+		if ((cmd >= 24 && IO_ACTUAL(io)) || ((IO_OFFSET(io) | IO_LENGTH(io)) & 511)) { err = 26 /* TDERR_SeekError */; break; }
 		if ((cmd == 3 || cmd == 25) && (u->type == 5 || u->macpart)) { err = 28 /* TDERR_WriteProt */; break; }
 		if (u->removable && !u->media) check_media(u);
 		if (u->removable && !u->media) { err = 29 /* TDERR_DiskChanged */; break; }
+		if ((IO_OFFSET(io) | IO_LENGTH(io)) & m) {
+			/* 512-byte blocks on a drive with larger blocks: an AmigaDOS partition there */
+			err = rw512(u, cmd == 3 || cmd == 25, IO_OFFSET(io) >> 9, IO_LENGTH(io) >> 9, (u8 *)IO_DATA(io), &act);
+			break;
+		}
 		{
 			u32 lba = IO_OFFSET(io) >> u->bshift, n = IO_LENGTH(io) >> u->bshift, have = n;
 			/* CD-ROM: blocks past the end of the disc read as zeros. CD filesystems read ahead in
@@ -690,8 +730,9 @@ extern u8 diag_area[];
 
 static u8 blk[512];
 
-/* Mount blocks [start, start+count) of unit id as DHn. Geometry: 1 surface, bpt blocks per
- * "track" with bpt dividing both start and count, so LowCyl/HighCyl land exactly on the partition. */
+/* Mount blocks [start, start+count) of unit id as DHn. Geometry: cylinders of a power of two blocks that
+ * divides both start and count (tracks of up to 32 blocks), so LowCyl/HighCyl land exactly on the
+ * partition. */
 /* Boot priority: the partitions on the SCSI disk the Mac booted from (loader handoff HWINFO[16] at
  * $F7F000, magic 'AOSH') boot first (0); partitions on other disks stay mounted and bootable at -10
  * (fallback / Early Startup menu). With Cmd-Opt-Shift-Delete the Mac boots the next SCSI disk, and the
@@ -715,7 +756,7 @@ static int read_volkey(int id, u32 start, u32 count, u8 *key)
 {
 	static u8 rb[512];
 	u32 act = 0, i;
-	if (rw_blocks(id, 0, start + (count + 1) / 2, 1, rb, &act)) return 0;
+	if (rw512(&devb->u[id], 0, start + (count + 1) / 2, 1, rb, &act)) return 0;
 	if (rb[3] != 2 || rb[511] != 1) return 0;                      /* T_HEADER / ST_ROOT */
 	for (i = 0; i < 32; i++) key[i] = rb[432 + i];
 	for (i = 0; i < 12; i++) key[32 + i] = rb[484 + i];
@@ -749,21 +790,25 @@ static int mount_part1(int id, u32 start, u32 count, u32 dostype, int n)
 {
 	static u32 pkt[4 + 20];
 	static char dosname[8];
-	u32 exp, dn, cd, bpt = 32, blocks = count, i;
+	u32 exp, dn, cd, cyl = 2048, bpt, blocks = count, i;
 	exp = call(SYSBASE, -552, 0, 0, 0, (u32)"expansion.library", 0);
 	if (!exp) return 0;
-	while (bpt > 1 && ((blocks % bpt) || (start % bpt))) bpt >>= 1;
+	/* blocks per cylinder: the largest power of two up to 2048 that divides start and count; FFS of
+	 * Kickstart 3.1 multiplies the cylinder count with MULU.W (fs/init.asm: (UpperCyl - LowerCyl + 1)
+	 * * secspercyl), so a partition has at most 65535 cylinders (64 GB at 2048 blocks a cylinder) */
+	while (cyl > 1 && ((blocks % cyl) || (start % cyl))) cyl >>= 1;
+	bpt = cyl > 32 ? 32 : cyl;
 	dosname[0] = 'D'; dosname[1] = 'H'; dosname[2] = (char)('0' + n); dosname[3] = 0;
 	for (i = 0; i < 24; i++) pkt[i] = 0;
 	pkt[0] = (u32)dosname; pkt[1] = (u32)devname; pkt[2] = (u32)id; pkt[3] = 0;
 	pkt[4 + 0] = 16;              /* de_TableSize: through de_DosType (BootPoint boot, not BootBlocks) */
 	pkt[4 + 1] = 128;             /* de_SizeBlock (longs) */
-	pkt[4 + 3] = 1;               /* de_Surfaces */
+	pkt[4 + 3] = cyl / bpt;       /* de_Surfaces */
 	pkt[4 + 4] = 1;               /* de_SectorPerBlock */
 	pkt[4 + 5] = bpt;             /* de_BlocksPerTrack */
 	pkt[4 + 6] = 2;               /* de_Reserved */
-	pkt[4 + 9] = start / bpt;     /* de_LowCyl */
-	pkt[4 + 10] = (start + blocks) / bpt - 1;
+	pkt[4 + 9] = start / cyl;     /* de_LowCyl */
+	pkt[4 + 10] = (start + blocks) / cyl - 1;
 	pkt[4 + 11] = 30;             /* de_NumBuffers */
 	pkt[4 + 12] = MEMF_PUBLIC;    /* de_BufMemType */
 	pkt[4 + 13] = 0x00FE00;       /* de_MaxTransfer */
@@ -886,41 +931,48 @@ void scsi_init(void)
 	call(SYSBASE, -432, 0, 0, 0, base, 0);                /* AddDevice */
 	/* Every disk on the bus is mounted. The disk the Mac booted from goes first (its partitions become
 	 * DH0.. and boot, pri 0); other disks follow at boot pri -10 (see boot_pri_for). */
+	devb->bounce = (u8 *)AllocMem(4096, MEMF_PUBLIC);
 	for (pass = 0; pass < 2; pass++) for (i = 0; i < 7; i++) {
 		struct unit *u = &devb->u[i];
 		u32 act = 0;
 		if ((boot_pri_for((int)i) == 0) != (pass == 0)) continue;
-		if (!u->present || u->type != 0 || u->bsize != 512) continue;
-		if (u->blocks == 1760) continue;              /* an ADF image: a floppy disk (cart/floppy/trackdisk.c) */
-		if (rw_blocks((int)i, 0, 0, 1, blk, &act)) continue;
+		if (!u->present || (u->type != 0 && u->type != 5) || !u->bsize) continue;
+		if (u->type == 5 && !u->media) continue;
+		if (u->blocks == 1760 && u->bsize == 512) continue;   /* an ADF image: a floppy disk (cart/floppy/trackdisk.c) */
+		if (rw512(u, 0, 0, 1, blk, &act)) continue;
 		if (blk[0] == 'D' && blk[1] == 'O' && blk[2] == 'S') {
-			ndh += mount_part((int)i, 0, u->blocks, ((u32)blk[0] << 24) | ((u32)blk[1] << 16) | ((u32)blk[2] << 8) | blk[3], ndh);
+			ndh += mount_part((int)i, 0, u->blocks << (u->bshift - 9), ((u32)blk[0] << 24) | ((u32)blk[1] << 16) | ((u32)blk[2] << 8) | blk[3], ndh);
 		} else if (blk[0] == 'E' && blk[1] == 'R') {
 			/* Apple Partition Map (Inside Macintosh: Devices): entries from block 1, pmSig "PM",
-			 * pmMapBlkCnt +4, pmPyPartStart +8, pmPartBlkCnt +12, pmParType +48. Mount every
-			 * "AOS31_FFS" partition whose first block is an AmigaDOS boot block. */
-			u32 nmap = 1, k;
+			 * pmMapBlkCnt +4, pmPyPartStart +8, pmPartBlkCnt +12, pmParType +48, in the drive's
+			 * logical blocks; on a CD-ROM the map of 2048-byte blocks (entry k at byte 2048 k, as Mac OS
+			 * CDs and the install CD (mkcd.py) have it), whatever block size the drive is set to. mu =
+			 * 512-byte blocks per map block. Mount every "AOS31_FFS" partition whose first block is
+			 * an AmigaDOS boot block. */
+			u32 nmap = 1, k, mu = u->type == 5 ? 4 : 1u << (u->bshift - 9);
 			for (k = 1; k <= nmap && k < 64; k++) {
 				static const char want[] = "AOS31_FFS";
 				u32 a2 = 0, st, cnt, j;
 				int match = 1;
-				if (rw_blocks((int)i, 0, k, 1, blk, &a2) || blk[0] != 'P' || blk[1] != 'M') break;
+				if (rw512(u, 0, k * mu, 1, blk, &a2) || blk[0] != 'P' || blk[1] != 'M') break;
 				nmap = ((u32)blk[4] << 24) | ((u32)blk[5] << 16) | ((u32)blk[6] << 8) | blk[7];
-				st = ((u32)blk[8] << 24) | ((u32)blk[9] << 16) | ((u32)blk[10] << 8) | blk[11];
-				cnt = ((u32)blk[12] << 24) | ((u32)blk[13] << 16) | ((u32)blk[14] << 8) | blk[15];
+				st = (((u32)blk[8] << 24) | ((u32)blk[9] << 16) | ((u32)blk[10] << 8) | blk[11]) * mu;
+				cnt = (((u32)blk[12] << 24) | ((u32)blk[13] << 16) | ((u32)blk[14] << 8) | blk[15]) * mu;
 				for (j = 0; j < sizeof want; j++) if (blk[48 + j] != (u8)want[j]) { match = 0; break; }
 				if (!match) {
 					static const char hfs[] = "Apple_HFS";
 					for (j = 0; j < sizeof hfs; j++) if (blk[48 + j] != (u8)hfs[j]) break;
-					if (j == sizeof hfs) add_macpart((int)i, st, cnt);
+					if (j == sizeof hfs && u->type == 0 && u->bsize == 512) add_macpart((int)i, st, cnt);
 					continue;
 				}
 				a2 = 0;
-				if (rw_blocks((int)i, 0, st, 1, blk, &a2)) continue;
+				if (rw512(u, 0, st, 1, blk, &a2)) continue;
 				if (blk[0] == 'D' && blk[1] == 'O' && blk[2] == 'S')
 					ndh += mount_part((int)i, st, cnt, ((u32)blk[0] << 24) | ((u32)blk[1] << 16) | ((u32)blk[2] << 8) | blk[3], ndh);
 				else { puts_("[scsi] id "); hex(i, 1); puts_(": AOS31_FFS partition without a DOS boot block\n"); }
 			}
+		} else if (u->type == 5) {
+			continue;                                     /* a CD for a CD filesystem (unit 7) */
 		} else if (rw_blocks((int)i, 0, 2, 1, blk, &act) == 0 && blk[0] == 'B' && blk[1] == 'D') {
 			add_macpart((int)i, 0, u->blocks);
 		} else {

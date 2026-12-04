@@ -1,4 +1,4 @@
-/* aos31mac68k: boot-time self test of the cartridge devices; built only with
+/* aosmac68k: boot-time self test of the cartridge devices; built only with
  * make DEVFLAGS=-DDEV_SELFTEST (RomTag "devices.selftest", priority -55, in romtags.S).
  * Plays 0.5 s of 440 Hz on channel 0 (left) and 880 Hz on channel 1 (right) through audio.device,
  * writes a line through serial.device, and reports what the dummies answer. */

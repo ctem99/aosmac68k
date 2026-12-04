@@ -86,7 +86,7 @@ void spr_frame(const u16 *r, int wb)
 	for (n = 0; n < 8; n++) {
 		struct spr *s = &S[n];
 		u16 da = r[(0x144 >> 1) + 4 * n], db = r[(0x146 >> 1) + 4 * n];
-		s->pt = (((u32)r[(0x120 >> 1) + 2 * n] << 16) | r[(0x122 >> 1) + 2 * n]) & 0x001FFFFE;
+		s->pt = (((u32)r[(0x120 >> 1) + 2 * n] << 16) | r[(0x122 >> 1) + 2 * n]) & chip_mask;
 		s->pos = r[(0x140 >> 1) + 4 * n]; s->ctl = r[(0x142 >> 1) + 4 * n];
 		ctlpos(s);
 		s->dma = 0; s->fetch = 0; s->armed = (u8)((spr_arm >> n) & 1); s->wb = 2;
@@ -102,7 +102,7 @@ void spr_move(u16 reg, u16 v)
 	if (reg < 0x140) {
 		s = &S[(reg - 0x120) >> 2];
 		if (reg & 2) s->pt = (s->pt & 0xFFFF0000) | (v & 0xFFFE);
-		else s->pt = (((u32)v << 16) | (s->pt & 0xFFFF)) & 0x001FFFFE;
+		else s->pt = (((u32)v << 16) | (s->pt & 0xFFFF)) & chip_mask;
 		return;
 	}
 	s = &S[(reg - 0x140) >> 3];
@@ -128,11 +128,11 @@ int spr_dma(int y, int on)
 				if (s->dma) {
 					for (i = 0; i < fwb; i++) { s->a[i] = p[i]; s->b[i] = p[fwb + i]; }
 					s->wb = (u8)fwb; s->armed = 1;
-					s->pt = (s->pt + 2 * (u32)fwb) & 0x001FFFFE;
+					s->pt = (s->pt + 2 * (u32)fwb) & chip_mask;
 				} else if (s->fetch) {
 					s->pos = *(const volatile u16 *)p; s->ctl = *(const volatile u16 *)(p + fwb);
 					ctlpos(s); s->armed = 0; s->fetch = 0;
-					s->pt = (s->pt + 2 * (u32)fwb) & 0x001FFFFE;
+					s->pt = (s->pt + 2 * (u32)fwb) & chip_mask;
 				}
 			}
 		}

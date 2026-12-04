@@ -367,12 +367,12 @@ u32 bench(int k, u8 *buf)                           /* microseconds, timed on VI
 /* page descriptor address of a logical address (4 KB pages; 0 = not found) */
 u32 pdesc(u32 urp, u32 la)
 {
-	u32 rd = R32(urp + (la >> 25) * 4), pd, d;
+	u32 rd = R32(TAB_LOG(urp) + (la >> 25) * 4), pd, d;
 	if (!(rd & 2)) return 0;
-	pd = R32((rd & 0xFFFFFE00) + ((la >> 18) & 0x7F) * 4);
+	pd = R32(TAB_LOG(rd & 0xFFFFFE00) + ((la >> 18) & 0x7F) * 4);
 	if (!(pd & 2)) return 0;
-	d = (pd & 0xFFFFFF00) + ((la >> 12) & 0x3F) * 4;
-	if ((R32(d) & 3) == 2) d = R32(d) & ~3u;
+	d = TAB_LOG(pd & 0xFFFFFF00) + ((la >> 12) & 0x3F) * 4;
+	if ((R32(d) & 3) == 2) d = TAB_LOG(R32(d) & ~3u);
 	return (R32(d) & 1) ? d : 0;
 }
 

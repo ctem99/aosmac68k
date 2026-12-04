@@ -24,7 +24,9 @@
  *   peripheral types, 4 bits per ID (ID n at bit 4n; $F none); [20] bits 0-7 the IDs answering as a
  *   DaynaPORT network device (INQUIRY type 3, vendor "Dayna");
  *   [21] the monitor: the enabled video sResource's id, which the ROM chose from the sense lines;
- *   [22..31] measurements (stage 2, CAPS_M_*); [32..63] reserved, zero. */
+ *   [22..31] measurements (stage 2, CAPS_M_*): [22] CPU index, [23] RAM read KB/s, [24] video RAM KB/s,
+ *   [25] external clock on the TRxC pin of the modem port, [26] of the printer port, in kHz (sccclk.h;
+ *   0 none: a MIDI interface's clock, autocfg.h midi_clk_class); [32..63] reserved, zero. */
 #ifndef CAPS_H
 #define CAPS_H
 #define CAPS_ADDR    0x00F7F800
@@ -34,6 +36,7 @@
 enum { CAPS_ID, CAPS_VER, CAPS_MACH, CAPS_CPU, CAPS_FPU, CAPS_MMU, CAPS_RAM, CAPS_VRAM, CAPS_SND,
        CAPS_SNDATTR, CAPS_SNDBITS, CAPS_VIDEO, CAPS_DEPTHS, CAPS_MAXMODE, CAPS_NET, CAPS_SERIAL,
        CAPS_FLOPPY, CAPS_HDWR, CAPS_SCSI, CAPS_SCSITYPES, CAPS_SCSINET, CAPS_MONITOR, CAPS_M0 };
+#define CAPS_EXTCLK  25                      /* [25] modem port, [26] printer port */
 #define CAPS_SND_PRESENT  0x80000000u
 #define CAPS_SCSI_FILLED  0x80000000u
 #endif

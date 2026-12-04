@@ -1,4 +1,4 @@
-/* Mac.card: Picasso96 board driver for the aos31mac68k Mac framebuffer (gas syntax).
+/* Mac.card: Picasso96 board driver for the aosmac68k Mac framebuffer (gas syntax).
  * Library skeleton after P96CardDevelop HardWare/PiccoloSD64.card.asm: RomTag, RTF_AUTOINIT, the two
  * extra vectors FindCard (-30) / InitCard (-36). BoardInfo callbacks get register arguments
  * (a0 = BoardInfo, ...; P96_Driver_Development): the trivial ones are written here and keep every
@@ -109,6 +109,15 @@ cb_SetGC:				/* a0 bi, a1 ModeInfo, d0 border */
 cb_SetPanning:				/* a0 bi, a1 memory, d0 width, d1 xoff, d2 yoff, d7 format */
 	move.w	%d1, BI_XOffset(%a0)
 	move.w	%d2, BI_YOffset(%a0)
+	movem.l	%d0-%d2/%a0-%a1, -(%sp)
+	and.l	#0xffff, %d2
+	and.l	#0xffff, %d1
+	move.l	%d2, -(%sp)
+	move.l	%d1, -(%sp)
+	move.l	%a1, -(%sp)
+	jbsr	set_panning
+	lea	12(%sp), %sp
+	movem.l	(%sp)+, %d0-%d2/%a0-%a1
 	rts
 cb_CalcBPR:				/* a0 bi, d0.w width, d7 format -> d0.w bytes per row */
 	movem.l	%d1/%a0-%a1, -(%sp)

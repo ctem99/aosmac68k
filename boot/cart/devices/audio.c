@@ -1,4 +1,4 @@
-/* aos31mac68k: native audio.device on the Macintosh sound chip (ASC/EASC, Quadra 800).
+/* aosmac68k: native audio.device on the Macintosh sound chip (ASC/EASC, Quadra 800).
  *
  * Same API as the Kickstart audio.device (AmigaOS 3.1 autodocs audio.doc, devices/audio.h), but no
  * Paula underneath: the four channels are mixed in software (8-bit signed samples, rate =

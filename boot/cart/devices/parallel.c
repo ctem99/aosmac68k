@@ -1,4 +1,4 @@
-/* aos31mac68k: dummies for hardware the Macintosh does not have. They fail fast and cleanly, so
+/* aosmac68k: dummies for hardware the Macintosh does not have. They fail fast and cleanly, so
  * programs never hang on a port that is not there.
  *  - parallel.device (a disk module in 3.1; DEVS:parallel.device would wait forever for a printer's
  *    ACK on the CIA): this resident is found first and every OpenDevice returns IOERR_OPENFAIL. */

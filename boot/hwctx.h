@@ -12,10 +12,6 @@
 #define HWC_KEY_F 2
 #define HWC_KEY_P 4
 #define HWC_KEY_ONCE 8                 /* started by the report table flag (Early Startup Control) */
-/* the Mac ROM's exception vectors ($0-$3FF as the ROM left them), copied by stage 2's takeover to the
- * handoff page: the ROM's restart code (ROMBase + $0A) takes exceptions through low memory, so a Mac
- * restart from AmigaOS (Early Startup Control, Full Check...) writes them back to $0 first */
-#define ROMVEC_ADDR 0x00F7FC00
 struct hwctx {
 	u32 magic, mode, scsi_id, cfg_lba;
 	u32 fb, fb_phys, fbrow, fbw, fbh, fbdepth;   /* main screen as the Mac ROM set it: logical, physical */

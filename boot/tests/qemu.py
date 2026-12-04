@@ -9,6 +9,8 @@ QEMU = os.environ.get('QEMU', 'qemu-system-m68k')
 MAC_ROM = os.environ.get('MAC_ROM', '/Volumes/osport/resources/dumps/oldworldmac/1MB ROMs/'
                          '1993-02 - F1ACAD13 - Quadra, Centris 610,650,800.ROM')
 PING = 0.3
+# the Mac's RAM in MB for every run (tests/run.py --mem); qemu's q800 starts the Mac ROM with 2^n MB
+MEM = int(os.environ.get('TEST_MEM', '64'))
 
 
 class Monitor:
@@ -51,7 +53,7 @@ class Monitor:
 class Qemu:
     """One qemu run. args: machine-specific arguments (disks, -kernel, ...). out: directory for
     A.log, B.log, cmdline.txt, screenshots. Use as a context manager: the process is always stopped."""
-    def __init__(self, name, out, args, mem=64, bios=True, extra_serial=None, audio_wav=None, console='B'):
+    def __init__(self, name, out, args, mem=None, bios=True, extra_serial=None, audio_wav=None, console='B'):
         """console: the SCC channel of the debug console, B with the Mac ROM (both channels set up by
         stage 2), A on the -kernel bench (cart/vecs.c putc_)"""
         self.name, self.out, self.console = name, out, console
@@ -61,7 +63,7 @@ class Qemu:
             if os.path.exists(f): os.remove(f)
         self.sockdir = tempfile.mkdtemp(prefix='aosq', dir='/tmp' if os.path.isdir('/tmp') else None)
         sock = os.path.join(self.sockdir, 'm')
-        cmd = [QEMU, '-M', 'q800', '-m', str(mem), '-display', 'cocoa', '-name', name]
+        cmd = [QEMU, '-M', 'q800', '-m', str(mem or MEM), '-display', 'cocoa', '-name', name]
         if bios: cmd += ['-bios', MAC_ROM]
         if audio_wav:
             cmd += ['-audiodev', 'wav,id=snd0,path=' + audio_wav, '-machine', 'q800,audiodev=snd0']

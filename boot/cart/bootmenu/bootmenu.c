@@ -1,4 +1,4 @@
-/* aos31mac68k: fork of the AmigaOS 3.1 Early Startup Control (v40_src/kickstart/bootmenu/bootmenu.c,
+/* aosmac68k: fork of the AmigaOS 3.1 Early Startup Control (v40_src/kickstart/bootmenu/bootmenu.c,
  * 40.x), built with GCC (bm_gcc.h, bm_lvo.h) as a module on the boot disk: the extension's resident
  * stub "bootmenu" (bm_stub.c, bm_tag.S: the name, priority -50 and RTF_COLDSTART of the ROM's module,
  * which cart/devices/romdev.c disables) loads it only when the mouse button is held or the menu left
@@ -7,7 +7,7 @@
  * it (the Mac has one button), the main page holds three more buttons, and three pages were added
  * in the same style: Hardware Options (chip set, memory, Picasso96), Memory Options (reached from
  * Hardware Options: installed RAM and the fast RAM limit), Joystick Options (cart/adb.c joystick
- * layer: layer, layout, keys) and Serial Options (HWINFO[48]); see "aos31mac68k additions". */
+ * layer: layer, layout, keys) and Serial Options (HWINFO[48]); see "aosmac68k additions". */
 
 
 /* Define the symbol NO_DIAGNOSTIC to compile a version of this file that
@@ -59,6 +59,8 @@
 #include "bm_calls.h"
 #include "../../caps.h"
 #include "../../autocfg.h"
+typedef unsigned int u32;
+#include "../../memmap.h"
 
 /* the Kickstart extension's entries and data, through the stub's call table (bm_calls.h) */
 static const struct bm_calls *bmc;
@@ -258,9 +260,9 @@ static const struct TextAttr topazAttr =
 /*****************************************************************************/
 
 
-static BOOL joyPage;        /* aos31mac68k: the Joystick Options page is up (raw keys assign keys) */
-static UWORD ghostN;        /* aos31mac68k: entries ghosted on this page (GhostEntries) */
-static struct Gadget *serGad;  /* aos31mac68k: main page, Serial Options... */
+static BOOL joyPage;        /* aosmac68k: the Joystick Options page is up (raw keys assign keys) */
+static UWORD ghostN;        /* aosmac68k: entries ghosted on this page (GhostEntries) */
+static struct Gadget *serGad;  /* aosmac68k: main page, Serial Options... */
 static BOOL capVideo(VOID), capSerial(VOID);
 
 #define WIDTH  640
@@ -304,7 +306,7 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_DOBOOT             "Boot"
 #define MSG_DOBOOTNOSTARTUP    "Boot With No Startup-Sequence"
 
-/* aos31mac68k additions, in the wording of the strings above */
+/* aosmac68k additions, in the wording of the strings above */
 #define MSG_HW                 "Hardware Options..."
 #define MSG_JOY                "Joystick Options..."
 #define MSG_SER                "Serial Options..."
@@ -336,6 +338,17 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_HW_CHIPONLY        "Chip Only"
 #define MSG_HW_MEMOPT          "Memory Options..."
 #define MSG_HW_FLOPPY          "Floppy Options..."
+#define MSG_CPU                "CPU Options..."
+#define MSG_CPU_TITLE          "CPU Options"
+#define MSG_CPU_CPU            "CPU"
+#define MSG_CPU_EQUIPPED       " (Equipped)"
+#define MSG_CPU_CACHES         "CPU Caches"
+#define MSG_CPU_COPYBACK       "Copyback"
+#define MSG_CPU_WRITETHROUGH   "Write-Through"
+#define MSG_CPU_DATAONLY       "Data Only"
+#define MSG_CPU_INSTONLY       "Instruction Only"
+#define MSG_CPU_COMPAT         "68000 Compatibility"
+#define MSG_CPU_INFO           "(used at the next start)"
 #define MSG_FD_TITLE           "Floppy Options"
 #define MSG_FD_DRIVES          "Drives"
 #define MSG_FD_NODISK          "No Disk"
@@ -360,6 +373,18 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_MEM_MAXIMUM        "Maximum (%s)"
 #define MSG_MEM_CUSTOM         "Custom"
 #define MSG_MEM_SIZE           "Custom Size"
+#define MSG_MEM_CHIPRAM        "Chip RAM"
+#define MSG_MEM_CHIP512        "512 KB"
+#define MSG_MEM_CHIP1          "1 MB"
+#define MSG_MEM_CHIP2          "2 MB"
+#define MSG_MEM_CHIP4          "4 MB"
+#define MSG_MEM_CHIP8          "8 MB"
+#define MSG_MEM_P96            "Picasso96 Memory"
+#define MSG_MEM_P96NONE        "Video RAM"
+#define MSG_MEM_P96PLUS1       "+ 1 MB"
+#define MSG_MEM_P96PLUS2       "+ 2 MB"
+#define MSG_MEM_P96PLUS4       "+ 4 MB"
+#define MSG_MEM_P96PLUS8       "+ 8 MB"
 #define MSG_MEM_MB             "%ld MB"
 #define MSG_MEM_MBFRAC         "%ld.%s MB"
 #define MSG_MEM_KB             "%ld KB"
@@ -372,9 +397,6 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_MEM_FAST           "Fast RAM"
 #define MSG_MEM_NOTUSED        "Not Used"
 #define MSG_MEM_RESERVED       "Reserved"
-#define MSG_MEM_CIA            "CIA Space"
-#define MSG_MEM_CLOCK          "Clock, Custom Chips"
-#define MSG_MEM_AUTOCONFIG     "Autoconfig Space"
 #define MSG_MEM_EXTENSION      "Extension"
 #define MSG_MEM_MMU            "MMU Tables"
 #define MSG_MEM_HANDOFF        "Handoff Block"
@@ -402,6 +424,14 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_SER_TITLE          "Serial Options"
 #define MSG_SER_CONSOLE        "Debug Console"
 #define MSG_SER_BAUD           "Baud Rate"
+#define MSG_SER_MIDICLK        "MIDI Clock"
+#define MSG_SER_NONE           "None"
+#define MSG_SER_05MHZ          "0.5 MHz"
+#define MSG_SER_1MHZ           "1 MHz"
+#define MSG_SER_2MHZ           "2 MHz"
+#define MSG_SER_PAULA          "Paula Serial"
+#define MSG_SER_MODEM          "Modem Port"
+#define MSG_SER_PRINTER        "Printer Port"
 #define MSG_AUTO               "Automatic (%s)"
 #define MSG_PROF               "Profiles..."
 #define MSG_PROF_TITLE         "Profiles"
@@ -440,7 +470,7 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define GFX_CHIPTYPE_ID       13
 #define GFX_DISPLAYTYPE_ID    14
 #define DIAG_CONTINUE_ID      15
-#define MAIN_HW_ID            16      /* aos31mac68k additions */
+#define MAIN_HW_ID            16      /* aosmac68k additions */
 #define MAIN_JOY_ID           17
 #define MAIN_SER_ID           18
 #define HW_USE_ID             19      /* Use, Save, Cancel: consecutive (OurButtons) */
@@ -471,6 +501,8 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MEM_SIZE_ID           54
 #define MEM_LIST_ID           55
 #define HW_MEMOPT_ID          56
+#define MEM_CHIPRAM_ID        57      /* 57-59, 150-159: the RAM layout's gadgets */
+#define MEM_P96_ID            58
 #define FD_USE_ID             60      /* Use, Save, Cancel: consecutive (OurButtons) */
 #define FD_SAVE_ID            61
 #define FD_CANCEL_ID          62
@@ -478,6 +510,13 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define FD_DISK_ID            64      /* 64-67: DF0:-DF3: */
 #define FD_HW_ID              68      /* Hardware Options: Floppy Options... */
 #define FD_WPROT_ID           69
+#define CPU_USE_ID            70      /* Use, Save, Cancel: consecutive (OurButtons) */
+#define CPU_SAVE_ID           71
+#define CPU_CANCEL_ID         72
+#define CPU_CPU_ID            73
+#define CPU_CACHES_ID         74
+#define CPU_COMPAT_ID         75
+#define MAIN_CPU_ID           76
 #define PICK_USE_ID           80      /* file picker (FilePick) */
 #define PICK_CANCEL_ID        81
 #define PICK_LIST_ID          82
@@ -499,6 +538,8 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define PROF_CANCEL_ID        108
 #define MAIN_PROF_ID          109     /* Profiles... */
 #define HW_PAULA_ID           110     /* Hardware Options: Paula */
+#define SER_MIDICLK_ID        160     /* Serial Options: MIDI Clock, Paula Serial (160-169) */
+#define SER_PAULA_ID          161
 
 
 /*****************************************************************************/
@@ -801,7 +842,7 @@ static VOID PreparePage(struct GlobalData *gd, struct NewGadget *ng, STRPTR titl
 /*****************************************************************************/
 
 
-/* aos31mac68k: ghosting, for every page (README.md "Ghosting and Automatic"). What this machine or
+/* aosmac68k: ghosting, for every page (README.md "Ghosting and Automatic"). What this machine or
  * configuration cannot do is ghosted:
  *  - a whole gadget: GhostGadget, gadtools' own rendering (GA_Disabled);
  *  - single entries of an MX or cycle gadget, which gadtools cannot ghost one by one: GhostEntries
@@ -980,7 +1021,7 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_DOBOOTNS_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
-    /* two columns (aos31mac68k): Kickstart's entries and the diagnostics on the left, the port's
+    /* two columns (aosmac68k): Kickstart's entries and the diagnostics on the left, the port's
      * settings pages on the right; Optimal Settings below. Row 124 is kept free in both columns. */
     ng.ng_LeftEdge   = 40;
     ng.ng_TopEdge    = 56;
@@ -989,7 +1030,7 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_BOOT_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
-    ng.ng_TopEdge    = 73;
+    ng.ng_TopEdge    = 68;
     ng.ng_GadgetText = MSG_GFX;
     ng.ng_GadgetID   = MAIN_GFX_ID;
     gd->gd_LastAdded = BMCreateGadget(gd,BUTTON_KIND,
@@ -1033,6 +1074,11 @@ struct NewGadget ng;
     ng.ng_TopEdge    = 107;
     ng.ng_GadgetText = MSG_PROF;
     ng.ng_GadgetID   = MAIN_PROF_ID;
+    gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
+
+    ng.ng_TopEdge    = 124;
+    ng.ng_GadgetText = MSG_CPU;
+    ng.ng_GadgetID   = MAIN_CPU_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
     ng.ng_LeftEdge   = 185;
@@ -1288,10 +1334,16 @@ ULONG            i;
 /* Full Check (README.md "Full check"): Restart sets the report table's one-shot flag (report.h
  * RPT_F_CHECK_ONCE, the table in the block before the settings block, its checksum long [127] =
  * ~sum of [0..126]) and restarts the Mac through its ROM (ShutDownMgr.a ShutRestart: JMP to ROMBase
- * $40800000 + $0A, with caches, MMU and VBR as at a reset, low memory $0-$FFFF cleared so that the ROM
- * starts cold); stage 2 then runs the Mac part of the check before AmigaOS starts. The extension's MMU
- * tables map RAM one to one, so this code (loaded into fast RAM, above $10000) runs on with the MMU
- * off. */
+ * $40800000 + $0A) with caches, MMU and VBR as at a reset and low memory $0-$FFFF cleared, so that
+ * the ROM starts cold; stage 2 then runs the Mac part of the check before AmigaOS starts.
+ * The MMU goes off as stage 2's takeover turned it on (stage2.S mmu_switch), backwards: tables built
+ * in the boot tables' area (../../memmap.h; only a ColdReboot uses them, and none follows) map the
+ * handoff page at $F7F000 and at its physical address. bm_macrestart copies the switch to the handoff
+ * page's MM_STUB and jumps there; the switch loads those tables, goes on at the page's physical
+ * address and turns translation off. Then the ROM's vectors, saved by stage 2 at MM_ROMVEC, go back to
+ * $0: the ROM's restart code takes exceptions through low memory. bm_rs: root table (physical), the
+ * switch's second half at its physical address, the saved vectors (physical). */
+ULONG bm_rs[3];
 extern VOID bm_restart(VOID);
 __asm__(
 "	.globl	bm_restart\n"
@@ -1300,9 +1352,9 @@ __asm__(
 "	lea	bm_macrestart(%pc),%a5\n"
 "	jsr	-30(%a6)\n"
 "	rts\n"
-"	.globl	bm_macrestart\n"
 "bm_macrestart:\n"
 "	ori.w	#0x0700,%sr\n"
+"	movem.l	bm_rs,%d2/%a1-%a2\n"
 "	moveq	#5,%d1\n"                       /* a PTEST: qemu (target/m68k helper.c HELPER(ptest)) */
 "	movec	%d1,%dfc\n"                     /* clears its fault status there; after an MMU fault */
 "	suba.l	%a0,%a0\n"                      /* (the write trap) it keeps the ATC bit for later bus */
@@ -1315,24 +1367,40 @@ __asm__(
 "	moveq	#0,%d0\n"
 "	movec	%d0,%cacr\n"
 "	cinva	%bc\n"
+"	lea	bm_switch(%pc),%a0\n"            /* the switch -> MM_STUB */
+"	move.l	#0x00F7FF00,%a3\n"
+"	move.w	#(bm_switch_end - bm_switch) / 2 - 1,%d1\n"
+"1:	move.w	(%a0)+,(%a3)+\n"
+"	dbra	%d1,1b\n"
+"	jmp	0x00F7FF00\n"
+"	.globl	bm_switch, bm_switch_off\n"
+"bm_switch:\n"
+"	movec	%d2,%urp\n"
+"	movec	%d2,%srp\n"
 "	pflusha\n"
+"	nop\n"
+"	jmp	(%a1)\n"                         /* the same page at its physical address */
+"bm_switch_off:\n"
+"	moveq	#0,%d0\n"
 "	movec	%d0,%tc\n"
+"	pflusha\n"
+"	nop\n"
 "	movec	%d0,%itt0\n"
 "	movec	%d0,%itt1\n"
 "	movec	%d0,%dtt0\n"
 "	movec	%d0,%dtt1\n"
 "	movec	%d0,%vbr\n"
-"	pflusha\n"
 "	move.l	#0x10000,%a0\n"                /* low memory cleared: the ROM starts cold (SysEqu.a */
-"1:	clr.l	-(%a0)\n"                       /* WarmStart $CFC is AmigaOS data now) */
-"	cmp.l	#0,%a0\n"
-"	bne.s	1b\n"
-"	move.l	#0x00F7FC00,%a1\n"             /* the ROM's vectors as stage 2 found them (hwctx.h */
-"	move.w	#255,%d1\n"                     /* ROMVEC_ADDR) back to $0: its restart code */
-"2:	move.l	(%a1)+,(%a0)+\n"                /* takes exceptions through them */
-"	dbra	%d1,2b\n"
+"2:	clr.l	-(%a0)\n"                       /* WarmStart $CFC is AmigaOS data now) */
+"	cmpa.l	#0,%a0\n"
+"	bne.s	2b\n"
+"	move.w	#255,%d1\n"                     /* the ROM's vectors back to $0 */
+"3:	move.l	(%a2)+,(%a0)+\n"
+"	dbra	%d1,3b\n"
 "	move.l	#0x40800000,%a0\n"
-"	jmp	0x0A(%a0)\n");
+"	jmp	0x0A(%a0)\n"
+"bm_switch_end:\n");
+extern char bm_switch[], bm_switch_off[];
 
 static __attribute__((noinline)) VOID FullCheckPage(struct GlobalData *gd, STRPTR note)
 {
@@ -1361,9 +1429,11 @@ struct NewGadget ng;
 
 static __attribute__((noinline)) VOID FullCheckRestart(struct GlobalData *gd)
 {
-ULONG tab[128], s = 0, i;
+ULONG tab[128], s = 0, i, b, page;
+volatile ULONG *rec = (volatile ULONG *)MM_REC_ADDR;
+struct mm_tab t;
 
-    if (!HWINFO[23] || bmc->disk_io(0,HWINFO[23] - 1,1,tab) || tab[0] != 0x52505454)   /* 'RPTT' */
+    if (!HWINFO[23] || rec[0] != MM_MAGIC || bmc->disk_io(0,HWINFO[23] - 1,1,tab) || tab[0] != 0x52505454)   /* 'RPTT' */
     {
         FullCheckPage(gd,MSG_CHK_NOTAB);
         return;
@@ -1378,12 +1448,20 @@ ULONG tab[128], s = 0, i;
         return;
     }
     puts_("[bootmenu] Full Check: Mac restart\n");
+    b = rec[3];                                 /* struct mm_rec block: the block's physical address */
+    page = b + (MM_HANDOFF - MM_BLOCK);
+    mm_tab_init(&t,MM_BOOT_TAB,b + (MM_BOOT_TAB - MM_BLOCK),MM_FULL_TAB - MM_BOOT_TAB);
+    mm_map(&t,MM_HANDOFF,page,0x1000,MM_WT);
+    mm_map(&t,page,page,0x1000,MM_WT);
+    bm_rs[0] = t.p;
+    bm_rs[1] = page + (MM_STUB - MM_HANDOFF) + ((ULONG)bm_switch_off - (ULONG)bm_switch);
+    bm_rs[2] = b + (MM_ROMVEC - MM_BLOCK);
     bm_restart();
 }
 
 /*****************************************************************************/
 
-/* aos31mac68k additions: Hardware Options, Joystick Options and Serial Options. They edit the
+/* aosmac68k additions: Hardware Options, Joystick Options and Serial Options. They edit the
  * cartridge's settings in the handoff page HWINFO ($F7F000, stage2.c / bootcfg.h / cart/vecs.c
  * boot_settings), which a ColdReboot keeps; like the Display Options above they take effect with the
  * ColdReboot that ends this menu. "Save" also writes them to the settings block of the boot disk
@@ -1398,9 +1476,11 @@ ULONG tab[128], s = 0, i;
 
 static STRPTR chipLabels[]    = { MSG_HW_ORIGINAL, MSG_HW_ECS, MSG_HW_AGA, NULL };
 static STRPTR chipAuto[5], p96Auto[4], drivesAuto[6], layerAuto[4], layoutAuto[5], consoleAuto[4], baudAuto[14];
-static char   autoText[9][AUTO_TEXT], serAutoText[AUTO_TEXT];
+static char   autoText[9][AUTO_TEXT], serAutoText[AUTO_TEXT], midiAutoText[AUTO_TEXT], portAutoText[AUTO_TEXT];
 static STRPTR paulaLabels[]   = { MSG_DISABLED, MSG_HW_MINIMUM, MSG_HW_STANDARD, MSG_HW_MAXIMUM, NULL };
-static STRPTR paulaAuto[6];
+static STRPTR paulaAuto[6], midiAuto[6], portAuto[4];
+static STRPTR midiLabels[]    = { MSG_SER_NONE, MSG_SER_05MHZ, MSG_SER_1MHZ, MSG_SER_2MHZ, NULL };   /* HWINFO[48] bits 16-19 */
+static STRPTR portLabels[]    = { MSG_SER_MODEM, MSG_SER_PRINTER, NULL };                             /* HWINFO[48] bit 20 */
 static STRPTR enableLabels[]  = { MSG_ENABLED, MSG_DISABLED, NULL };
 static STRPTR layerLabels[]   = { MSG_DISABLED, MSG_ENABLED, NULL };
 static STRPTR layoutLabels[]  = { MSG_JOY_1BUTTON, MSG_JOY_2BUTTONS, MSG_JOY_CD32, NULL };
@@ -1431,7 +1511,7 @@ volatile ULONG *c = BMC_HAS(caps) ? (volatile ULONG *)bmc->caps : NULL;
     return c && c[CAPS_ID] == CAPS_MAGIC && c[CAPS_VER] >= 1 ? c : NULL;
 }
 
-/* aos31mac68k: Automatic, for every page (README.md "Ghosting and Automatic"; autocfg.h). Every
+/* aosmac68k: Automatic, for every page (README.md "Ghosting and Automatic"; autocfg.h). Every
  * setting has an entry "Automatic (<what it resolves to on this machine>)" first; the automatic mask
  * in HWX[2] holds one bit per setting (AUTO_*), and HWINFO/HWX hold the resolved value. A manual
  * choice clears the bit of its setting; Optimal Settings sets every bit. */
@@ -1478,8 +1558,8 @@ static LONG  AutoTake(ULONG bit, ULONG active)
     HWX[2] &= ~bit;
     return (LONG)active - 1;
 }
-/* the automatic settings' resolved values into HWINFO and HWX */
-static VOID  AutoResolve(VOID)
+/* the automatic settings' resolved values into HWINFO and HWX (one copy: called from every page's Use) */
+static __attribute__((noinline)) VOID AutoResolve(VOID)
 {
     if (hwxValid())
         auto_apply((const volatile unsigned int *)Caps(),HWX[2],(volatile unsigned int *)HWINFO,(volatile unsigned int *)HWX);
@@ -1542,6 +1622,7 @@ struct mem_info
     ULONG fb_lo, fb_hi;
     ULONG n, lo[16], hi[16], used[16];
     ULONG fast_max, fast_used;
+    ULONG part_n, part_lo[32], part_hi[32], part_kind[32];  /* physical, kinds as memName */
 };
 
 #define MEM_LINES 72
@@ -1556,6 +1637,17 @@ static STRPTR         memLabels[7];
 static char           memLabelText[3][24];
 static ULONG          memVal[6];            /* HWINFO[18] per choice; memCustom: the slider's value */
 static ULONG          memCustom, memChip, memLevels, memLevel;
+/* Chip RAM: HWINFO[17] bits 29-31 (boot/memmap.h mm_chip_bytes: 0 = 2 MB, 1 512 KB .. 5 8 MB), laid out
+ * again by the next ColdReboot (cart/vecs.c relayout) */
+static STRPTR         chipRamLabels[] = { MSG_MEM_CHIP512, MSG_MEM_CHIP1, MSG_MEM_CHIP2, MSG_MEM_CHIP4, MSG_MEM_CHIP8, NULL };
+static const ULONG    chipRamSize[] = { 0x00080000, 0x00100000, 0x00200000, 0x00400000, 0x00800000 };
+static STRPTR         chipRamAuto[7];
+static char           chipRamText[AUTO_TEXT];
+/* Picasso96 Memory: HWX[7] bits 0-2 (boot/memmap.h mm_p96_bytes: 0, 1 the video RAM only,
+ * 2 + 1 MB .. 5 + 8 MB of system RAM as board memory), laid out by the next ColdReboot */
+static STRPTR         p96MemLabels[] = { MSG_MEM_P96NONE, MSG_MEM_P96PLUS1, MSG_MEM_P96PLUS2, MSG_MEM_P96PLUS4, MSG_MEM_P96PLUS8, NULL };
+static STRPTR         p96MemAuto[7];
+static char           p96MemText[AUTO_TEXT];
 
 static VOID MemSize(char *out, ULONG b)     /* "57.75 MB", "512 KB" */
 {
@@ -1630,10 +1722,8 @@ struct mem_info *m = MEMINFO;
 ULONG  plo[MEM_LINES], phi[MEM_LINES], t, total = 0, i, j, k, n = 0;
 STRPTR pname[MEM_LINES], tn;
 char   a[24], s[16], name[16];
-static const ULONG rlo[] = { 0x00A00000, 0x00DC0000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000 };
-static const ULONG rhi[] = { 0x00C00000, 0x00E00000, 0x00E80000, 0x00F00000, 0x00F50000, 0x00F7F000, 0x00F80000, 0x01000000 };
-static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_AUTOCONFIG, MSG_MEM_EXTENSION,
-                          MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART };
+static STRPTR memName[] = { MSG_MEM_RESERVED, MSG_MEM_CHIP, MSG_MEM_FAST, MSG_MEM_NOTUSED, MSG_MEM_EXTENSION,
+                            MSG_MEM_MMU, MSG_MEM_HANDOFF, MSG_MEM_KICKSTART, MSG_MEM_FB, MSG_MEM_NOTMAPPED, MSG_MEM_P96 };
 
 #define PART(l, h, nm) do { if ((h) > (l) && n < MEM_LINES) { plo[n] = (l); phi[n] = (h); pname[n] = (nm); n++; } } while (0)
     NewList((struct List *)&memList);
@@ -1645,22 +1735,13 @@ static STRPTR rname[] = { MSG_MEM_CIA, MSG_MEM_CLOCK, MSG_MEM_RESERVED, MSG_MEM_
         sprintf(name, MSG_MEM_RANGE, i + 1);
         MemLine(gd,MSG_MEM_MAPLINE, a, s, name);
         total += m->ram_sz[i];
-        PART(m->ram_lo[i] + m->ram_map[i], m->ram_lo[i] + m->ram_sz[i], MSG_MEM_NOTMAPPED);
     }
 
-    /* Chip RAM: exec's MaxLocMem ($200000); reserved ranges in $A00000-$FFFFFF: Amiga Hardware
-     * Reference Manual memory map (CIAs, clock and custom chips, reserved, autoconfig), stage2.S
-     * takeover (extension at $F00000, handoff block at $F7F000, Kickstart at $F80000), cart/chip.c
-     * MMU_ROOT .. MMU_AREA_END (MMU tables); exec's $C00000 memory is the first fast RAM range */
-    PART(0, SysBase->MaxLocMem, MSG_MEM_CHIP);
-    for (i = 0; i < 8; i++)
-        PART(rlo[i], rhi[i], rname[i]);
-    PART(m->fb_lo, m->fb_hi, MSG_MEM_FB);
-    for (i = 0; i < m->n && i < 16; i++)
-    {
-        PART(m->lo[i], m->lo[i] + m->used[i], MSG_MEM_FAST);
-        PART(m->lo[i] + m->used[i], m->hi[i], MSG_MEM_NOTUSED);
-    }
+    /* the parts of the physical RAM, from the cartridge's layout (memmap.h, cart/vecs.c
+     * add_fast_ram): chip RAM, the block (extension, MMU tables, handoff block, Kickstart), fast
+     * RAM in use and not used, a frame buffer in RAM, RAM not mapped */
+    for (i = 0; i < m->part_n && i < 32; i++)
+        PART(m->part_lo[i], m->part_hi[i], memName[m->part_kind[i] < 11 ? m->part_kind[i] : 0]);
     for (i = 1; i < n; i++)                  /* by address */
         for (j = i; j > 0 && plo[j - 1] > plo[j]; j--)
         {
@@ -2432,6 +2513,128 @@ ULONG u;
         fdHasPick[u] = FALSE;
 }
 
+/* CPU Options (cart/m68k.c, HWINFO[17] bits 24-27 and HWX[6], autocfg.h AUTO_CPUSEL/CACHES/COMPAT):
+ * the CPU programs are told of (exec AttnFlags; the CPUs above the one equipped ghosted), CPU Caches
+ * and 68000 Compatibility, each with Automatic (the CPU equipped; the chosen CPU's caches: 68000/
+ * 68010 Disabled, 68EC020/68020 Instruction Only, 68030 Write-Through, 68040 Copyback; Enabled).
+ * Choosing a CPU puts the other two back on Automatic, which then follows that CPU. A 68000, 68010
+ * or 68EC020 also sets 24-bit addressing (HWX[7] bit 8, boot/memmap.h). Used at the next start. */
+static STRPTR         cpuNames[7] = { "68000", "68010", "68EC020", "68020", "68030", "68040", NULL };
+static STRPTR         cpuLabels[7], cpuAuto[8], cacheAuto[7], compatAuto[4];
+static char           cpuEqText[24], cpuAutoText[3][AUTO_TEXT];
+static STRPTR         cpuCacheLabels[] = { MSG_CPU_COPYBACK, MSG_CPU_WRITETHROUGH, MSG_CPU_DATAONLY, MSG_CPU_INSTONLY, MSG_DISABLED, NULL };
+static STRPTR         cpuCompatLabels[] = { MSG_DISABLED, MSG_ENABLED, NULL };
+static struct Gadget *cpuGad[3];
+
+static ULONG CpuEquipped(struct GlobalData *gd)          /* 1-6 */
+{
+ULONG a = BMC_HAS(cpu_attn) ? *bmc->cpu_attn : ((struct ExecBase *)SysBase)->AttnFlags, c = caps_cpu((const volatile unsigned int *)Caps());
+
+    if (c)
+        return c;
+    return (a & 8) ? 6 : (a & 4) ? 5 : (a & 2) ? 4 : (a & 1) ? 2 : 1;
+}
+
+/* the caches' and the compatibility's label lists, Automatic following CPU c (0: the one equipped) */
+static VOID CpuAutoLabels(struct GlobalData *gd, ULONG c)
+{
+    AutoLabels(cacheAuto,cpuCacheLabels,cpuCacheLabels[auto_cpu_caches[c ? c : CpuEquipped(gd)]],cpuAutoText[1]);
+    AutoLabels(compatAuto,cpuCompatLabels,MSG_ENABLED,cpuAutoText[2]);
+}
+
+static VOID CpuPage(struct GlobalData *gd)
+{
+struct NewGadget ng;
+ULONG eq = CpuEquipped(gd), f = hwValid() ? HWINFO[17] : 0, c = (f >> 24) & 7, act, i;
+
+    if (c > 6)
+        c = 0;
+    for (i = 0; i < 6; i++)
+        cpuLabels[i] = cpuNames[i];
+    strcpy(cpuEqText,cpuNames[eq - 1]);
+    strcpy(cpuEqText + strlen(cpuEqText),MSG_CPU_EQUIPPED);
+    cpuLabels[eq - 1] = cpuEqText;
+    cpuLabels[6] = NULL;
+    AutoLabels(cpuAuto,cpuLabels,cpuNames[eq - 1],cpuAutoText[0]);
+    CpuAutoLabels(gd,(AutoMask() & AUTO_CPUSEL) ? 0 : c);
+
+    PreparePage(gd,&ng,MSG_CPU_TITLE);
+    OurButtons(gd,&ng,CPU_USE_ID);
+
+    act = AutoActive(AUTO_CPUSEL,(c ? c : eq) - 1);
+    if (act > eq)
+        act = 0;
+    ng.ng_TopEdge    = 60;
+    ng.ng_LeftEdge   = 110;
+    ng.ng_Flags      = PLACETEXT_RIGHT | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_CPU_CPU;
+    ng.ng_GadgetID   = CPU_CPU_ID;
+    cpuGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
+                                      GTMX_Labels,     cpuAuto,
+                                      GTMX_TitlePlace, PLACETEXT_ABOVE,
+                                      GTMX_Spacing,    4,
+                                      GTMX_Active,     act,
+                                      TAG_DONE);
+    GhostEntries(gd,cpuGad[0],MX_KIND,&ng,cpuAuto,4,0x7E & ~((2u << eq) - 1),act);   /* the CPUs above the one equipped */
+
+    ng.ng_LeftEdge   = 380;
+    ng.ng_TopEdge    = 80;
+    ng.ng_Width      = 240;
+    ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_CPU_CACHES;
+    ng.ng_GadgetID   = CPU_CACHES_ID;
+    cpuGad[1] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     cacheAuto,
+                                      GTCY_Active,     AutoActive(AUTO_CACHES,hwxValid() && HWX[6] <= 4 ? HWX[6] : 0),
+                                      TAG_DONE);
+
+    ng.ng_TopEdge    = 110;
+    ng.ng_GadgetText = MSG_CPU_COMPAT;
+    ng.ng_GadgetID   = CPU_COMPAT_ID;
+    cpuGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     compatAuto,
+                                      GTCY_Active,     AutoActive(AUTO_COMPAT,(f >> 27) & 1 ? 0 : 1),
+                                      TAG_DONE);
+    ng.ng_Width      = 87;
+    PutText(gd,MSG_CPU_INFO,0,174,WIDTH,1);
+    DrawBevelBox(&screen->RastPort,10,42,620,120,
+                                    GT_VisualInfo,  visualInfo,
+                                    GTBB_Recessed,  TRUE,
+                                    GTBB_FrameType, BBFT_RIDGE,
+                                    TAG_DONE);
+    CompletePage(gd);
+}
+
+static VOID CpuChosen(struct GlobalData *gd, UWORD a)   /* entry a of CPU: the other two on Automatic for it */
+{
+    CpuAutoLabels(gd,a);
+    GT_SetGadgetAttrs(cpuGad[1],window,NULL,GTCY_Labels,cacheAuto,GTCY_Active,0,TAG_DONE);
+    GT_SetGadgetAttrs(cpuGad[2],window,NULL,GTCY_Labels,compatAuto,GTCY_Active,0,TAG_DONE);
+}
+
+static VOID CpuUse(struct GlobalData *gd)
+{
+ULONG a = 0, k = 0, m = 0;
+LONG  v;
+
+    GT_GetGadgetAttrs(cpuGad[0],window,NULL,GTMX_Active,&a,TAG_DONE);
+    GT_GetGadgetAttrs(cpuGad[1],window,NULL,GTCY_Active,&k,TAG_DONE);
+    GT_GetGadgetAttrs(cpuGad[2],window,NULL,GTCY_Active,&m,TAG_DONE);
+    if ((v = AutoTake(AUTO_CPUSEL,a)) >= 0)
+    {
+        HWINFO[17] = (HWINFO[17] & ~0x07000000) | ((ULONG)(v + 1) << 24);
+        /* 24-bit addressing (HWX[7] bit 8, boot/memmap.h MM_A24) with the CPUs that have 24 address
+         * lines: 68000, 68010, 68EC020 */
+        HWX[7] = v + 1 <= 3 ? HWX[7] | 0x100 : HWX[7] & ~0x100;
+    }
+    if ((v = AutoTake(AUTO_CACHES,k)) >= 0)
+        HWX[6] = v % 5;
+    if ((v = AutoTake(AUTO_COMPAT,m)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0x08000000) | (v ? 0 : 0x08000000);
+    HWINFO[17] |= 0x20000;
+    AutoResolve();
+}
+
 static VOID HwUse(struct GlobalData *gd)
 {
 ULONG c = 0, p = 0, d = 0, a = 0;
@@ -2585,6 +2788,8 @@ LONG  v;
 static VOID SerPage(struct GlobalData *gd)
 {
 struct NewGadget ng;
+const volatile unsigned int *c = (const volatile unsigned int *)Caps();
+ULONG ma = auto_midi(c,0), mb = auto_midi(c,1);
 
     PreparePage(gd,&ng,MSG_SER_TITLE);
     OurButtons(gd,&ng,SER_USE_ID);
@@ -2595,7 +2800,7 @@ struct NewGadget ng;
     ng.ng_GadgetText = MSG_SER_CONSOLE;
     ng.ng_GadgetID   = SER_CONSOLE_ID;
     ourGad[0] = gd->gd_LastAdded = BMCreateGadget(gd,MX_KIND,
-                                      GTMX_Labels,     AutoLabels(consoleAuto,enableLabels,enableLabels[0],autoText[7]),
+                                      GTMX_Labels,     AutoLabels(consoleAuto,enableLabels,enableLabels[mb ? 1 : 0],autoText[7]),
                                       GTMX_TitlePlace, PLACETEXT_ABOVE,
                                       GTMX_Spacing,    5,
                                       GTMX_Active,     AutoActive(AUTO_CONSOLE,HWINFO[48] & 1),
@@ -2612,7 +2817,34 @@ struct NewGadget ng;
                                       GTCY_Active,     AutoActive(AUTO_BAUD,hwBaud()),
                                       TAG_DONE);
 
+    /* MIDI Clock: the clock a Mac MIDI interface drives on the TRxC pin (devices/serial.c MIDI mode);
+     * Automatic: per port the clock stage 2 measured (caps.h CAPS_EXTCLK, autocfg.h). Paula Serial: the
+     * port behind SERDAT, SERDATR and SERPER. */
+    ng.ng_LeftEdge   = 140;
+    ng.ng_TopEdge    = 151;
+    ng.ng_Width      = 180;
+    ng.ng_GadgetText = MSG_SER_MIDICLK;
+    ng.ng_GadgetID   = SER_MIDICLK_ID;
+    ourGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     AutoLabels(midiAuto,midiLabels,midiLabels[ma ? ma : mb],midiAutoText),
+                                      GTCY_Active,     AutoActive(AUTO_MIDICLK,(HWINFO[48] >> 16) & 3),
+                                      TAG_DONE);
+
+    ng.ng_LeftEdge   = 332;
+    ng.ng_Width      = 205;
+    ng.ng_GadgetText = MSG_SER_PAULA;
+    ng.ng_GadgetID   = SER_PAULA_ID;
+    ourGad[3] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     AutoLabels(portAuto,portLabels,portLabels[!ma && mb ? 1 : 0],portAutoText),
+                                      GTCY_Active,     AutoActive(AUTO_PAULASER,(HWINFO[48] >> 20) & 1),
+                                      TAG_DONE);
+
     DrawBevelBox(&screen->RastPort,125,52,420,75,
+                                    GT_VisualInfo,  visualInfo,
+                                    GTBB_Recessed,  TRUE,
+                                    GTBB_FrameType, BBFT_RIDGE,
+                                    TAG_DONE);
+    DrawBevelBox(&screen->RastPort,125,133,420,40,
                                     GT_VisualInfo,  visualInfo,
                                     GTBB_Recessed,  TRUE,
                                     GTBB_FrameType, BBFT_RIDGE,
@@ -2622,12 +2854,18 @@ struct NewGadget ng;
 
 static VOID SerUse(struct GlobalData *gd)
 {
-ULONG c = 0, b = 0;
+ULONG c = 0, b = 0, m = 0, p = 0;
 LONG  v;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     GT_GetGadgetAttrs(ourGad[1],window,NULL,GTCY_Active,&b,TAG_DONE);
-    HWINFO[48] &= 0xFF03;                                  /* other bits reserved 0 */
+    GT_GetGadgetAttrs(ourGad[2],window,NULL,GTCY_Active,&m,TAG_DONE);
+    GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&p,TAG_DONE);
+    HWINFO[48] &= 0x1FFF03;                                /* other bits reserved 0 (bootcfg.h) */
+    if ((v = AutoTake(AUTO_MIDICLK,m)) >= 0)
+        HWINFO[48] = (HWINFO[48] & ~0xF0000) | ((ULONG)v << 16) | ((ULONG)v << 18);   /* both ports */
+    if ((v = AutoTake(AUTO_PAULASER,p)) >= 0)
+        HWINFO[48] = (HWINFO[48] & ~0x100000) | (v ? 0x100000 : 0);
     if ((v = AutoTake(AUTO_CONSOLE,c)) >= 0)
         HWINFO[48] = (HWINFO[48] & ~3) | (v ? 1 : 0);
     if ((v = AutoTake(AUTO_BAUD,b)) >= 0)
@@ -2636,7 +2874,7 @@ LONG  v;
 }
 
 
-static VOID MemPage(struct GlobalData *gd)
+static VOID __attribute__((noinline)) MemPage(struct GlobalData *gd)
 {
 struct NewGadget ng;
 ULONG act;
@@ -2649,7 +2887,7 @@ ULONG act;
     ng.ng_LeftEdge   = 10;
     ng.ng_TopEdge    = 30;
     ng.ng_Width      = 425;
-    ng.ng_Height     = 144;
+    ng.ng_Height     = 116;
     ng.ng_Flags      = PLACETEXT_ABOVE | NG_HIGHLABEL;
     ng.ng_GadgetText = MSG_MEM_INSTALLED;
     ng.ng_GadgetID   = MEM_LIST_ID;
@@ -2688,6 +2926,50 @@ ULONG act;
                                       GA_Disabled,     !memLevels,
                                       TAG_DONE);
     MemShowSize(gd);
+
+    /* Chip RAM: sizes that leave less than the 1 MB block and 1 MB of fast RAM are ghosted */
+    {
+    ULONG i, total = 0, ghost = 0, code = HWINFO[17] >> 29, cact;
+
+        for (i = 0; i < MEMINFO->ram_n && i < 8; i++)
+            total += MEMINFO->ram_sz[i];
+        for (i = 0; i < 5; i++)
+            if (total && chipRamSize[i] + 0x00200000 > total)
+                ghost |= 1 << (i + 1);
+        AutoLabels(chipRamAuto,chipRamLabels,MSG_MEM_CHIP2,chipRamText);
+        cact = AutoActive(AUTO_CHIPRAM,code >= 1 && code <= 5 ? code - 1 : 2);
+        ng.ng_LeftEdge   = 90;
+        ng.ng_TopEdge    = 161;
+        ng.ng_Width      = 180;
+        ng.ng_Height     = 14;
+        ng.ng_Flags      = PLACETEXT_LEFT | NG_HIGHLABEL;
+        ng.ng_GadgetText = MSG_MEM_CHIPRAM;
+        ng.ng_GadgetID   = MEM_CHIPRAM_ID;
+        ourGad[2] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                          GTCY_Labels,     chipRamAuto,
+                                          GTCY_Active,     cact,
+                                          TAG_DONE);
+        GhostEntries(gd,ourGad[2],CYCLE_KIND,&ng,chipRamAuto,0,ghost,cact);
+
+        /* Picasso96 Memory: without a video chip, with 24-bit addressing (its user mode cannot reach
+         * the board memory at $3E000000), or more than leaves 4 MB of the RAM: ghosted */
+        code = hwxValid() ? HWX[7] & 7 : 0;
+        ghost = 0;
+        for (i = 1; i < 5; i++)
+            if (!capVideo() || (hwxValid() && (HWX[7] & 0x100)) || (total && (0x00080000UL << i) + 0x00400000 > total))
+                ghost |= 1 << (i + 1);
+        AutoLabels(p96MemAuto,p96MemLabels,MSG_MEM_P96NONE,p96MemText);
+        cact = AutoActive(AUTO_P96MEM,code >= 2 && code <= 5 ? code - 1 : 0);
+        ng.ng_LeftEdge   = 420;
+        ng.ng_Width      = 210;
+        ng.ng_GadgetText = MSG_MEM_P96;
+        ng.ng_GadgetID   = MEM_P96_ID;
+        ourGad[3] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                          GTCY_Labels,     p96MemAuto,
+                                          GTCY_Active,     cact,
+                                          TAG_DONE);
+        GhostEntries(gd,ourGad[3],CYCLE_KIND,&ng,p96MemAuto,0,ghost,cact);
+    }
     CompletePage(gd);
 }
 
@@ -2698,13 +2980,22 @@ static VOID MemSlider(struct GlobalData *gd, UWORD level)
     GT_SetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,memCustom,TAG_DONE);
 }
 
-static VOID MemUse(struct GlobalData *gd)
+static VOID __attribute__((noinline)) MemUse(struct GlobalData *gd)
 {
 ULONG c = 0;
+LONG  l;
 
     GT_GetGadgetAttrs(ourGad[0],window,NULL,GTMX_Active,&c,TAG_DONE);
     if (AutoTake(AUTO_MEMORY,c) >= 0)
         HWINFO[18] = c == memCustom ? (memLevels ? MemValue(memLevel) : 0xFFFFFFFF) : memVal[c];
+    c = 0;
+    GT_GetGadgetAttrs(ourGad[2],window,NULL,GTCY_Active,&c,TAG_DONE);
+    if ((l = AutoTake(AUTO_CHIPRAM,c)) >= 0)
+        HWINFO[17] = (HWINFO[17] & ~0xE0000000) | ((ULONG)(l + 1) << 29);
+    c = 0;
+    GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&c,TAG_DONE);
+    if ((l = AutoTake(AUTO_P96MEM,c)) >= 0)
+        HWX[7] = (HWX[7] & ~7) | (ULONG)(l + 1);
     HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
     AutoResolve();
 }
@@ -2715,7 +3006,7 @@ static BOOL BuildSettings(struct GlobalData *gd, ULONG *b)
 #ifdef RELEASE
 static const char tag[] = "Boot settings (Early Startup Control)";
 #else
-static const char tag[] = "aos31mac68k boot settings (Early Startup Control)";
+static const char tag[] = "aosmac68k boot settings (Early Startup Control)";
 #endif
 ULONG            i, l, s = 0, s2 = 0;
 struct PickRec   *pr;
@@ -2724,15 +3015,15 @@ struct PickRec   *pr;
         return FALSE;
     pr = PickRecord(gd);                     /* the file pickers' search choices (read first) */
     memset(b,0,512);
-    b[0] = 0x414F5343;                     /* 'AOSC', version 4 */
-    b[1] = 4;
+    b[0] = 0x414F5343;                     /* 'AOSC', version 5 (bootcfg.h) */
+    b[1] = 5;
     b[2] = hwChip() + 1;
     l    = HWINFO[18];                     /* bootcfg.h: 0 all, 1 8 MB, 2 chip only, else the limit in bytes */
     b[3] = l == 0xFFFFFFFF ? 0 : l == 0 ? 2 : l == 0x00800000 ? 1 : l;
     b[4] = (HWINFO[17] >> 8) & 3;          /* bit 0 P96 off, bit 1 joystick layer on */
     b[5] = (HWINFO[17] >> 12) & 3;
     b[6] = HWINFO[19]; b[7] = HWINFO[20]; b[8] = HWINFO[21] | 0xFF;
-    b[9] = HWINFO[48] & 0xFF03;
+    b[9] = HWINFO[48] & 0x1FFF03;           /* bootcfg.h CFG_SER */
     for (i = 0; i < 10; i++)
         s += b[i];
     b[10] = ~s;
@@ -2740,17 +3031,20 @@ struct PickRec   *pr;
     for (i = 0; i < 13; i++)
         s2 += b[i];
     b[13] = ~s2;
-    b[14] = ((HWINFO[17] >> 20) & 7) << 4;   /* machine settings: floppy drives */
+    b[14] = (((HWINFO[17] >> 20) & 7) << 4) | ((HWINFO[17] >> 24) & 0xF) | ((hwxValid() ? HWX[6] & 7 : 0) << 8)
+          | ((HWINFO[17] >> 29) & 7) << 13;    /* machine settings: floppy drives, CPU Options, chip RAM size */
     for (s2 = 0, i = 0; i < 15; i++)
         s2 += b[i];
     b[15] = ~s2;
-    b[48] = AutoMask();                      /* version 4: automatic mask, Paula level (autocfg.h) */
+    b[48] = AutoMask();                      /* versions 4 and 5: automatic mask, Paula level (autocfg.h) */
     b[49] = hwxValid() ? HWX[3] : PAULA_MINIMUM;
     b[50] = ~(b[48] + b[49]);
     CopyMem((APTR)tag,(UBYTE *)b + 64,sizeof(tag));
     CopyMem(pr,b + 64,sizeof(*pr));
     b[51] = 0xFF;                            /* set from no profile (Set As Default: its number) */
     b[52] = ~b[51];
+    b[53] = hwxValid() ? HWX[7] & 0x107 : 0; /* the RAM layout's word (boot/memmap.h) */
+    b[54] = ~b[53];
     return TRUE;
 }
 
@@ -2770,7 +3064,7 @@ LONG   err = -1;
     puts_("\n");
 }
 
-/* aos31mac68k: profiles (README.md "Profiles"). Up to 8 named full configurations per disk, each a
+/* aosmac68k: profiles (README.md "Profiles"). Up to 8 named full configurations per disk, each a
  * settings block (bootcfg.h, version 4) with its name at byte 128, profile n at the settings
  * block's LBA - 2 - n; "Automatic" is built in (every setting automatic) and cannot be renamed or
  * deleted. Set As Default writes the profile into the settings block ([51] = n). A number key 1-8
@@ -2786,7 +3080,14 @@ static char         profText[PROF_N + 1][56];
 static struct Gadget *profGad[6];           /* list, name, Save As, Rename, Delete, Set As Default */
 
 static ULONG ProfLba(ULONG n) { return HWINFO[23] - BMOD_TABLE - n; }
-static BOOL  ProfValid(const ULONG *b) { return b[0] == 0x414F5343 && b[1] == 4 && b[50] == ~(b[48] + b[49]); }
+static BOOL  ProfValid(const ULONG *b) { return b[0] == 0x414F5343 && b[1] >= 4 && b[1] <= 5 && b[50] == ~(b[48] + b[49]); }
+
+/* a profile's RAM layout settings: chip RAM size, Picasso96 memory, 24-bit addressing (boot/memmap.h) */
+static VOID __attribute__((noinline)) ProfLayout(const ULONG *b)
+{
+    HWINFO[17] = (HWINFO[17] & ~0xE0000000) | (((b[14] >> 13) & 7) < 6 ? (b[14] & 0xE000) << 16 : 0);
+    HWX[7] = b[54] == ~b[53] ? b[53] & 0x107 : 0;
+}
 
 /* a profile's settings into HWINFO and HWX; what does not fit this machine: Automatic */
 static VOID ProfileApply(const ULONG *b, ULONG n)
@@ -2794,15 +3095,17 @@ static VOID ProfileApply(const ULONG *b, ULONG n)
     HwxInit();
     if (n)
     {
-        HWINFO[17] = (HWINFO[17] & ~0x00733303) | (b[2] & 3) | ((b[4] & 1) ? 0x100 : 0) | ((b[4] & 2) ? 0x200 : 0)
-                   | ((b[5] & 3) << 12) | (((b[14] >> 4) & 7) << 20);
+        HWINFO[17] = (HWINFO[17] & ~0x0F733303) | (b[2] & 3) | ((b[4] & 1) ? 0x100 : 0) | ((b[4] & 2) ? 0x200 : 0)
+                   | ((b[5] & 3) << 12) | (((b[14] >> 4) & 7) << 20) | ((b[14] & 7) <= 6 ? (b[14] & 0xF) << 24 : 0);
         HWINFO[18] = b[3] == 0 ? 0xFFFFFFFF : b[3] == 1 ? 0x00800000 : b[3] == 2 ? 0 : b[3];
         HWINFO[19] = b[6]; HWINFO[20] = b[7]; HWINFO[21] = b[8] | 0xFF;
-        HWINFO[48] = b[9] & 0xFF03;
+        HWINFO[48] = b[9] & (b[1] >= 5 ? 0x1FFF03 : 0xFF03);   /* bootcfg.h CFG_SER; MIDI bits from version 5 */
         if (HWINFO[1] >= 4)
             HWINFO[41] = b[11];
         HWX[2] = b[48];
         HWX[3] = b[49] < PAULA_LEVELS ? b[49] : PAULA_MINIMUM;
+        HWX[6] = ((b[14] >> 8) & 7) <= 4 ? (b[14] >> 8) & 7 : 0;   /* CPU Caches */
+        ProfLayout(b);
         HWX[2] = auto_fit((const volatile unsigned int *)Caps(),HWX[2],(volatile unsigned int *)HWINFO,(volatile unsigned int *)HWX);
     }
     else
@@ -2840,7 +3143,7 @@ ULONG *b, n, i;
     if (!SettingsIO(gd,CMD_READ,b) && b[0] == 0x414F5343)     /* saved settings: no default profile, */
     {                                                         /* unless Set As Default wrote them */
         profDefault = ~0;
-        if (b[1] == 4 && b[52] == ~b[51] && b[51] <= PROF_N && profUsed[b[51]])
+        if (b[1] >= 4 && b[52] == ~b[51] && b[51] <= PROF_N && profUsed[b[51]])
             profDefault = b[51];
     }
     FreeMem(b,512 * (PROF_N + 1));
@@ -3124,6 +3427,10 @@ STRPTR               state;
             {
                 /* a ghosted entry: refused (GhostEvent) */
             }
+            else if (class == IDCMP_GADGETDOWN && gad && gad->GadgetID == CPU_CPU_ID)
+            {
+                CpuChosen(gd,icode);
+            }
             else if (class == IDCMP_GADGETUP)
             {
                 switch (gad->GadgetID)
@@ -3140,6 +3447,18 @@ STRPTR               state;
 #endif
 
                     case MAIN_HW_ID      : HwPage(gd);
+                                           break;
+
+                    case MAIN_CPU_ID     : CpuPage(gd);
+                                           break;
+
+                    case CPU_SAVE_ID     : CpuUse(gd);
+                                           SaveSettings(gd);
+                                           MainPage(gd);
+                                           break;
+
+                    case CPU_USE_ID      : CpuUse(gd);
+                    case CPU_CANCEL_ID   : MainPage(gd);
                                            break;
 
                     case MAIN_JOY_ID     : JoyPage(gd);
@@ -3444,12 +3763,12 @@ struct BMConfig          *config;
     WaitTOF();
     WaitTOF();
 
-    /* check right mouse button: aos31mac68k fork, the left (= the Mac's only) button alone opens
+    /* check right mouse button: aosmac68k fork, the left (= the Mac's only) button alone opens
      * the menu, so the right one is read but not required */
     reg = *((UWORD *)0xDFF016);
     (void)reg;
 
-    /* if we can find this rom tag, then we've been here before! aos31mac68k fork: unless the mouse
+    /* if we can find this rom tag, then we've been here before! aosmac68k fork: unless the mouse
      * button is held through the reboot that ended the menu (Boot after Use): then the user asks for
      * the menu again, as a button held at any other reset does; that pass's choices are dropped (the
      * cartridge settings in HWINFO stay) and the menu starts afresh */
@@ -3644,7 +3963,7 @@ struct BMConfig          *config;
 /*****************************************************************************/
 
 
-/* aos31mac68k: the module's entry, called by the stub (bm_stub.c) at the first byte of the load file
+/* aosmac68k: the module's entry, called by the stub (bm_stub.c) at the first byte of the load file
  * (bm_mod.ld puts .text.entry first) with the extension's call table */
 __attribute__((section(".text.entry"))) ULONG bm_main(const struct bm_calls *t)
 {

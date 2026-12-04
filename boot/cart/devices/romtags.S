@@ -1,4 +1,4 @@
-/* aos31mac68k: RomTags and register glue of the Mac-native Kickstart module replacements
+/* aosmac68k: RomTags and register glue of the Mac-native Kickstart module replacements
  * (cart/devices/). exec finds these RomTags by scanning the cartridge like ROM; the Kickstart module
  * of the same name is disabled by romdev_patch() (romdev.c).
  * Sources: exec/resident.h; exec Supervisor() LVO -30 (a5 = routine, d0-d7/a0-a4 pass through, RTE). */

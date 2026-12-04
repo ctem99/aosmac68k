@@ -1,43 +1,230 @@
 # boot/: real-Mac boot image (BlueSCSI)
 
 Builds out/HD00_512.hda, an Apple Partition Map disk that a 68040 Mac ROM boots from SCSI. Its boot
-blocks load stock Kickstart 3.1 (40.063) plus the aos31mac68k cartridge and hand the machine to
+blocks load stock Kickstart 3.1 (40.063) plus the aosmac68k cartridge and hand the machine to
 exec (DESIGN.md D3, D4).
 
 | Step | What runs | Source |
 |---|---|---|
-| ROM | Loads the driver partition and runs the boot blocks of the Apple_HFS partition | Mac ROM (SuperMario StartBoot.a) |
-| stage 1 | Boot blocks: 32-bit mode check, NewPtr, SCSI READ(10) of the payload (SCSI Manager, EMILE method) | stage1.S |
-| stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy, jump $F800D2 | stage2.c, stage2.S |
+| ROM | Loads the driver partition (the disk driver, macdrv/macdrv.S) and runs the boot blocks of the Apple_HFS partition through it; when they return, goes on to the next startup device | Mac ROM (SuperMario StartBoot.a, SCSIBoot.a) |
+| stage 1 | Boot blocks: NewPtr, READ CAPACITY(10) of the boot drive (2048-byte CD blocks served as 512), SCSI READ(10) of the payload (SCSI Manager, EMILE method); when that fails, stage 2 alone from the invisible file "Loader" of the HFS volume through the boot drive's driver; JSR to stage 2, return to the ROM when it returns | stage1.S |
+| gate | 68000 code, first in stage 2: the model (Gestalt or the ROM checksum), CPU, MMU and ROM checksum from low memory, the ROM header and Gestalt. Supported family: 32-bit addressing set (PRAM, restart) when needed, then stage 2 goes on. Any other Mac or emulator: message on the screen, Mac profile when asked, return to the ROM ("Other Macs") | gate.c, stage2.S |
+| stage 2 | Serial banner and machine facts, PTEST identity checks, physical RAM chunks (PTESTR per page, HWINFO[24..40]), memory layout and boot tables (memmap.h), CLUT, then takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches and MMU off, copy into the block, MMU on, jump $F800D2 | stage2.c, stage2.S, memmap.h |
 | trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see "Floppy drives") | cart/floppy/ |
 | macscsi.device | Second RomTag in the cartridge: polled 53C96 driver, device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
-| cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables for the low 16 MB and every RAM chunk, all RAM outside the reserved ranges as fast RAM, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
+| cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables of the memory layout (memmap.h), all fast RAM of the layout on exec's list, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
 
 ## Build
 
     make            # needs m68k-elf-gcc/binutils and hfsutils (hformat); AGA chip set (Alice/Lisa)
     make ocs        # the same with the OCS chip set: out/ocs/HD00_512.hda, out/ocs/vecs.elf
 
-- The driver partition (blocks 64-95) is copied from the A/UX 3.1 disk in
-  resources/os/hddump/appleaux/AUX31; that is the "Macintosh" Apple_Driver.
+- The driver partition (blocks 64-95) holds out/macdrv.bin, the disk driver ("Disk driver" below), as
+  the "Macintosh" Apple_Driver. `make DRIVER=<disk image>` copies the driver partition of a disk image
+  instead (DONOR = the A/UX 3.1 disk in resources/os/hddump/appleaux/AUX31, the driver of earlier builds).
 - Stage 2 must be position independent. The Makefile links it at two addresses and the two
   binaries must be identical.
 
 ## Use
 
-- Requirements: a 68040 Mac with at least 16 MB of RAM (Kickstart sits at $F80000).
+- Requirements: a Quadra 800, Quadra 610 or 650, or Centris 610 or 650 (Gestalt machine types 35, 53, 36, 52,
+  30), at least 8 MB of RAM (chip RAM, the 1 MB block and fast RAM; see "Memory layout"). Every other Mac
+  stops cleanly ("Other Macs").
 - File name: HD00_512.hda = SCSI ID 0, LUN 0, 512-byte sectors (BlueSCSI naming).
 - Leave the floppy drive empty.
-- If the Mac is in 24-bit mode, stage 1 sets 32-bit addressing in PRAM ($8A |= 5, as EMILE does)
-  and restarts once.
+- If the Mac is in 24-bit mode, the gate sets 32-bit addressing in PRAM ($8A |= 5, as EMILE does)
+  and restarts once (ROMBase+$90); only on the supported family.
 - Serial: 9600 8N1, the same text on both mini-DIN-8 ports (modem = SCC A, printer = SCC B).
 - Screen: stage 2 paints black bands near the top as it progresses (1: screen found, 2: checks
-  passed, 3: takeover; a fourth band below them: Mac profile written, "Machine reports"). Three bands
-  lower down mean it stopped before the takeover; serial says why.
+  passed, 3: takeover; a fourth band below them: Mac profile written, "Machine reports"). A failed
+  precondition (less than 8 MB of RAM, a memory map without identity-mapped RAM, a damaged payload)
+  shows a message box ("Not started: Kickstart (...)"); the Mac then starts from its next disk and
+  serial says why.
 - Keys held at the Mac startup or during stage 2's 3 s countdown: P the Mac profile ("Machine
   reports"), F the Full Check's Mac part ("Full check"), D the hardware test ("Hardware test").
-- SysError IDs from stage 1: 101 NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read,
-  105 SCSI status, 106 payload magic.
+
+## Other Macs
+
+The disk is safe on every 68k Mac and emulator that starts from it. The gate (gate.c) runs before any
+68020 instruction and before any hardware access: it reads low memory, the ROM and Gestalt (only where
+the ROM has the trap), and writes RAM and the frame buffer the ROM set up. On a machine outside the
+supported family it draws, in Kickstart's topaz 8 (fontgen.py), a box in the middle of the screen:
+
+    Macintosh IIci is not supported yet.
+    Startup continues with the next disk.
+
+A third line, "The ROM differs from its checksum.", appears where the ROM in memory does not match its
+checksum (an emulator that patches the ROM). With P held at the Mac startup or the report table's flag
+set, the Mac profile is written first ("Machine reports"; 68000 code as well). After 5 s of the message
+the boot blocks return to the ROM, which gives up this disk (no System file on its HFS volume) and starts from the next startup
+device, as with a disk that does not start.
+
+- Model name: Gestalt machine type (gate.c table), or the ROM checksum on ROMs without Gestalt
+  (Plus, SE, Classic, II, IIx/IIcx/SE/30, Portable).
+- Stage 1 fallback: when the SCSI Manager read of the payload fails (an emulator without SCSI, a disk
+  on another bus), stage 1 reads only stage 2 from "Loader" through the boot drive's driver; on the
+  supported family the gate then shows "Not read: Kickstart (SCSI Manager error n)." with n: 101
+  NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read, 105 SCSI status, 106 payload magic.
+- Status for test beds: ApplScratch $A78 holds 'S1' and stage 1's error, then 'S2' and the gate's
+  status (1 identified, 2 supported, 3 restart for 32-bit addressing, 4 message, 5 Kickstart not read,
+  6 returned, 7 returned with the Mac profile, 8 precondition failed, 9 takeover); $A7C the Gestalt
+  machine type ($FFFFFFFF without Gestalt), $A80 CPUFlag and the ROM version word.
+- Results per model: tests/models.py ("Test suite") and analysis/machines.md section 6.4.
+
+## Disk driver
+
+macdrv/macdrv.S (out/macdrv.bin, 1052 bytes) is the driver in the driver partition. The Mac ROM loads it
+from the boot disk and from every other disk whose map names it, and the ROM, stage 2's Mac profile and
+Mac OS read and write the disk's Apple_HFS partition through it.
+
+- Entry (SuperMario OS/SCSIMgr/SCSIBoot.a OpenIt, OS/SCSIMgr4pt3/BootItt.c LoadDriver): an old-style
+  "Apple_Driver" named "Macintosh", entered at its first byte with D5 = SCSI ID and A0 = the first
+  Apple_HFS map entry. Its checksum is in the map entry (pmBootSize, pmBootCksum; mkimage.py drv_checksum).
+- Installation: _DrvrInstall at refNum ~(32 + ID), the DCE pointing at the driver in the system heap,
+  opened; the HFS partition added to the drive queue (_AddDrive) with a drive number above every one in
+  use (at least 5), write protected on a CD-ROM drive (INQUIRY peripheral type 5).
+- Block size: READ CAPACITY(10). Drives with 1024-, 2048- or 4096-byte blocks (CD-ROM, magneto-optical)
+  are served in 512-byte blocks: whole blocks straight to the caller's buffer, parts of a block through a
+  bounce buffer (a write reads, changes and writes back the block). The map entry the ROM passes is in the
+  drive's own blocks.
+- Transfers: READ(10)/WRITE(10) of up to 128 logical blocks per command; SCSIRBlind/SCSIWBlind with a
+  transfer instruction block of one scInc per logical block and scLoop, so the SCSI Manager waits for the
+  target at every block boundary. A failing blind transfer switches the drive to SCSIRead/SCSIWrite.
+  CHECK CONDITION: REQUEST SENSE, then the command again (3 attempts).
+- Device Manager calls: Prime (read, write; 512-byte aligned positions and counts), Control killIO,
+  Status drvStsCode; everything else answers controlErr/statusErr.
+
+Measured against the A/UX 3.1 driver (qemu 11.1.2, Quadra 800 ROM, 64 MB; two runs each;
+`make S2FLAGS=-DDRVBENCH O=out/drvbench`: stage 2 reads the HFS partition through the boot drive's
+driver, timed with Ticks):
+
+| | A/UX 3.1 driver | macdrv |
+|---|---|---|
+| Size | 4994 bytes (10 blocks) | 1052 bytes (3 blocks) |
+| Mac startup to stage 2 (Ticks) | 39 | 39 |
+| Reads of 64 KB (16 MB) | 2254-2313 KB/s | 4915-5067 KB/s |
+| Reads of 512 bytes (1 MB) | 1204-1228 KB/s | 1498-1536 KB/s |
+
+macdrv with polled transfers (SCSIRead) reads 2254 KB/s in 64 KB requests and 1059 KB/s in 512-byte
+requests: the A/UX driver's figures match polled transfers. Not measured on a Quadra 800.
+
+## Install CD
+
+mkcd.py builds the install CD (route B of analysis/roadmap_1.0.md, section 4): an image with an Apple
+partition map that a 68040 Mac boots like a Mac OS CD, and one read-only AmigaOS partition per system,
+each sized to its files. It needs amitools (the venv python) and a build of the boot pieces:
+
+    make RELEASE=1 cd CD_ADFS=<drawer of the six ADFs> [CD_ADVSP=<volume image>] [CD_OS39=<volume image>]
+    # = <venv>/python -I mkcd.py --build out/release --out out/release/Install.iso --adfs ... --scan
+
+Python callers (the host tool): `mkcd.build_cd(out, build, ks, systems, work, adfs=..., images={...},
+installer=...)` returns the layout; `mkcd.repack()` makes a volume of a system's used size.
+
+| Offset | Contents |
+|---|---|
+| 0 | driver descriptor map: sbBlkSize 512, one driver at block 64 |
+| 512 | partition map of 512-byte blocks, entries 1-3: map, driver (block 64), Apple_HFS |
+| 2048 | partition map of 2048-byte blocks, entry k at byte 2048 k (up to 15): map, driver (block 64), Apple_HFS, AOS31_Payload, one AOS31_FFS per system |
+| 32768 | the driver at 512-byte block 64 |
+| 131072 | the driver at 2048-byte block 64 |
+| 163840 | Apple_HFS boot volume (4 MB, boot blocks = stage 1), then the payload and the AmigaOS partitions, each on a 2048-byte block |
+
+- The ROM reads ddSize blocks of sbBlkSize bytes from block ddBlock in the drive's own blocks and drops
+  the rest of a larger block (SCSIBoot.a SRead ignores SCSIComplete's phase error, BootItt.c ScRead the
+  data run error), and reads the map at the drive's own block numbers. So a drive with 2048-byte blocks
+  finds the driver at byte 131072 and the map of 2048-byte blocks, a drive set to 512-byte blocks the
+  driver at byte 32768 and the map of 512-byte blocks: CD-ROM drives of any make boot it, as do Apple's.
+- Stage 1 reads the drive's block size with READ CAPACITY(10) and the payload in whole logical blocks;
+  stage 2 reads the settings and report table blocks as 512-byte parts of a logical block (bootcfg.c
+  blk512). On the CD nothing can be saved: Save of the Early Startup Control and the machine reports
+  answer as for a write-protected disk.
+- macscsi.device reads the map of 2048-byte blocks on a CD-ROM drive (on a disk: the drive's own blocks)
+  and mounts every AOS31_FFS partition with 512-byte blocks; requests of 512-byte blocks on a drive with
+  larger blocks go through a bounce buffer (scsi.c rw512). The partitions of the boot CD are mounted first,
+  so DH0:, the install system, boots.
+- Systems: Workbench 3.1 installed from the six ADFs (tools/wb31_hdf_install.py, as on the test volume),
+  ClassicWB ADVSP and ClassicWB OS 3.9 from volume images (volume name System). Each gets Picasso96 2.0
+  with the build's Mac.card, ShutDown and Floppy; Workbench 3.1 also the CD filesystems and
+  diskimage.device. The install system is Workbench 3.1 with the drawer Install (the installer, Mac Boot,
+  Systems) and the installer in WBStartup (tool type DONOTWAIT). Every partition is the system copied file
+  by file (amitools Repacker: names, protection bits, comments and dates) into a volume of its used size
+  plus 1 % and 256 blocks, in whole MB.
+- AmigaOS partitions start on a whole MB and have a size in whole MB: macscsi.device mounts every
+  partition with cylinders of the largest power of two up to 2048 blocks that divides its start and size
+  (tracks of up to 32 blocks), and FFS of Kickstart 3.1 takes at most 65535 cylinders (fs/init.asm
+  multiplies the cylinder count with MULU.W: a 640 MB partition with 16-block cylinders has 78096 of them
+  and reads as "Not a DOS disk").
+- `--wb31 <volume image>` takes an installed Workbench 3.1 instead of the ADFs (tests); `--autorun <args>`
+  makes the install system run `Install <args>` from S:User-Startup with its output on SER: (tests).
+- `--scan` runs the trace scan (tests/scan.py) on the CD up to the first ClassicWB partition: the
+  ClassicWB file trees carry third-party text that the word list matches (Directory Opus, the gcc guides,
+  source code), 6266 hits in the trees of the test build, none in the boot pieces, the install system or
+  Workbench 3.1.
+
+Size (release build, the test inputs):
+
+| Partition | MB |
+|---|---|
+| Maps, driver, HFS boot volume, payload | 5.2 |
+| Install | 10.5 |
+| Workbench 3.1 | 5.2 |
+| ClassicWB ADVSP | 133.2 |
+| ClassicWB OS 3.9 | 640.7 |
+| Total | 794.8 |
+
+A 700 MB disc (703 MiB) holds everything except ClassicWB OS 3.9 (154.1 MB without it). With ClassicWB
+OS 3.9 the image is 758.0 MiB: a CD image on the BlueSCSI (no size limit) or an 800 MB (90 minute) disc.
+
+## Installer
+
+Install (amiga/installer.c, `make installer`; on the CD SYS:Install/Install, started from WBStartup) puts
+the systems of the CD on a disk:
+
+- Window "Install": Disk: the disks of macscsi.device units 0-6 with 512-byte blocks (SCSI ID, INQUIRY
+  name, size); a checkbox per system with Size (MB): and its files; Free:; Status:; Install... (requester
+  "All data on SCSI ID n (name) is to be erased.", Install|Cancel) and Cancel. Default size: twice the
+  files plus 100 MB, in 10 MB steps, for the systems that fit in order.
+- Partitioning: the Mac part (SYS:Install/Mac Boot: driver descriptor map, partition map, driver, HFS
+  boot volume, payload, as mkimage.py builds a boot disk) to blocks 0..; the map grown by one AOS31_FFS
+  entry per system (named after the system), sbBlkCount set to the disk. The partitions start at the first
+  1 MB boundary after the Mac part, each a whole number of MB, all below 4 GB (FFS of Kickstart 3.1 uses
+  32-bit byte offsets). AmigaDOS devices of the disk as it was are inhibited first.
+- Each partition: mounted as INSTn: (MakeDosNode, AddDosNode; the DosEnvec macscsi.device uses at boot),
+  formatted (dos.library Format, FFS, the system's volume name), then
+  `Copy <partition on the CD>: TO INSTn: ALL CLONE QUIET` (names, dates, protection bits, comments).
+  The source partitions are found among the macscsi.device DOS devices by their first block (SYS:Install/
+  Systems).
+- Bootable: the Mac ROM loads the driver and stage 1 from the disk, and the first AmigaDOS partition
+  boots (DH0:). The CD is to be removed (or the disk chosen in the Startup Disk control panel) before the
+  restart; Restart in the last requester calls ColdReboot.
+- Shell: `Install DISK=<SCSI ID> SYSTEMS=<n>[,<n>...] [SIZES=<MB>[,<MB>...]] [RESTART]` (SYSTEMS: lines
+  of SYS:Install/Systems, 1 = the first; output in the Shell, return code 20 on a failure).
+- Failures: `Not installed: <system> (<reason>)` in a requester or the Shell.
+
+Tests in qemu (dev build with all three systems on the CD at SCSI ID 3, an empty disk at ID 0, Install DISK=0
+SYSTEMS=n from S:User-Startup with the default size; then the disk alone; Workbench 3.1 on a 1 GB disk,
+the others on 2 GB):
+
+| System | Partition | Install (from the Mac startup) | The disk alone |
+|---|---|---|---|
+| Workbench 3.1 | 110 MB | 2 min, 5 MB copied | Workbench 3.1 with Picasso96 |
+| ClassicWB ADVSP | 360 MB | 24 min, 133 MB copied | the Scalos desktop with Picasso96 |
+| ClassicWB OS 3.9 | 1330 MB | 84 min, 633 MB copied | the ClassicWB OS 3.9 desktop with Picasso96 |
+
+The copy runs at 100-190 KB/s in qemu: the CD is read with macscsi.device's polled transfers.
+
+### OS 3.9
+
+OS 3.9 itself is installed by its own installer from the OS 3.9 CD, as on an Amiga:
+
+1. Install Workbench 3.1 with Install, on a partition with room for OS 3.9 (Size 300 MB or more).
+2. Start that disk. Put the OS 3.9 CD in the CD-ROM drive (on a BlueSCSI: an image "CD3 <name>.iso"); it
+   mounts as CD0: (cdfs/install.py: macscsi.device unit 7, the first CD-ROM drive).
+3. Start the OS 3.9 installer in the drawer OS-Version3.9 of CD0: and choose the Workbench 3.1 partition
+   as the target.
+4. Restart. Picasso96 2.0 and Mac.card stay in LIBS:Picasso96 and DEVS:Monitors.
+
+Not tested here: no OS 3.9 CD among the inputs.
 
 ## Keyboard and mouse (ADB)
 
@@ -49,8 +236,9 @@ mouse-button change on the console (cart/adb.c).
 
 ## CD-ROM
 
-macscsi.device serves CD-ROM drives (peripheral device type 5) but never mounts them as AmigaDOS
-volumes; a CD filesystem does that.
+macscsi.device serves CD-ROM drives (peripheral device type 5) and mounts only the AOS31_FFS partitions
+of a CD with an Apple partition map (the install CD, "Install CD" above); a CD filesystem mounts other
+discs.
 
 - Units: 0-6 = SCSI IDs; unit 7 = the first CD-ROM drive on the bus (lowest ID). Without a CD-ROM
   drive unit 7 opens as an empty drive, so a mounted CD0: stays empty and silent.
@@ -142,7 +330,7 @@ video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the vi
 (reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
 lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
-baud). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
+baud, MIDI Clock, Paula Serial: see "MIDI and the serial ports"). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
 them. Full Check... (left column) opens the Full Check page, whose Restart restarts the Mac into the
 Full Check ("Full check"). Save also writes them to the reserved last block of the AOS31_Payload partition (bootcfg.h),
 which stage 2 reads at every Mac startup. Display Mode takes effect there: stage 2 sets the depth
@@ -190,7 +378,7 @@ when it opens.
 ### Ghosting and Automatic (helpers for every page)
 
 What this machine or configuration cannot do is ghosted (cart/bootmenu/bootmenu.c, section
-"aos31mac68k: ghosting"). Helpers, for every page including later ones:
+"aosmac68k: ghosting"). Helpers, for every page including later ones:
 
 | Helper | Use |
 |---|---|
@@ -224,7 +412,9 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
 | Display Mode | Mac Default: the mode the ROM chose from the monitor sense lines |
 | Floppy drives | 2 Drives |
 | Joystick Layer, Layout | Disabled, CD32 |
-| Debug Console, Baud Rate | Enabled, 9600 |
+| Debug Console, Baud Rate | Enabled (Disabled with a MIDI interface on the printer port), 9600 |
+| MIDI Clock | per port the clock stage 2 measured on the TRxC pin (0.5, 1 or 2 MHz), else None |
+| Paula Serial | the printer port when only it has a MIDI interface, else the modem port |
 | Paula | the highest level within the CPU budget (Paula below) |
 
 - State: the automatic mask in HWX[2] (handoff page $F7F900, autocfg.h: one bit per setting, AUTO_*;
@@ -236,12 +426,14 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
   (`[s2] automatic settings <mask>, Paula level <n>`).
 - Measurements (stage 2, capability table [22..24], over 6 Ticks each): CPU index (iterations of a
   3-cycle subq/bne loop, 100 = a 25 MHz 68040), RAM read KB/s (64 KB summed), video RAM KB/s (64 KB
-  read and written back).
-- Settings block version 4 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum.
-  Versions 1-3 stay valid; their settings are manual choices, and the settings added since are
-  Automatic.
+  read and written back); [25..26] the clock on the TRxC pin of the modem and the printer port in kHz
+  (sccclk.h, before the first console text; a port with a MIDI interface gets no console text from
+  stage 2).
+- Settings block version 5 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum
+  (version 4), and [9] bits 16-20, MIDI Clock and Paula Serial (version 5). Versions 1-4 stay valid;
+  their settings are manual choices, and the settings added since are Automatic.
 
-| Helper (bootmenu.c, "aos31mac68k: Automatic") | Use |
+| Helper (bootmenu.c, "aosmac68k: Automatic") | Use |
 |---|---|
 | `AutoLabels(out, labels, resolved, buf)` | label array for an MX or cycle gadget: "Automatic (resolved)" first (text in buf, AUTO_TEXT bytes), then labels |
 | `AutoText(buf, resolved)` | the "Automatic (resolved)" text alone (a list built in place, as Memory Options does) |
@@ -309,12 +501,9 @@ every page, the automatic mask and the Paula level included), stored next to the
 
 Memory Options shows the installed RAM in a list: every RAM range the Mac reported (HWINFO[24..40]),
 the totals (chip RAM, fast RAM in use, fast RAM not used under the limit, reserved), then every part
-of that RAM by address: chip RAM $0-$1FFFFF, the fast RAM ranges, and the reserved ranges (CIA space
-$A00000-$BFFFFF, clock and custom chips $DC0000-$DFFFFF, reserved $E00000-$E7FFFF, autoconfig space
-$E80000-$EFFFFF, the cartridge $F00000-$F3FFFF (shown as Extension), MMU tables $F40000-$F7EFFF, handoff block
-$F7F000-$F7FFFF, Kickstart $F80000-$FFFFFF, a frame buffer in RAM, RAM the MMU does not map). Fast RAM
-is all RAM outside those ranges, exec's $C00000 memory ($C00000-$DBFFFF) included; the figures come
-from the extension's own accounting (cart/vecs.c add_fast_ram, struct mem_info). Memory choices:
+of that RAM by physical address, from the extension's own accounting (cart/vecs.c add_fast_ram, struct
+mem_info): chip RAM, the block (Extension, MMU Tables, Handoff Block, Kickstart), fast RAM and fast RAM
+not used, a frame buffer in RAM, RAM the MMU does not map. Memory choices:
 
 | Choice | Fast RAM limit (HWINFO[18]) |
 |---|---|
@@ -323,15 +512,191 @@ from the extension's own accounting (cart/vecs.c add_fast_ram, struct mem_info).
 | Custom | the Custom Size slider: 512 KB steps below 4 MB, 1 MB steps above, the maximum as its last step |
 | Chip Only | 0 |
 
-The limit counts exec's $C00000 memory first: below 1792 KB the extension sets the upper bound of
-exec's sizing of that memory to the limit in whole 256 KB blocks, and Chip Only skips the sizing
-(cart/vecs.c patch_extmem). The settings block keeps the old values (0 all, 1 8 MB, 2 Chip Only) and
+Chip RAM (cycle gadget below the list; HWINFO[17] bits 29-31, settings block [14] bits 13-15):
+Automatic (2 MB), 512 KB, 1 MB, 2 MB, 4 MB, 8 MB. Sizes that leave less than the 1 MB block and 1 MB
+of fast RAM are ghosted. The next ColdReboot lays the memory out again around the block where it is
+(cart/vecs.c relayout; floppy images kept across that ColdReboot come back from their SCSI disks);
+a saved size places the block above it at the next Mac startup. Below 2 MB chip RAM is mirrored up to
+2 MB, as Agnus wraps chip addresses, and exec's sizing stops at the mirror; above 2 MB the cartridge
+raises exec's sizing bound (coldstart.asm LOC_MEM_UPPER) and the custom chips' DMA pointers address
+the whole chip RAM (vecs.h chip_mask). Test build: `make S2FLAGS=-DMMCHIP=<bytes>`.
+
+Picasso96 Memory (cycle gadget; HWX[7] bits 0-2, settings block [53]): Automatic (Video RAM),
+Video RAM, + 1 MB, + 2 MB, + 4 MB, + 8 MB. With RAM added, the whole board
+memory (the video RAM's size plus the RAM chosen) lies in system RAM at $3E000000 (memmap.h
+MM_P96_WIN), and the video RAM only shows the bitmap in front: Mac.card's SetPanning names it
+(RTGINFO[13], [14]), and each VIA1 tick of an RTG display copies the pages of it the CPU wrote since the
+last tick, found by the 68040's modified bits in the page descriptors (cart/chip.c rtg_shadow; the
+whole bitmap when another one comes to the front or the RTG display is switched in). The chipset
+renderer then never draws over board memory, so SetSwitch keeps no save buffer. Ghosted without a
+video chip, with 24-bit addressing, and where less than 4 MB of RAM would be left. The next ColdReboot
+lays the memory out again, as for Chip RAM.
+
+Picasso96 2.0 itself keeps a bitmap off the board (in system RAM, rendered by the CPU) until it is
+displayed, and moves bitmaps onto the board and off it again by copying when the board memory runs
+short (boardinfo.h BitMapExtra, BMEF_ONBOARD). With the video RAM alone, every screen that fits goes on
+the board, at its own address; SetPanning gives that address, and the video RAM shows from its start
+only, so a second screen on the board is not shown (bench/p96swap: screens 2 and 3 show screen 1's
+picture at 64 MB in qemu; with + 2 MB all three show).
+
+24-bit addressing (HWX[7] bit 8, settings block [53] bit 8; set by the CPU Options page with a
+68000, 68010 or 68EC020 choice): the user-mode tables map every 16 MB of the address space onto the
+low 16 MB, so programs that keep flags in the top byte of addresses run as on those CPUs (cart/chip.c
+mmu_user_tables). Supervisor mode keeps the full tables; the TT registers become supervisor only. The
+Mac I/O and video pages the task-level drivers use ($50F00000-$50F3FFFF, $F9000000-$F91FFFFF,
+$F9800000-$F983FFFF) keep their own addresses in user mode; fast RAM above 16 MB is not used. Test
+build: `make S2FLAGS=-DMMA24`.
+
+The limit counts exec's $C00000 memory first: below the size of that memory the extension sets the
+upper bound of exec's sizing of it to the limit in whole 256 KB blocks, and Chip Only skips the
+sizing (cart/vecs.c patch_extmem).
+
+## Memory layout
+
+AmigaOS's memory lies in the Mac's physical RAM as memmap.h lays it out, and the 68040 MMU presents it
+at the Amiga addresses (stage 2 at the cold start, the cartridge at a ColdReboot and on the -kernel
+bench):
+
+| Physical (low placement) | Amiga address | Contents |
+|---|---|---|
+| $000000 | $000000-$1FFFFF | chip RAM (2 MB) |
+| $300000 | $F00000-$FFFFFF, and $300000-$3FFFFF read only | the block: cartridge $F00000, custom chip cells $F4E000, CIA-A cells $F4F000, CIA-B cells $F50000, zero page $F51000, scratch page $F52000, boot tables $F53000, full tables $F57000-$F7EFFF, handoff page $F7F000, Kickstart $F80000 |
+| $200000, $400000 up | $200000-$2FFFFF and $400000-$9FFFFF, then $C00000-$DBFFFF, then 16 MB up | fast RAM; the second range is exec's $C00000 memory (whole 256 KB blocks), only when RAM is left after the first |
+
+- The custom chip page $DFF000 and the CIA pages $BFE000/$BFD000 map the cells in the block, with
+  writable aliases $DFE000, $DFD000, $DFC000 ($DFA000: page 0; $DFB000: the cartridge's vector table).
+- The block also lies at its own physical address ($300000-$3FFFFF; memmap.h MMX_VIEW; low placement,
+  block below $A00000), with the attributes it has at $F00000, read only in the full tables. Programs
+  that walk the MMU tables from the physical addresses in SRP and the table descriptors read them
+  there: WHDLoad with NoMMU checks the tables so, and without the view it stopped with "the current
+  MMU setup does contain invalid descriptors" (James Pond 3 CD32). The block lies 1 MB above the end
+  of chip RAM and its mirror (2 MB at the least), and that 1 MB is fast RAM: exec's chip RAM sizing
+  writes at that end (coldstart.asm 862-879), which wrote over the cartridge's first long through a
+  view there, and the next ColdReboot no longer found the cartridge.
+- Every other page below 16 MB maps the zero page: it reads as 0, and the full tables make it read
+  only; the cartridge drops writes to it (cart/chip.c). Kickstart's probes of the Gayle, clock and
+  autoconfig addresses read zeros there, as before.
+- The cold start: stage 2 builds the layout record (handoff page $F7FC00) and the boot tables, and
+  takeover copies cartridge, tables, handoff page and Kickstart into the block (the payload buffer
+  first moves out of the way when it overlaps the block), switches translation on from the handoff
+  page at its own physical address (the boot tables map that page there too) and jumps to $F800D2.
+  exec's TypeOfCPU would set the TT registers over the whole address space (exceptions.asm 518-530):
+  the cartridge's early hook makes those MOVECs NOPs before TypeOfCPU runs.
+- The boot tables (no write protection) run exec's cold start up to the cartridge's resident init,
+  which builds the full tables and switches to them. A ColdReboot goes back to the boot tables
+  (cart.S goaway), so the mapping stays.
+- Placement is a parameter of memmap.h mm_layout: low (above), top of RAM (chip RAM, the block and the
+  fast RAM asked for at the top of the highest RAM range; test build `make S2FLAGS=-DMMTOP=<fast
+  bytes>`), or fixed (the block where it is: a ColdReboot, and the -kernel bench, where qemu loads it at
+  $F00000 and the cartridge keeps a copy of the bootinfo at $F7FA00).
+- Table room: the full tables take 512 bytes per 32 MB and 256 bytes per 256 KB touched; the 160 KB
+  area holds about 140 MB of RAM. RAM past that stays unmapped (logged; "Not Mapped" on Memory
+  Options). The settings block keeps the old values (0 all, 1 8 MB, 2 Chip Only) and
 holds any other limit in bytes.
 
 ColdReboot works: the early hook enters exec like a cold boot and refits the Kickstart checksum;
 the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting Mac OS from another
 disk (would need the Mac's SCSI probing and xPRAM startup device written from the Amiga side, then
 a jump back into the Mac ROM), CD32 pad serial protocol (programs clocking the pad themselves).
+
+## MIDI and the serial ports
+
+Mac MIDI interfaces clock the SCC from outside: they drive a clock on HSKi (pin 2), which the Mac
+wires to the channel's CTS and TRxC inputs (Guide to the Macintosh Family Hardware, "Serial I/O
+Ports"). Most drive 1 MHz (x32 = 31250 baud), some 0.5 MHz (x16) or 2 MHz (x64).
+
+- Serial Options ▸ MIDI Clock: Automatic, None, 0.5 MHz, 1 MHz, 2 MHz (gadget 160; HWINFO[48] bits
+  16-17 modem port, 18-19 printer port; a manual choice sets both). Automatic takes, per port, the
+  clock stage 2 measured at the Mac startup (sccclk.h): CTS sampled 4000 times with uneven spacing
+  (fewer than 100 changes: no clock, nothing sent), then 64 characters of all ones sent in monosync
+  mode with the x1 clock from TRxC and 64 with the baud rate generator at 921.6 kHz; the ratio of the
+  RR0 polls while the Tx buffer is full is the ratio of the clocks. TxD stays at mark throughout. A
+  clock within 10 % of 0.5, 1 or 2 MHz counts; anything else is None. Log line:
+  `[s2] TRxC clock: modem port <kHz> kHz (<n> CTS changes), printer port ...`.
+- serial.device MIDI mode: io_Baud 31250 (within 2.5 %) on a port with a MIDI Clock takes receive and
+  transmit clock from TRxC (WR11 $28, baud rate generator off) in the clock mode that divides it to
+  31250 (WR4 x16, x32 or x64). Without a clock 31250 is refused (SerErr_BaudMismatch): the baud rate
+  generator cannot make 31250 within 2.5 % from 3.6864 MHz.
+- Serial Options ▸ Paula Serial: Automatic, Modem Port, Printer Port (gadget 161; HWINFO[48] bit 20):
+  the SCC channel behind Paula's serial registers ("Paula's serial port" below).
+- The debug console (printer port) sends text a MIDI interface would pass to the MIDI devices: with
+  a MIDI interface measured on the printer port, Debug Console Automatic resolves to Disabled.
+
+### Paula's serial port
+
+Programs that drive the Amiga serial port themselves (MIDI sequencers, terminal programs, exec's
+RawPutChar) find Paula's serial registers on the SCC channel that Serial Options ▸ Paula Serial names
+(cart/devices/serial.c, "Paula's serial port"; chip.c custom_write):
+
+- The first SERPER or SERDAT write takes the channel while serial.device has that unit closed; while
+  serial.device has it open the writes are dropped (counted in the diagnostic table), and
+  serial.device's first open takes the channel back.
+- SERPER: 3546895 / (period + 1) baud (PAL colour clock), made by the baud rate generator (nearest
+  rate, at most 57600); 31250 within 3 % (periods 109-115, PAL and NTSC values) on a port with a MIDI
+  Clock comes from the TRxC clock, as in serial.device's MIDI mode. 8 data bits and 1 stop bit:
+  SERDAT's low 8 bits go out (a 7-bit frame then has bit 7 set, a second stop bit); LONG sends 8 bits.
+- SERDAT clears SERDATR TBE and TSRE; the SCC's Tx interrupt sets TBE in SERDATR and INTREQ (level 1)
+  when the Tx buffer is empty again, as Paula does when the character moves to its shift register.
+  TSRE follows RR1 "all sent".
+- Received characters wait in a queue of 64 (Paula holds one): SERDATR shows the first with RBF and
+  INTREQ RBF (level 5); clearing INTREQ RBF loads the next one. OVRUN comes with the character after
+  a loss (SCC overrun or a full queue). RXD reads low while the SCC sees a break.
+- ADKCON UARTBRK sends a break (WR5 bit 4).
+- TBE and RBF are dispatched by the SCC interrupt itself when the interrupted code is below their
+  level, else by the next VIA tick.
+- The debug console shares the printer port: Paula Serial on Printer Port with Debug Console Enabled
+  mixes the two.
+
+### CAMD driver
+
+`make macmidi` builds out/macmidi, a CAMD driver (amiga/macmidi.c) for MIDI interfaces on the Mac
+serial ports, on top of serial.device's MIDI mode. `python3 -I amiga/midi_install.py <hdf>` puts it on
+a Workbench volume image as DEVS:Midi/macmidi together with LIBS:camd.library 40.5 (Aminet
+mus/midi/camd40; CAMD_LHA = the archive). camd.library loads it when it is first opened; programs
+link to the clusters macmidi.out.<n> and macmidi.in.<n>:
+
+| Port | Interface |
+|---|---|
+| 0 | modem port, bytes as they are |
+| 1 | printer port, bytes as they are (serial.device unit 1: Debug Console Disabled) |
+| 2-9 | MIDI Timepiece on the modem port, its MIDI ports 1-8 |
+| 10 | MIDI Timepiece on the modem port: output to all its ports; input from its other sources |
+| 11-18, 19 | the same on the printer port |
+
+- A serial port runs either one plain interface or a MIDI Timepiece; opening the other kind while one
+  is open fails. Opening a port without a MIDI Clock for its serial port fails (31250 refused).
+- MIDI Timepiece addressing as in Linux sound/drivers/mtpav.c: $F5 n selects port n for the bytes that
+  follow, in both directions; a data byte after a port change gets the port's last status byte
+  again; real-time bytes go to the current input port. The first open sends $F5 p $FE for p = 0-7
+  (the interface's smart routing mode).
+- One exec task per serial port in use (priority 20) keeps a read on serial.device and writes what
+  ActivateXmit announces; camd.library's transmit and receive functions are called inside
+  Disable()/Enable(), as from an interrupt.
+
+### Other serial uses
+
+Modem port = serial.device unit 0; printer port = unit 1 with Debug Console Disabled (Serial Options).
+Bit rates 110-57600; 7-wire handshake: HSKo (DTR) out, HSKi (CTS) in, GPi (DCD) as carrier detect.
+
+- AmiTCP/IP over SLIP (a dialled modem, or a null-modem cable to another computer):
+  `python3 -I net/slip_install.py <hdf> --local <IP> --peer <IP> [--baud N] [--unit N] [--7wire] [--dns IP]`
+  installs AmiTCP/IP 3.0b2 (Aminet comm/net/AmiTCP-bin-30b2.lha) with the archive's rhslip.device
+  (`--cslip`: rhcslip.device, header compression), ENVARC:Sana2/rhslip0.config and AmiTCP:bin/startslip,
+  started from S:User-Startup. rhslip.device does not dial: the modem gets its dial command first
+  (`Echo >SER: "ATDT<number>"` at the line's rate, or a terminal program), then startslip takes the
+  line. 7WIRE for a hardware-handshake modem cable above 9600 baud; CD makes the driver follow the
+  carrier on GPi. PPP: a SANA-II PPP driver (Aminet comm/net/PPP1_45, ppp.device) takes serial.device
+  and the unit the same way and replaces slip0 in startslip; not verified here (the host side of a
+  test would need a PPP peer).
+- Null-modem file transfer: C-Kermit 5A for the Amiga (Aminet comm/misc/C-Kermit-5A,
+  kermit/bin/ckiker.exe as C:kermit; serial.device unit 0, shared): `kermit -i -b 9600 -s <file>` and
+  `kermit -i -b 9600 -r` against Kermit on the other computer (`-i`: binary; without it line ends are
+  converted).
+- Printing: `python3 -I amiga/printer_prefs.py <hdf> --driver ImagewriterII --unit 1` copies Workbench
+  3.1's ImagewriterII driver from Storage/Printers to DEVS:Printers and writes ENVARC:Sys/printer.prefs
+  (serial port, the unit in the PUNT chunk, which the Printer preferences editor of 3.1 does not show);
+  printer.device then prints through serial.device at its default rate (Serial Options ▸ Baud Rate;
+  9600 for an ImageWriter II). An ImageWriter on the printer port needs Debug Console Disabled.
 
 ## Floppy drives
 
@@ -431,7 +796,8 @@ table", at address 0 as on a 68000.
 - Slots of the cartridge: access fault (2) and trace (9) for the custom-chip and CIA write trap, the
   error vectors 3-8, 10, 11, 14 and 24 (an exception is reported on the console while the Amiga table
   still holds exec's handler for it, then goes on to the Amiga table's handler), and the Mac interrupt
-  levels: 5 (sound chip), 6 (VIA1 tick) and, on the real Mac, 1-4. Every other slot jumps to the same
+  levels: 4 (SCC: serial.device's receive interrupt), 5 (sound chip), 6 (VIA1 tick) and, on the real
+  Mac, 1-3. Every other slot jumps to the same
   slot of the Amiga table, with the exception frame unchanged.
 - Amiga interrupt level n: while the Amiga table holds exec's handler at $60 + 4n, the interrupt goes
   through exec's IntVects; when a program put its own handler there, that handler is entered as the
@@ -491,6 +857,56 @@ handlers whatever the program wrote there (Shadow of the Beast keeps code at $18
 those values), and an exception frame stacked into the write-protected page is a double fault (Shadow of
 the Beast III, supervisor stack at $256).
 
+## 68000 compatibility
+
+Programs written for a 68000 (games from floppies) meet a 68040 here. Each rule below applies only
+while the Amiga vector table holds exec's handler for that exception; a program's own handler gets
+its exceptions as on any 68040 (cart/m68k.c).
+
+- MOVE from SR in user mode (allowed on a 68000, a privilege violation from the 68010 on): carried out,
+  the program goes on after the instruction.
+- RTE of a frame a program built for a 68000 (SR and PC, 6 bytes): when the word a 68040 reads as the
+  format is invalid (format error, vector 14), the RTE is finished as a 68000 does it.
+- The same frame with a word that reads as format 0 is taken without an exception and leaves the stack
+  2 bytes off. The usual way to build it in an interrupt handler (pea d16(pc) / move.w sr,-(sp) and a
+  jump: Laser Squad's keyboard interrupt calls its music routine so) is rewritten when the cartridge
+  first enters a program's interrupt handler: a JSR to a stub that pushes a format 0 word first. The
+  console says "68000 interrupt frame built by hand at $...".
+- Vectors at address 0: a 68000 program writes its handlers there. When a program has moved VBR
+  (SetPatch or 68040.library on Workbench 3.1: the cartridge then uses that table as the Amiga
+  table), an exception whose slot at address 0 a program wrote since goes to that handler. Last
+  Ninja 3 (CD32) sets $20 and enters supervisor mode with MOVE #$2700,SR in user mode; it then
+  drives the CD32's Akiko NVRAM (I2C at $B80030), which the Mac does not have: that belongs to the
+  CD32 profile work.
+
+### CPU Options
+
+Early Startup Control ▸ CPU Options... (cart/m68k.c, chip.c; HWINFO[17] bits 24-27 and HWX[6],
+settings block [14] bits 0-3 and 8-10, Automatic bits AUTO_CPUSEL, AUTO_CACHES, AUTO_COMPAT in
+autocfg.h):
+
+- CPU: Automatic (the CPU equipped), 68000, 68010, 68EC020, 68020, 68030, 68040; the CPUs above the
+  one equipped are ghosted. A CPU below the 68040 changes exec's AttnFlags to that CPU's flags (no FPU
+  flags below the 68030; bit 15, exec's private FPU flag, stays). Exec itself still needs the real
+  flags (exception frames, CacheControl, FPU context switch): its reads of AttnFlags in its own code
+  (10 places in Kickstart 40.068) are pointed at a copy of the real flags in ExecBase->ex_Reserved2
+  at resident init, and set back before every reset (cart.S goaway; exec's ColdStart calls
+  CacheControl before the cartridge's early hook) and at the early hook. Other modules
+  (utility.library, mathieeesingbas.library) and programs see the chosen CPU. Not emulated: the
+  instructions a 68000 lacks still run, and the timing stays the 68040's.
+- CPU Caches: Automatic (by CPU: 68000/68010 Disabled, 68EC020/68020 Instruction Only, 68030
+  Write-Through, 68040 Copyback), Copyback, Write-Through (RAM pages write-through: code a program
+  writes is fetched as written once the instruction cache misses), Data Only (write-through, the
+  instruction cache off: self-modifying code as on a 68000), Instruction Only, Disabled. The full
+  tables give every RAM page of the layout the mode (memmap.h mm_build). The caches are
+  pushed at the end of every disk DMA, where a loader brings in code; exec's CacheControl cannot switch
+  on what the setting leaves off. Kickstart's own Boot Options ▸ Disable CPU Caches still switches
+  both caches off.
+- 68000 Compatibility: Automatic (Enabled), Disabled, Enabled: the rules above.
+- Choosing a CPU puts CPU Caches and 68000 Compatibility back on Automatic, which then shows that
+  CPU's values. A 68000, 68010 or 68EC020 also turns on 24-bit addressing ("Memory Options",
+  HWX[7] bit 8); Automatic and the other CPUs turn it off. The settings take effect at the next start.
+
 ## Shut Down
 
 `make shutdown` builds out/ShutDown; `python3 -I amiga/install.py <hdf>` puts it on a Workbench
@@ -501,7 +917,7 @@ as Linux via_shutdown and qemu's q800). A Mac without soft power shows a plain s
 
 ## Expected serial output
 
-    ==== aos31mac68k stage 2 loader v0 ...
+    ==== aosmac68k stage 2 loader v0 ...
     [s2] ... machine facts ...
     [s2] taking over in 3 s ......
     [vecs] cartridge early hook (exec coldstart), boot #01
@@ -551,9 +967,10 @@ keeps the last 32 KB.
 
     make test TEST_HDF=<hdf>              # = python3 -I tests/run.py --hdf <hdf>
     python3 -I tests/run.py --list        # tests and their boot path
+    python3 -I tests/run.py --hdf <hdf> --mem 8 --only wb_rom   # every qemu run with that many MB of RAM (default 64)
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 audtest sertest joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest traptest; the release test also
+tests/run.py builds everything (make all p96 audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer; the release test also
 make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
@@ -564,7 +981,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | wb_bench | -kernel out/vecs.elf | "SetSwitch on", no [alert]/[exc], screen = tests/ref/wb_bench.ppm.gz |
 | menu | Mac ROM | mouse button held: Early Startup Control; Hardware Options..., Picasso96 Disabled, Memory Options..., 16 MB, Use, Use, Boot (pointer placed by screendumps); after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM limit, fast RAM total 16 MB, no SetSwitch |
 | sound | -kernel | bench/audtest: 998.6 Hz for 1.00 s on qemu's WAV output (-audiodev wav), pitch within 2 %, duration within 15 % |
-| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS |
+| serial | Mac ROM | bench/sertest (task priority 5) + bench/sertest_host.py (modem port on TCP, bytes to the Mac paced at the baud rate), scenario main: every check PASS; a quarter of the characters or more taken by the receive interrupt (the rest by the VIA tick), fewer interrupts than twice the characters |
 | joystick | -kernel | bench/joytest; Command-Control-J; keypad 8/5/4/6 and Space: ReadJoyPort(1) up, down, left, right, red |
 | multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
@@ -578,11 +995,21 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | floppy | Mac ROM | an ADF on SCSI ID 4 boots: its boot block loads bench/fdhw (drive lines, index, WORDSYNC DMA reads, DMA write, read back through trackdisk.device; then TD_EJECT and ColdReboot); Workbench runs C:Floppy and bench/fdtest (trackdisk.device commands on DF0:, DOS on DF1:), the disk written back to its ADF file on the volume, Floppy ... BOOT: the kept image boots after the ColdReboot; every check ok, no [alert]/[exc] |
 | fdmenu | Mac ROM | Early Startup Control, Hardware Options, Floppy Options...: 4 Drives; DF0: Image File...: the picker finds 2 files in Folder Floppies (DH0: hw.adf, bench/fdhw mode 3; the HFS boot partition's Floppies:blank.adf, made with hfsutils), 3 with Subdirectories (Floppies/Games/sub.adf), 4 with Whole Disk (far.adf); hw.adf chosen; DF1: Image File... searches the Whole Disk again and takes blank.adf; Save (the search choice in the settings block, checked afterwards); after Boot: 4 drives, DF0: boots and runs the hardware test, restarts with the modified disk, which goes back into hw.adf in place (checked in the file afterwards) and boots again; Workbench |
 | ghost | Mac ROM | a boot image with faked capabilities (no serial port, no video chip, no sound chip; S2FLAGS=-DCAPS_FAKE=...): Serial Options... ghosted (its click opens nothing), Hardware Options shows Picasso96 Enabled ghosted and Automatic (Disabled) chosen, the Paula levels but Disabled ghosted, the click on Enabled refused; Use, Boot: Mac.card off after the ColdReboot |
-| auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
+| auto | Mac ROM | a settings block written as if saved on another machine (all manual, Picasso96 Enabled, 512 MB fast RAM limit, 1024x768 Display Mode, Paula Maximum): stage 2 takes memory and display mode back to Automatic (mask $0A; with $3000, MIDI Clock and Paula Serial, which a version 4 block does not hold); the menu shows Automatic (AGA), (Enabled), (Mac Default), (Maximum); Joystick Layer Enabled, Use, Optimal Settings, Boot: after the ColdReboot the layer is off and fast RAM all |
 | profiles | Mac ROM | Joystick Options Layer Enabled, Use; Profiles...: Save As "game" and "gamex", Delete profile 2, Rename profile 1 to "games"; Optimal Settings, Boot: layer off; a new qemu run on the same disk with key 1 held through the countdown: profile 1 in effect without the menu, layer on |
 | paula | Mac ROM | one boot per Paula level (settings block written by the test): bench/paulatest with the WAV capture; Disabled silent on the left, Minimum/Standard/Maximum at 554.2 Hz (2 %) with the high-frequency ratio falling from level to level; each level's CPU cost from the cartridge log |
 | fpu | Mac ROM | stage 2: FRESTORE of a null frame, then FSAVE: a null frame ("[s2] FPU reset state: FSAVE frame 00000000"), as on a 68040 |
 | traps | -kernel | bench/traptest: VBR 0, then "move.w $DFF006,$3FC.w" (a custom-page read, trapped on VBR 0, and a write into page 0, trapped again): the IPL after it is the one before it (0); then BPLCON0 with LACE: VPOSR LOF takes both values; Workbench, no [alert]/[exc] |
+| cpu | -kernel | bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a format error (entered through vector 14: qemu's RTE takes any format), vectors written at VBR (TRAP #15, level 4), every check ok, no [alert]/[exc] |
+| cpumenu | Mac ROM | Early Startup Control, CPU Options...: 68000 (CPU Caches and 68000 Compatibility follow on Automatic), Use, Boot: the settings line, AttnFlags $8000 set by the cartridge, and "cputest INFO REBOOT" on Workbench reports AttnFlags with no CPU or FPU bit and CacheControl with no cache on, then ColdReboot; with the mouse button held the menu opens again: CPU Automatic (68040), Use, Boot: the CPU equipped with Copyback, AttnFlags of a 68040 and both caches on |
+| midi | Mac ROM | stage 2 measures no TRxC clock on qemu's SCC; Serial Options shows MIDI Clock Automatic (None) and Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save, Boot; after the ColdReboot serial.device has the clock for both ports and sertest_host.py scenario midi passes (31250 accepted, 30000 refused, 2048 bytes each way and MIDI messages at 31250: qemu ignores the clock source, so the data path at the nominal rate); the saved block is version 5 and the next Mac startup hands the setting over |
+| paulaser | Mac ROM | bench/paulaser (Paula's serial registers on the modem port) against bench/paulaser_host.py, with a version 5 settings block that sets MIDI Clock 1 MHz: polled SERDAT/SERDATR at 9600, 1024 bytes in through the RBF interrupt (CRC-32) and echoed through the TBE interrupt, ADKCON UARTBRK on WR5, SERPER 112 in MIDI mode with a MIDI stream echoed, 100 bytes into the 64-character queue (the rest lost, OVRUN) |
+| camd | Mac ROM | amiga/midi_install.py (camd.library 40.5, DEVS:Midi/macmidi), MIDI Clock 1 MHz in a version 5 settings block; bench/camdtest against bench/camdtest_host.py: plain interface (note on, note off and SysEx out, a note on in), MIDI Timepiece (smart routing mode at the first open; $F5 port selection with the status byte again after a change; input from ports 1 and 3 into separate links, a timing clock included) |
+| print | Mac ROM | amiga/printer_prefs.py (ImagewriterII, serial port, unit 0); `Copy S:print.txt PRT:` with ANSI sequences: the host receives the driver's initialisation (ESC c ESC l0 ESC A), underline (ESC X / ESC Y), bold (ESC ! / ESC ") and the text |
+| xfer | Mac ROM | C-Kermit 5A on the Amiga: 6 KB to the host (bench/kermit_rx.py; the host's C-Kermit 9.0.302 refuses received files on macOS) and 6 KB from the host's C-Kermit over a raw TCP socket; both files equal |
+| slip | Mac ROM | net/slip_install.py --test (AmiTCP/IP 3.0b2, rhslip.device, unit 0 at 38400): ping -c 3 to the far end played by bench/slip_peer.py; 3 of 3 answered in SYS:slip-ping.txt |
+| cdinstall | Mac ROM, CD | the install CD (mkcd.py: the test volume as Workbench 3.1 and install system) at SCSI ID 3 with an empty 512 MB disk at ID 0: Install DISK=0 SYSTEMS=1 from S:User-Startup returns 0 (on SER:); the disk alone then boots Workbench (SetSwitch on, DH0 on unit 0), no [alert]/[exc] |
+| cdgui | Mac ROM, CD | the same CD with the installer from WBStartup: its window = tests/ref/cdgui.ppm.gz; Install..., Install in the requester; the last requester = tests/ref/cdgui_done.ppm.gz; the disk alone boots Workbench |
 | fullcheck | Mac ROM | Early Startup Control ▸ Full Check..., Restart: the Mac restarts, stage 2 runs the Mac part, AmigaOS starts and S:User-Startup's `HWProbe VALIDATE PENDING` the AmigaOS part; both parts' items in Full check.txt (reports.py --summary, 14 Mac and 38 AmigaOS items with their expected status), the one-shot flag cleared |
 | validate | Mac ROM | F held: the Mac part; `HWProbe VALIDATE PENDING KEYS=20 WRITE POWEROFF` with F11 and Shift sent: F11, key-up loss and the scratch write test pass, left-only 440 Hz and right-only 880 Hz on qemu's WAV output (±10 %), qemu ends (soft power off) |
 | hwtest | Mac ROM | D held: the hardware test; Hardware test.txt with 32 items passing, the tones per channel on the WAV output, a key restarts the Mac (a second stage 2 start) |
@@ -609,6 +1036,16 @@ tested in its own copy of boot/ (out/layout/<layout>/); out/layout/summary.txt h
 addresses of cart_data, vbr_tab, istack and cart_bss_end per layout. A result that differs between layouts
 points at a memory fault (a variable on a write-protected page, a stack running into its neighbour, a read
 of memory never written) rather than at timing.
+
+Model test bed: `python3 -I tests/models.py [--sys <Mac OS disk>] [--hdf <hdf>] [--db]` boots the image on every
+68k Mac ROM in qemu's q800 machine and on every 68k Mac set of MAME 0.289 (tests/models_mame.lua reads
+the status long and takes the screens), three at a time in visible windows, with the report table's
+flag set (Mac profile at every start). It records how far each run gets (ROM, stage 1, stage 2,
+message, returned to the ROM, takeover, Kickstart, Workbench), a screen per status change, the Mac
+profile, and whether the Mac OS disk at the next SCSI ID starts after the return. Output:
+out/models/summary.md, out/models/sheet.png and out/models/<run>/; --db writes the Mac profiles to
+analysis/machines-db/ as emulated data. MAME ROM sets: MAME_ROMPATH (the non-merged sets of the Mac
+drivers, device ROMs included).
 
 Build checks: net/chkautoinc.py checks every compiled binary (cartridge, stage 2, Mac.card, the net and bench
 programs) for the m68k-elf-gcc 16.2 -O2 auto-increment miscompile, in the functions of its symbol table only.
@@ -820,7 +1257,10 @@ trackdisk.device); Ethernet PROM; soft power off (POWEROFF switches the Mac off 
 The Mac restart (Full Check..., and the hardware test's end) jumps to ROMBase + $0A as ShutDownMgr.a's
 ShutRestart does, with caches, MMU and transparent translation off and VBR 0. The ROM's restart code takes
 exceptions through low memory, so the Mac ROM's vectors go back to $0 first: stage 2's takeover keeps
-them at $F7FC00 (hwctx.h ROMVEC_ADDR), the hardware test keeps its own copy. VIA1 PB6 is set back to the
+them in the block at $F4DC00 (memmap.h MM_ROMVEC), the hardware test keeps its own copy. From AmigaOS the
+MMU goes off as stage 2 turned it on, backwards: tables built in the boot tables' area map the handoff
+page at $F7F000 and at its physical address; the switch copied to $F7FF00 loads them, goes on at the
+physical address and turns translation off there. VIA1 PB6 is set back to the
 Mac interrupt mapping, and one PTEST clears qemu's fault status word (qemu keeps the ATC bit of an
 earlier MMU fault for later bus errors, which the ROM's slot probing then misreads).
 
@@ -874,7 +1314,9 @@ The same image on qemu with the real ROM:
 
 Runs are in runs/ (drive.py layout).
 
-Serial: cart/devices/serial.c is serial.device (unit 0 = modem port; unit 1 = printer port when the
+Serial: cart/devices/serial.c is serial.device (receive through the SCC interrupt, Mac level 4: the
+FIFOs are drained at once, and by every VIA tick as a fallback; the renderer draws at IPL 3 so the
+interrupt gets through, and a long blit drains the FIFOs every 32 lines; unit 0 = modem port; unit 1 = printer port when the
 debug console is off; the HWINFO[48] boot-selector word is described there). Test: `make sertest`,
 copy out/sertest to the Workbench disk and run it, then on the host
 `python3 bench/sertest_host.py tcp:127.0.0.1:PORT` (qemu: `-chardev socket,id=sa,host=127.0.0.1,port=PORT,server=on,wait=off

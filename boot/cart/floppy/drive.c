@@ -185,7 +185,7 @@ void fd_dsklen(u16 v)
 	if (!(prev & 0x8000)) return;
 	dma.write = (v >> 14) & 1;
 	dma.left = v & 0x3FFF;
-	dma.ptr = CRL(0x020) & 0x001FFFFE;
+	dma.ptr = CRL(0x020) & chip_mask;
 	dma.unit = 0xFF;
 	for (u = 0; u < FD_UNITS; u++)
 		if (fd[u].present && ((sel_mask >> u) & 1)) { dma.unit = (u8)u; break; }
@@ -220,7 +220,7 @@ static void dma_run(u32 budget)
 		int wr = t && !f->wprot;
 		for (n = 0; n < budget && dma.left; n++, dma.left--) {
 			u16 w = *(volatile u16 *)dma.ptr;
-			dma.ptr = (dma.ptr + 2) & 0x001FFFFE;
+			dma.ptr = (dma.ptr + 2) & chip_mask;
 			if (wr) t[dma.pos] = w;
 			if (++dma.pos == FD_TRACK_WORDS) dma.pos = 0;
 		}
@@ -237,7 +237,7 @@ static void dma_run(u32 budget)
 		for (n = 0; n < budget && dma.left; n++, dma.left--) {
 			u16 w = t ? t[dma.pos] : 0;
 			*(volatile u16 *)dma.ptr = w;
-			dma.ptr = (dma.ptr + 2) & 0x001FFFFE;
+			dma.ptr = (dma.ptr + 2) & chip_mask;
 			if (w == sync) intreq |= 0x1000;
 			if (++dma.pos == FD_TRACK_WORDS) dma.pos = 0;
 		}
@@ -322,10 +322,11 @@ u8 *fd_eject(int u, int *kept)
 #define FDI_MAGIC 0x4644484F           /* 'FDHO' */
 #define FDI(u) (FDINFO + 4 + (u) * 32)
 
-/* RAM that only add_fast_ram gives to exec: Mac RAM from 2 MB to $A00000 and from 16 MB up */
+/* RAM that only add_fast_ram gives to exec: fast RAM from the end of chip RAM (2 MB or more) to
+ * $A00000 and from 16 MB up (memmap.h) */
 int fd_keepable(u32 b)
 {
-	return b >= 0x00200000 && (b + FD_ADF_SIZE <= 0x00A00000 || b >= 0x01000000);
+	return b >= chip_mask + 2 && (b + FD_ADF_SIZE <= 0x00A00000 || b >= 0x01000000);
 }
 static u32 fdi_check(int u) { return ~(FDI(u)[0] + FDI(u)[1] + (u32)u + 0x46440000u); }
 

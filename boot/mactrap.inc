@@ -67,6 +67,14 @@ mac_file:
 2:	ext.l	%d0
 	movem.l	(%sp)+, %d2/%a2
 	rts
+	.globl	mac_read
+mac_read:		/* long mac_read(void *pb): _Read A002 (Device Manager, synchronous); ioResult */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %a0
+	.short	0xA002
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
 	.globl	mac_initfs
 mac_initfs:		/* long mac_initfs(u32 fcbs): _InitFS A06C (trashes a2, Boot1.a InitializeFileSystem) */
 	movem.l	%d2/%a2, -(%sp)
@@ -101,6 +109,56 @@ mac_getindadb:		/* long mac_getindadb(u32 index, void *ADBDataBlock): _GetIndADB
 	ext.l	%d0
 	movem.l	(%sp)+, %d2/%a2
 	rts
+/* long trap_impl(u32 trap): 1 when the trap's address differs from _Unimplemented's ($A89F).
+ * _GetOSTrapAddress A346 / _GetToolTrapAddress A746 (Traps.a; bit 11 of the trap word: Toolbox trap) */
+	.globl	trap_impl
+trap_impl:
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	btst	#11, %d0
+	bne.s	1f
+	and.w	#0x00FF, %d0
+	.short	0xA346
+	bra.s	2f
+1:	and.w	#0x03FF, %d0
+	.short	0xA746
+2:	move.l	%a0, %a2
+	move.w	#0x009F, %d0
+	.short	0xA746
+	moveq	#0, %d0
+	cmp.l	%a0, %a2
+	beq.s	3f
+	moveq	#1, %d0
+3:	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_stripaddr
+mac_stripaddr:		/* u32 mac_stripaddr(u32 a): _StripAddress A055 */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	.short	0xA055
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_writexpram
+mac_writexpram:		/* long mac_writexpram(u32 count << 16 | start, void *buf): _WriteXPRam A052 */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	move.l	16(%sp), %a0
+	.short	0xA052
+	ext.l	%d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_swapmmu
+mac_swapmmu:		/* u32 mac_swapmmu(u32 mode): _SwapMMUMode A05D, d0.b 0 = 24-bit, 1 = 32-bit; the previous mode */
+	movem.l	%d2/%a2, -(%sp)
+	move.l	12(%sp), %d0
+	.short	0xA05D
+	and.l	#0xFF, %d0
+	movem.l	(%sp)+, %d2/%a2
+	rts
+	.globl	mac_restart32
+mac_restart32:		/* restart after the PRAM switch to 32-bit addressing: ROMBase+$90 (EMILE first/32bitmode.i) */
+	move.l	0x2AE, %a0
+	jmp	0x90(%a0)
 	.globl	mac_hidecursor
 mac_hidecursor:
 	movem.l	%d2/%a2, -(%sp)
@@ -193,4 +251,3 @@ scsi_io:
 	lea	24(%sp), %sp
 	movem.l	(%sp)+, %d2-%d7/%a2-%a4
 	rts
-

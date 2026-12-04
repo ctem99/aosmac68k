@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """sertest_host.py: host side of bench/sertest, the serial.device test program (cart/devices/serial.c).
-usage: sertest_host.py PORT [--baud N] [--telnet] [--scenario main|consoleoff] [--log FILE] [--wait S]
+usage: sertest_host.py PORT [--baud N] [--telnet] [--scenario main|midi|consoleoff] [--log FILE] [--wait S]
 PORT is tcp:HOST:PORT (qemu: -chardev socket,...,server=on,wait=off -serial chardev:ID; add --telnet
 for a telnet=on chardev) or a serial device such as /dev/cu.usbserial-X (raw 8N1 at --baud, default
 9600; the baud changes are followed, the 7-wire part uses CRTSCTS). Waits up to --wait seconds for
@@ -9,6 +9,8 @@ READY (start sertest on the Mac meanwhile), then runs the checks of a scenario:
               control, xOFF from the host, CMD_STOP/START, AbortIO, CMD_FLUSH, exclusive and shared
               opens, CMD_CLEAR, SDCMD_QUERY, breaks sent, receive buffer overflow, unit 1 (expected
               to be in use by the debug console), CMD_RESET
+  midi        with a MIDI Clock for the modem port: 31250 (and 30600) accepted, 30000 refused, transfers
+              both ways and MIDI messages echoed at 31250
   consoleoff  unit 1 with the debug console off (HWINFO[48] = 1), default baud from HWINFO[48]
               (--expect-baud), a received break (--telnet: qemu turns telnet IAC BREAK into a break)
 One PASS/FAIL line per check; exit status 1 if any failed. Status checks ignore the CD bit ($20),
@@ -214,6 +216,27 @@ if A.scenario == 'main':
     r = cmd('RESET'); check('CMD_RESET: defaults back', r == 'RESET 0 %d 1024 20' % A.expect_baud, r)
     P.speed(A.expect_baud)
     check('PING after RESET', cmd('PING') == 'PONG')
+elif A.scenario == 'midi':
+    # a MIDI Clock set for the modem port (HWINFO[48] bits 16-17): 31250 baud with the clock from the
+    # TRxC pin. qemu has no clock there and ignores the clock source, so this is the data path at the
+    # nominal rate; the clock itself needs a MIDI interface on a real Mac
+    r = cmd('BAUDX 31250'); check('SETPARAMS 31250 accepted (MIDI mode)', r == 'BAUDX 0', r)
+    r = cmd('BAUDX 30600'); check('SETPARAMS 30600 accepted (31250 within 2.5 %)', r == 'BAUDX 0', r)
+    r = cmd('BAUDX 30000'); check('SETPARAMS 30000 refused (SerErr_BaudMismatch)', r == 'BAUDX 2', r)
+    par(31250, 1, 0)
+    check('PING at 31250', cmd('PING') == 'PONG')
+    rnd = random.Random(3)
+    data = bytes(rnd.randrange(256) for _ in range(2048))
+    r = cmd('RECV 2048', 60, data)
+    check('host->Mac 2048 bytes at 31250', r.startswith('SUM 2048 %08x' % zlib.crc32(data)) and r.endswith(' 0'), r)
+    P.send(b'SEND 2048 9\r')
+    got = P.read(2048, 60); r = P.line(15); exp = lcg(2048, 9)
+    check('Mac->host 2048 bytes at 31250', got == exp and r == 'SENT %08x 0' % zlib.crc32(exp), '%d bytes, %s' % (len(got), r))
+    notes = bytes([0x90, 0x3C, 0x64, 0x3E, 0x64, 0x80, 0x3C, 0x00, 0xF8, 0xFE, 0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7])
+    P.send(b'ECHO %d\r' % len(notes) + notes)
+    check('MIDI messages echoed (running status, real time, SysEx)', P.read(len(notes), 10) == notes)
+    par(9600, 1, 0)
+    check('PING back at 9600', cmd('PING') == 'PONG')
 elif A.scenario == 'consoleoff':
     r = cmd('RESET'); check('default baud from HWINFO[48]', r == 'RESET 0 %d 1024 20' % A.expect_baud, r)
     r = cmd('UNIT1 hello-from-unit-1'); check('unit 1 (printer port) open and write with the console off', r == 'U1 0 0', r)

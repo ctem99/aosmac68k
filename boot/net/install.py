@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""install.py <hdf> [options]: networking for aos31mac68k over BlueSCSI's Wi-Fi DaynaPORT, written with xdftool
+"""install.py <hdf> [options]: networking for aosmac68k over BlueSCSI's Wi-Fi DaynaPORT, written with xdftool
 onto an AmigaOS 3.1 / 3.9 system volume image (an HDF / partition image):
 
   SYS:AmiTCP/...                      AmiTCP/IP 3.0b2 (Aminet comm/net/AmiTCP-bin-30b2.lha: AmiTCP, bin/, db/,
@@ -14,7 +14,7 @@ onto an AmigaOS 3.1 / 3.9 system volume image (an HDF / partition image):
   SYS:Libs/usergroup.library, SYS:Devs/netinfo.device
   SYS:Devs/Networks/daynaport.device  ours (make -C net): SANA-II driver for the DaynaPORT on macscsi.device,
                                       unit = SCSI ID
-  S:User-Startup                      block between ;BEGIN/;END aos31mac68k-net: assign, path, run startnet
+  S:User-Startup                      block between ;BEGIN/;END aosmac68k-net: assign, path, run startnet
 The AmiTCP interface is dayna<id> (db/interfaces "dayna", unit = SCSI ID of the DaynaPORT).
 BlueSCSI side: NE<id>.hda (empty file) and the Wi-Fi keys of bluescsi.ini.example on the SD card.
 
@@ -32,9 +32,9 @@ import os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
 LHA = os.environ.get('LHA', 'lha')
-MARK_B, MARK_E = ';BEGIN aos31mac68k-net', ';END aos31mac68k-net'
+MARK_B, MARK_E = ';BEGIN aosmac68k-net', ';END aosmac68k-net'
 
-STARTNET = r'''; AmiTCP:bin/startnet (aos31mac68k, net/install.py): AmiTCP/IP 3.0b2 on the BlueSCSI DaynaPORT
+STARTNET = r'''; AmiTCP:bin/startnet (aosmac68k, net/install.py): AmiTCP/IP 3.0b2 on the BlueSCSI DaynaPORT
 ; (daynaport.device over macscsi.device). DHCP with dhcpc, else AmiTCP:db/static-net. Messages: @LOG@
 ; Interface names are name+unit (AmiTCP 3.0b2 new style): lo0, dayna@ID@ (db/interfaces "dayna", unit = SCSI ID).
 ; DHCP before an address is known: the interface gets 0.0.0.0 and a host route for 255.255.255.255 straight
@@ -144,13 +144,13 @@ def main():
             files.append((os.path.join(root, f), 'AmiTCP/' + (f if rel == '.' else rel.replace(os.sep, '/') + '/' + f)))
     ifs = open(os.path.join(src, 'db/interfaces'), 'rb').read().decode('latin-1')
     if 'daynaport.device' not in ifs:
-        ifs = ifs.rstrip('\n') + '\n# BlueSCSI DaynaPORT (Wi-Fi), aos31mac68k: unit = SCSI ID\ndayna dev=DEVS:Networks/daynaport.device\n'
+        ifs = ifs.rstrip('\n') + '\n# BlueSCSI DaynaPORT (Wi-Fi), aosmac68k: unit = SCSI ID\ndayna dev=DEVS:Networks/daynaport.device\n'
     files += [
         (tools[0], 'AmiTCP/bin/dhcpc'), (tools[1], 'AmiTCP/bin/httpget'),
         (tmp('startnet', STARTNET.replace('@ID@', str(devid)).replace('@OUT@', '>SER:' if opts.get('test') else '>>T:startnet.log')
               .replace('@LOG@', 'serial port A (SER:)' if opts.get('test') else 'T:startnet.log')), 'AmiTCP/bin/startnet'),
         (tmp('interfaces', ifs), 'AmiTCP/db/interfaces'),
-        (tmp('netdb-myhost', '; netdb-myhost (aos31mac68k): name servers come from dhcpc (T:dhcp-net) or db/static-net\n'),
+        (tmp('netdb-myhost', '; netdb-myhost (aosmac68k): name servers come from dhcpc (T:dhcp-net) or db/static-net\n'),
          'AmiTCP/db/netdb-myhost'),
         (tmp('static-net', static_net(opts.get('static'), devid)), 'AmiTCP/db/static-net'),
         (os.path.join(src, 'db/passwd-example'), 'AmiTCP/db/passwd'),
