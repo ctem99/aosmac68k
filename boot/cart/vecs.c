@@ -342,6 +342,16 @@ static void tod_count(struct ciatod *t, volatile u8 *c, u32 n, u8 *pend)
 	tod_cells(c, t->cnt);
 }
 
+/* a read of ICR by a program on VBR 0 (chip.c, traced): the flags it read are cleared, as the
+ * read-clear stubs (cart.S) do for the Kickstart's reads */
+void cia_icr_read(int b)
+{
+	volatile u8 *c = b ? ciab_p : ciaa_p;
+	u8 v = c[0xD00];
+	c[0xD00] = 0;
+	if (b) icr_taken_b |= v; else icr_taken_a |= v;
+}
+
 /* ICR heuristic (v0, until the D2 MMU trap): the ICR cell holds what we last wrote (flags, plus
  * bit 7 when an enabled flag is pending). A different value means software wrote a mask command
  * (bit 7 = set, else clear). After a delivery the pending flags are dropped on the next tick:
@@ -1109,6 +1119,7 @@ static void heartbeat(u32 pc, u32 ipl)
 	if (trfaults_c) { puts_(" traced "); hex(trfaults_c, 6); }
 	if (lowfaults_c) { puts_(" low "); hex(lowfaults_c, 6); }
 	if (rdfaults_c) { puts_(" rd "); hex(rdfaults_c, 6); }
+	if (ciardfaults_c) { puts_(" ciard "); hex(ciardfaults_c, 6); }
 	if (super_probe_c) { puts_(" mmuprobe "); hex(super_probe_c, 2); }
 	{ u32 cacr; __asm__ volatile("movec %%cacr, %0" : "=d"(cacr)); puts_(" cacr "); hex(cacr, 8); }   /* tick: supervisor */
 	puts_(" adb "); hex(adb_sr_c, 6); puts_("/"); hex(adb_replies_c, 4); puts_(" st "); hex(adb_last_status, 2); hex(adb_last_state, 1);
