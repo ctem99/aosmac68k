@@ -1743,6 +1743,9 @@ static __attribute__((noinline)) int line_px(u8 *buf, int cap, int wd, int xs, c
 	}
 	return n * b;
 }
+/* super-hires shown 2:1: every other pixel of a line, n kept */
+static __attribute__((noinline)) void dec8(u8 *L, int n) { const u8 *s = L; for (; n > 0; n--) { *L++ = *s; s += 2; } }
+static __attribute__((noinline)) void dec32(u32 *L, int n) { const u32 *s = L; for (; n > 0; n--) { *L++ = *s; s += 2; } }
 /* n bytes to the framebuffer at dst (the empty asm: see out_line) */
 static __attribute__((noinline)) void row_put(u32 dst, const u8 *src, int n)
 {
@@ -2002,7 +2005,9 @@ static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_ehb;
 static u16 s_sfm;
 
 #define ROW_MARK(r) do { if ((u32)(r) < MAXROWS) rows_now[(u32)(r) >> 5] |= 1u << ((r) & 31); } while (0)
-void vecs_render(void)
+/* vecs_render is built for size (the cartridge's room); its per-pixel loops are in the functions it
+ * calls, built for speed */
+__attribute__((optimize("Os"))) void vecs_render(void)
 {
 	static u16 r[256];
 	static u32 lastbg = 0xffffffff;
@@ -2020,6 +2025,13 @@ void vecs_render(void)
 	const u32 *lp;
 	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb;
 	int lace_frame = 0, shf = 0, firstp, lastp, hl = 1;
+	/* the line layout (worked out again after a copper write; lay 0), kept from line to line: lay 1
+	 * bitplanes, lay 2 none */
+	u16 bplcon0 = 0, diwstrt, diwstop, ddfstrt = 0, ddfstop = 0, c1, dh = 0;
+	int lay, planes = 0, res = 0, mult, bw, words = 0, w = 0, wd = 0, cx = 0, vstart = 0, vstop = 0, hstart = 0, hstop, xs = 1, ox = 0;
+	int skip = 0, skip2 = 0, cut = 0, ham = 0, ehb = 0, dec = 0;
+	s32 adv1 = 0, adv2 = 0;
+	s16 mod1 = 0, mod2 = 0;
 	u16 dmac;
 
 	/* P96 Mac.card: while its RTG screen is switched in, the framebuffer (and the CLUT) is not ours;
@@ -2153,13 +2165,12 @@ void vecs_render(void)
 	lp = refpal;
 	if (s_multi) { for (i = 0; i < 256; i++) fpal[i] = pal0[i]; lp = fpal; pal_valid = 0; }
 	palok = !s_multi && pal_valid && pal_key == dsig;
+	lay = 0;
 	for (y = 0; y < 312; y++) {
-		u16 bplcon0, diwstrt, diwstop, ddfstrt, ddfstop, c1, dh;
-		int planes, res, mult, bw, words, w, wd, cx, vstart, vstop, hstart, hstop, xs, ox, row, rowe, skip, draw, ham, ehb, dec;
-		int skip2, cut, dpf, swiv, sm, out;
+		int row, rowe, draw, dpf, swiv, sm, out;
 		u32 lsig;
-		s16 mod1, mod2;
 		while (e < nev && ev[e].line <= y) {
+			lay = 0;
 			u16 reg = ev[e].reg;
 			r[reg >> 1] = ev[e].val;
 			if (reg >= 0xE0 && reg < 0x100) { p = (reg - 0xE0) >> 2; pt[p] = ((u32)r[(0xE0 >> 1) + 2 * p] << 16) | r[(0xE2 >> 1) + 2 * p]; }
@@ -2171,45 +2182,58 @@ void vecs_render(void)
 			e++;
 		}
 		sm = spr_dma((int)y, (dmac & 0x0220) == 0x0220);          /* DMACON DMAEN + SPREN */
-		diwstrt = r[0x8E >> 1]; diwstop = r[0x90 >> 1]; dh = r[0x1E4 >> 1];
-		vstart = (diwstrt >> 8) | (dhv ? (dh & 7) << 8 : 0);
-		vstop = (diwstop >> 8) | (dhv ? ((dh >> 8) & 7) << 8 : (diwstop & 0x8000) ? 0 : 0x100);
-		if ((int)y < vstart || (int)y >= vstop) continue;
-		bplcon0 = r[0x100 >> 1];
-		planes = nplanes(bplcon0);
-		res = (chip_ecs && (bplcon0 & 0x0040)) ? 2 : (bplcon0 & 0x8000) ? 1 : 0;     /* SHRES: ECS Denise and later */
-		mult = 1 << res;
-		bw = chip_aga ? bwsh[r[0x1FC >> 1] & 3] : 0;
-		ddfstrt = r[0x92 >> 1]; ddfstop = r[0x94 >> 1];
-		mod1 = (s16)r[0x108 >> 1]; mod2 = (s16)r[0x10A >> 1];
-		if (!chip_aga) words = ((int)(ddfstop - ddfstrt) >> (3 - res)) + (1 << res);   /* 1/2/4 words per 8 colour clocks */
-		else {
-			int unit = (16 << bw) >> (res + 1), d = (int)ddfstop - (int)ddfstrt;
-			if (unit < 8) unit = 8;
-			words = d < 0 ? 0 : ((d + unit - 1) / unit + 1) * ((unit << (res + 1)) >> 4);
-		}
-		if (planes == 0 || words <= 0 || words > MAXW / 16 - 2 || (!chip_aga && (planes > 6 || words > (res == 2 ? 128 : 64)))) continue;
-		hstart = (diwstrt & 0xFF) | (dhv ? ((dh >> 5) & 1) << 8 : 0);
-		hstop = (diwstop & 0xFF) | (dhv ? ((dh >> 13) & 1) << 8 : 0x100);
-		c1 = r[0x102 >> 1];
-		{
-			/* all in 35 ns units (1/4 lores pixel), then playfield pixels. BPLCON1: PF1H scrolls the odd
-			 * planes (playfield 1), PF2H the even planes (playfield 2); HRM "Playfield Horizontal Scrolling".
-			 * cut = window pixels left of the first fetched pixel (not shown). */
-			int m = 2 - res + bw, lead = m >= 2 ? 16 : m == 1 ? 8 : 4, dl = (c1 & 15) << 2, dl2 = ((c1 >> 4) & 15) << 2, b0;
-			if (chip_aga) {                                   /* 16/32/64 lores px */
-				dl = (dl | ((c1 >> 8) & 3) | (((c1 >> 10) & 3) << 6)) & ((64 << bw) - 1);
-				dl2 = (dl2 | ((c1 >> 12) & 3) | (((c1 >> 14) & 3) << 6)) & ((64 << bw) - 1);
+		if (!lay) {
+			/* the line's layout from the registers: it holds until the copper's next write */
+			diwstrt = r[0x8E >> 1]; diwstop = r[0x90 >> 1]; dh = r[0x1E4 >> 1];
+			vstart = (diwstrt >> 8) | (dhv ? (dh & 7) << 8 : 0);
+			vstop = (diwstop >> 8) | (dhv ? ((dh >> 8) & 7) << 8 : (diwstop & 0x8000) ? 0 : 0x100);
+			bplcon0 = r[0x100 >> 1];
+			planes = nplanes(bplcon0);
+			res = (chip_ecs && (bplcon0 & 0x0040)) ? 2 : (bplcon0 & 0x8000) ? 1 : 0;     /* SHRES: ECS Denise and later */
+			mult = 1 << res;
+			bw = chip_aga ? bwsh[r[0x1FC >> 1] & 3] : 0;
+			ddfstrt = r[0x92 >> 1]; ddfstop = r[0x94 >> 1];
+			mod1 = (s16)r[0x108 >> 1]; mod2 = (s16)r[0x10A >> 1];
+			if (!chip_aga) words = ((int)(ddfstop - ddfstrt) >> (3 - res)) + (1 << res);   /* 1/2/4 words per 8 colour clocks */
+			else {
+				int unit = (16 << bw) >> (res + 1), d = (int)ddfstop - (int)ddfstrt;
+				if (unit < 8) unit = 8;
+				words = d < 0 ? 0 : ((d + unit - 1) / unit + 1) * ((unit << (res + 1)) >> 4);
 			}
-			b0 = (hstart - 2 * (int)ddfstrt - lead - 1) * 4;
-			skip = (b0 - dl) / (4 >> res); skip2 = (b0 - dl2) / (4 >> res);
-			w = (hstop - hstart) * mult;
-			cut = 0;
-			if (skip < 0) { w += skip; cut = -skip; skip2 += cut; skip = 0; }
-			if (skip + w > words * 16) w = words * 16 - skip;
-			if (w <= 0) { for (p = 0; p < (u32)planes; p++) pt[p] += words * 2 + ((p & 1) ? mod2 : mod1); continue; }
+			lay = planes == 0 || words <= 0 || words > MAXW / 16 - 2 || (!chip_aga && (planes > 6 || words > (res == 2 ? 128 : 64))) ? 2 : 1;
+			if (lay == 1) {
+				/* all in 35 ns units (1/4 lores pixel), then playfield pixels. BPLCON1: PF1H scrolls the odd
+				 * planes (playfield 1), PF2H the even planes (playfield 2); HRM "Playfield Horizontal Scrolling".
+				 * cut = window pixels left of the first fetched pixel (not shown). */
+				int m = 2 - res + bw, lead = m >= 2 ? 16 : m == 1 ? 8 : 4, dl, dl2, b0;
+				hstart = (diwstrt & 0xFF) | (dhv ? ((dh >> 5) & 1) << 8 : 0);
+				hstop = (diwstop & 0xFF) | (dhv ? ((dh >> 13) & 1) << 8 : 0x100);
+				c1 = r[0x102 >> 1];
+				dl = (c1 & 15) << 2; dl2 = ((c1 >> 4) & 15) << 2;
+				if (chip_aga) {                                   /* 16/32/64 lores px */
+					dl = (dl | ((c1 >> 8) & 3) | (((c1 >> 10) & 3) << 6)) & ((64 << bw) - 1);
+					dl2 = (dl2 | ((c1 >> 12) & 3) | (((c1 >> 14) & 3) << 6)) & ((64 << bw) - 1);
+				}
+				b0 = (hstart - 2 * (int)ddfstrt - lead - 1) * 4;
+				skip = (b0 - dl) / (4 >> res); skip2 = (b0 - dl2) / (4 >> res);
+				w = (hstop - hstart) * mult;
+				cut = 0;
+				if (skip < 0) { w += skip; cut = -skip; skip2 += cut; skip = 0; }
+				if (skip + w > words * 16) w = words * 16 - skip;
+				ham = is_ham(bplcon0, planes); ehb = is_ehb(bplcon0, r[0x104 >> 1], planes);
+				/* output: super-hires wider than the screen is shown 2:1; lores is doubled when it fits;
+				 * anything still wider than the screen is cropped evenly on both sides */
+				dec = (res == 2 && w > (int)fbw);
+				wd = dec ? w >> 1 : w;
+				xs = (res == 0 && wd * 2 <= (int)fbw) ? 2 : 1;
+				cx = 0;
+				if (wd * xs > (int)fbw) { cx = (wd - (int)fbw / xs) / 2; wd = (int)fbw / xs; }
+				ox = ((int)fbw - wd * xs) / 2; if (ox < 0) ox = 0;
+				adv1 = words * 2 + mod1; adv2 = words * 2 + mod2;
+			}
 		}
-		ham = is_ham(bplcon0, planes); ehb = is_ehb(bplcon0, r[0x104 >> 1], planes);
+		if ((int)y < vstart || (int)y >= vstop || lay == 2) continue;
+		if (w <= 0) { for (p = 0; p < (u32)planes; p++) pt[p] += (p & 1) ? adv2 : adv1; continue; }
 		if (vfirst < 0) {
 			/* Non-interlaced: stretch the display window to the full Mac screen height (PAL 256 ->
 			 * 480 lines: also the right aspect for 1:2 hires pixels on a 4:3 screen). Interlaced:
@@ -2239,21 +2263,13 @@ void vecs_render(void)
 				}
 			}
 		}
-		/* output: super-hires wider than the screen is shown 2:1; lores is doubled when it fits;
-		 * anything still wider than the screen is cropped evenly on both sides */
-		dec = (res == 2 && w > (int)fbw);
-		wd = dec ? w >> 1 : w;
-		xs = (res == 0 && wd * 2 <= (int)fbw) ? 2 : 1;
-		cx = 0;
-		if (wd * xs > (int)fbw) { cx = (wd - (int)fbw / xs) / 2; wd = (int)fbw / xs; }
-		ox = ((int)fbw - wd * xs) / 2; if (ox < 0) ox = 0;
 		row = (((int)y - vfirst) * (int)fbh) / hfirst;
 		rowe = (((int)y - vfirst + 1) * (int)fbh) / hfirst;
 		if (oy >= 0) { row = oy + 2 * ((int)y - vfirst); rowe = row + 2; }
 		draw = full || dline[y] || (y & 63) == roll;
 		lsig = sm ? spr_sig(sm) : 0;                     /* what the sprites show on this line */
 		if (lsig != spr_lsig[y]) { draw = 1; spr_lsig[y] = lsig; }
-		if (!draw)
+		if (!draw && nd)
 			for (p = 0; p < (u32)planes && !draw; p++) {
 				u32 a = pt[p] & chip_mask, b = a + (u32)words * 2, k;
 				if (ys == 2) { u32 bpr = (u32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2; if (shf) a -= bpr; else b += bpr; }
@@ -2331,7 +2347,7 @@ void vecs_render(void)
 					Lh = rgbl + skip;
 					ham_line(raw, skip + w, planes == 8, lp, rgbl);
 					for (k = 0; k < nsp; k++) Lh[spx[k]] = lp[spc[k]];
-					if (dec) for (k = 0; k < (w >> 1); k++) Lh[k] = Lh[2 * k];
+					if (dec) dec32(Lh, w >> 1);
 					Lh += cx;
 					src = raw;                                              /* done with: ham_line read it */
 					if (r1 - r0 >= 2) nb = line_px(raw, (int)sizeof raw32, wd, xs, 0, Lh, pal);
@@ -2341,7 +2357,7 @@ void vecs_render(void)
 					else if (swiv) for (k = 0; k < w; k++) if (L[k] & 0x10) L[k] = 0x10;
 					for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
 					if (res == 2 && chip_ecs && !chip_aga) ecs_shres_line(L, w);
-					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
+					if (dec) dec8(L, w >> 1);
 					Li = L + cx;
 					if (r1 - r0 >= 2) {                                     /* rgbl: free outside HAM */
 						if (fbdepth == 8 && clut_direct && xs == 1) { src = Li; nb = wd; }
@@ -2357,7 +2373,7 @@ void vecs_render(void)
 				}
 			}
 		}
-		for (p = 0; p < (u32)planes; p++) pt[p] += words * 2 + ((p & 1) ? mod2 : mod1);
+		for (p = 0; p < (u32)planes; p++) pt[p] += (p & 1) ? adv2 : adv1;
 	}
 	for (i = 0; i < 320; i++) dline[i] = 0;
 	for (i = 0; i < MAXROWS / 32; i++) {
