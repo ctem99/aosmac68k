@@ -63,10 +63,6 @@ device, as with a disk that does not start.
   on another bus), stage 1 reads only stage 2 from "Loader" through the boot drive's driver; on the
   supported family the gate then shows "Not read: Kickstart (SCSI Manager error n)." with n: 101
   NewPtr, 102 SCSIGet, 103 SCSISelect, 104 SCSI command/read, 105 SCSI status, 106 payload magic.
-- Stage 1's allocation (NewPtr in the application zone): the payload and the 96 KB after it that stage 2
-  and the gate use (the Mac profile's buffers, then the handoff page and the boot tables), or the payload
-  in whole 4096-byte units when that is larger (mkimage.py stage1_alloc); the fallback allocates stage 2's
-  part of the payload with the same 96 KB.
 - Status for test beds: ApplScratch $A78 holds 'S1' and stage 1's error, then 'S2' and the gate's
   status (1 identified, 2 supported, 3 restart for 32-bit addressing, 4 message, 5 Kickstart not read,
   6 returned, 7 returned with the Mac profile, 8 precondition failed, 9 takeover); $A7C the Gestalt

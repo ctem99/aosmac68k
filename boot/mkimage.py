@@ -290,11 +290,9 @@ def boot_volume(s1, s2, cart_off, lay, name, profile_always=False, hfs_blocks=HF
 
 
 def stage1_alloc(file_len):
-    """stage 1's allocation: the larger of the payload rounded up to 4096 bytes (a drive with 2048- or
-    4096-byte blocks reads whole blocks) and the payload header's alloc (payload(): the file, 16 bytes and
-    PROFILE_ROOM, the room stage 2 and gate.c use after the file for the Mac profile's buffers, the
-    handoff page and the boot tables), then 16 bytes for the alignment of the base (stage1.S)"""
-    return max((file_len + 4095) // 4096 * 4096, file_len + 16 + PROFILE_ROOM) + 16
+    """stage 1's allocation: the payload rounded up to 4096 bytes (a drive with 2048- or 4096-byte blocks
+    reads whole blocks) and 16 bytes for the alignment"""
+    return (file_len + 4095) // 4096 * 4096 + 16
 
 
 def build_image(driver, s1, s2, cart, ks, alloc, out=None, amiga=None, release=False, menu=None,
