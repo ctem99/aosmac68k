@@ -115,8 +115,9 @@ cb_SetPanning:				/* a0 bi, a1 memory, d0 width, d1 xoff, d2 yoff, d7 format */
 	move.l	%d2, -(%sp)
 	move.l	%d1, -(%sp)
 	move.l	%a1, -(%sp)
+	move.l	%a0, -(%sp)
 	jbsr	set_panning
-	lea	12(%sp), %sp
+	lea	16(%sp), %sp
 	movem.l	(%sp)+, %d0-%d2/%a0-%a1
 	rts
 cb_CalcBPR:				/* a0 bi, d0.w width, d7 format -> d0.w bytes per row */
@@ -128,6 +129,20 @@ cb_CalcBPR:				/* a0 bi, d0.w width, d7 format -> d0.w bytes per row */
 	addq.l	#8, %sp
 	movem.l	(%sp)+, %d1/%a0-%a1
 	rts
+/* AllocCardMem (a0 bi, d0 size, d1 force, d2 system, d3 bytes per row, a1 ModeInfo, d7 format -> d0
+ * memory): rtg.library's allocator with the size rounded up to 32 bytes, so every chunk of the board
+ * memory starts on a 32-byte step from the frame buffer base, the unit of the DAFB video base
+ * (card.c dafb_base). rtg.library asks for BytesPerRow * Height + 1 bytes for a screen and places chunks
+ * in 16-byte steps; boardinfo.h BIB_NEEDSALIGNMENT names the overloaded allocator as the way for
+ * alignment. Installed by init_card with the video RAM alone. */
+	.globl	cb_AllocCardMem, acm_orig
+cb_AllocCardMem:
+	add.l	#31, %d0
+	and.l	#-32, %d0
+	move.l	acm_orig, -(%sp)
+	rts
+	.even
+acm_orig:	.long	0
 cb_CalcMem:				/* a0 bi, a1 memory -> d0 */
 	move.l	%a1, %d0
 	rts

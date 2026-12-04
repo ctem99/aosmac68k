@@ -8,8 +8,9 @@
  *
  * Modes: the card puts its own LibResolution into bi->ResolutionsList in InitCard (the way
  * uaegfx.card does) and sets BIF_INTERNALMODESONLY, so rtg.library (2.0 and 3.x) neither loads a
- * Devs:Picasso96Settings file nor adds the Picasso96Mode edit mode for this board. Video memory is exactly one screen at
- * the framebuffer base: the displayed bitmap is always the one P96 keeps on the board.
+ * Devs:Picasso96Settings file nor adds the Picasso96Mode edit mode for this board. Board memory is the
+ * video RAM from the framebuffer base on; SetPanning moves the DAFB's video base to the bitmap in front,
+ * so every screen on the board is shown where it lies (dafb_base).
  * CLUT (8 bits only; the direct modes keep the linear ramp the Mac driver loaded): DAFB (Quadra 700/800/900/950): write 0 to $F9800200 to reset the index, then R,G,B bytes
  * per entry to $F9800213 (Linux drivers/video/fbdev/macfb.c dafb_setpalette; qemu hw/display/macfb.c).
  * Board memory is the Mac framebuffer itself, and the cartridge's chipset renderer draws into it
@@ -21,10 +22,15 @@
 #include "card.h"
 
 extern void cb_SetSwitch(void), cb_SetColorArray(void), cb_SetGC(void), cb_SetPanning(void), cb_CalcBPR(void),
-	cb_CalcMem(void), cb_GetCompat(void), cb_ResolvePC(void), cb_GetPC(void), cb_nop(void), cb_zero(void);
+	cb_CalcMem(void), cb_GetCompat(void), cb_ResolvePC(void), cb_GetPC(void), cb_nop(void), cb_zero(void),
+	cb_AllocCardMem(void);
+extern void *acm_orig;                   /* card.S: rtg.library's AllocCardMem under cb_AllocCardMem */
 
 #define DAFB_RESET (*(volatile u32 *)0xF9800200)
 #define DAFB_LUT   (*(volatile u8 *)0xF9800213)
+#define DAFB_BASEHI (*(volatile u32 *)0xF9800000)
+#define DAFB_BASELO (*(volatile u32 *)0xF9800004)
+#define DAFB_VRAM  0xF9000000u
 #define DISPLAY_ID 0x50001000u
 
 static struct ModeInfo mode;
@@ -34,6 +40,7 @@ static u32 bpp, save_size;
 u32 card_formats;                        /* RGBFF_ mask of the one format: GetCompatibleFormats (card.S) */
 static u32 *save;                        /* copy of board memory while switched off */
 static void *saved_bm;                   /* bi->VisibleBitMap when it was saved */
+static u32 pan;                          /* first displayed byte of the bitmap in front (SetPanning) */
 
 extern void *exec_alloc(u32 size);      /* card.S: AllocMem(size, MEMF_PUBLIC), Forbid, Permit */
 extern void exec_forbid(void), exec_permit(void);
@@ -176,6 +183,8 @@ int init_card(struct BoardInfo *bi)
 	bi->GetVSyncState = cb_zero;
 	bi->SetDPMSLevel = cb_nop;
 	bi->ResetChip = cb_nop;
+	/* video RAM alone: board memory chunks on 32-byte steps for the DAFB video base (card.S) */
+	if (!shadow && bi->AllocCardMem && !acm_orig) { acm_orig = bi->AllocCardMem; bi->AllocCardMem = cb_AllocCardMem; }
 
 	/* the one mode: the Mac (boot ROM / qemu) programs the timing; the card describes it, since
 	 * rtg.library derives the refresh the display database and ScreenMode show from it
@@ -264,13 +273,32 @@ static void abm_install(const char *from)
 	exec_permit();
 }
 
-/* the bitmap in front (SetPanning): its first displayed byte and the bytes of one screen, for the
- * cartridge's copy into the video RAM (board memory in system RAM only) */
-void set_panning(u8 *mem, u32 xoff, u32 yoff)
+/* DAFB video base (Apple HardwarePrivateEqu.a DAFB_VidBaseHi/Lo, DepVideoEqu.a DAFBSetVidBaseAddr;
+ * MAME dafb.cpp m_base): the byte offset of the first displayed pixel from the start of the video RAM,
+ * bits 20:9 in VidBaseHi and bits 8:5 in VidBaseLo. The offset counts bytes at every depth, so a
+ * step of the register is 32 bytes: 32 pixels at 8 bits, 16 at 16 bits, 8 at 32 bits. The display
+ * starts at the step at or below addr. */
+static void dafb_base(u32 addr)
 {
-	if (!shadow) return;
-	RTGINFO[RI_SHOWNSIZE] = RTGINFO[RI_ROW] * RTGINFO[RI_H];
-	RTGINFO[RI_SHOWN] = (u32)mem + yoff * RTGINFO[RI_ROW] + xoff * bpp;
+	u32 off = (addr - DAFB_VRAM) & 0x1FFFE0u;
+	DAFB_BASEHI = off >> 9;
+	DAFB_BASELO = (off >> 5) & 15;
+}
+
+/* the bitmap in front (SetPanning): its first displayed byte. Board memory in system RAM: that byte and
+ * the bytes of one screen for the cartridge's copy into the video RAM. Video RAM alone: the DAFB shows
+ * the bitmap where it lies while the RTG display is switched in; the chipset renderer draws at the
+ * frame buffer base (set_switch). */
+void set_panning(struct BoardInfo *bi, u8 *mem, u32 xoff, u32 yoff)
+{
+	pan = (u32)mem + yoff * RTGINFO[RI_ROW] + xoff * bpp;
+	if (shadow) {
+		RTGINFO[RI_SHOWNSIZE] = RTGINFO[RI_ROW] * RTGINFO[RI_H];
+		RTGINFO[RI_SHOWN] = pan;
+		return;
+	}
+	if (bi->MoniSwitch) dafb_base(pan);
+	dbg("[Mac.card] SetPanning "); dbgx(pan); dbg("\n");
 }
 
 u32 set_switch(struct BoardInfo *bi, int state)
@@ -299,11 +327,13 @@ u32 set_switch(struct BoardInfo *bi, int state)
 			if (bi->BitMapExtra) *(volatile u16 *)((u8 *)bi->BitMapExtra + 44) &= (u16)~BMEF_SPRITESAVED;
 		}
 		saved = 0;
+		if (!shadow && pan) dafb_base(pan);
 		if (clut) dafb_load(&bi->CLUT[0][0], 256);
 		dbg(back ? "[Mac.card] SetSwitch on, restored bm " : "[Mac.card] SetSwitch on, bm ");
 	} else {
 		if (save) { copy32(save, (volatile u32 *)bi->MemoryBase, save_size); saved = 1; saved_bm = bi->VisibleBitMap; }
 		if (clut) renderer_clut();
+		if (!shadow) dafb_base(RTGINFO[RI_FB]);   /* the chipset picture at the frame buffer base */
 		RTGINFO[RI_ACTIVE] = 0;            /* renderer redraws everything on its next frame */
 		dbg(save ? "[Mac.card] SetSwitch off, saved bm " : "[Mac.card] SetSwitch off (no save buffer), bm ");
 	}

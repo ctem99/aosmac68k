@@ -532,9 +532,14 @@ lays the memory out again, as for Chip RAM.
 Picasso96 2.0 itself keeps a bitmap off the board (in system RAM, rendered by the CPU) until it is
 displayed, and moves bitmaps onto the board and off it again by copying when the board memory runs
 short (boardinfo.h BitMapExtra, BMEF_ONBOARD). With the video RAM alone, every screen that fits goes on
-the board, at its own address; SetPanning gives that address, and the video RAM shows from its start
-only, so a second screen on the board is not shown (bench/p96swap: screens 2 and 3 show screen 1's
-picture at 64 MB in qemu; with + 2 MB all three show).
+the board, at its own address; SetPanning gives that address, and Mac.card sets the DAFB's video base
+to it (p96/card.c dafb_base: byte offset from the video RAM, bits 20:9 and 8:5, Apple
+HardwarePrivateEqu.a DAFB_VidBaseHi/Lo; steps of 32 bytes at every depth). Mac.card's AllocCardMem
+wrapper rounds every board memory chunk up to 32 bytes, so each bitmap starts on such a step.
+SetSwitch(off) and every cold start or ColdReboot (cart/vecs.c) set the base back to the frame buffer,
+where the chipset renderer draws. bench/p96swap reads the pixel the DAFB shows: 0 errors at 64 MB in
+qemu with the video RAM alone (3 screens on the board at 8 bits) and with + 2 MB; at 32 bits one screen
+fits the 2 MB of video RAM and the others are copied in by Picasso96.
 
 24-bit addressing (HWX[7] bit 8, settings block [53] bit 8; set by the CPU Options page with a
 68000, 68010 or 68EC020 choice): the user-mode tables map every 16 MB of the address space onto the
@@ -1012,7 +1017,8 @@ qemu: 11.1.2 with tests/qemu-m68k-fsave.patch (test fpu). Stock qemu writes an i
 FPU reset state; exec then stores the FPU registers at every task switch of every task, and the ROM
 FastFileSystem's 512-byte coroutine stacks overflow: access faults at $FAEA60, $FAEA12 or $FAAB14 in
 the task "DH0" (8 of 18 boots with file activity; 0 of 36 with the patch).
-tests/qemu-m68k-movec-68040.patch: WHDLoad's CPU probe. tests/qemu-darwin-poll.patch (optional, macOS
+tests/qemu-m68k-movec-68040.patch: WHDLoad's CPU probe. tests/qemu-macfb-dafb-base.patch: the DAFB video
+base registers move the displayed picture (Mac.card SetPanning, bench/p96swap). tests/qemu-darwin-poll.patch (optional, macOS
 hosts): the main loop waits in whole milliseconds there, so the VIA1 tick reaches the guest at about
 22 % of its 3916.8 Hz; with the patch 97 %. tests/qemu.py runs the binary in the QEMU environment
 variable.
