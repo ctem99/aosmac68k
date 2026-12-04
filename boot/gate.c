@@ -33,6 +33,8 @@ extern long mac_readxpram(u32 cnt_start, void *buf);
 extern long mac_writexpram(u32 cnt_start, void *buf);
 extern void mac_restart32(void) __attribute__((noreturn));
 extern u32 mac_swapmmu(u32 mode);
+extern u32 mac_spl7(void);
+extern void mac_setsr(u32 sr);
 extern long mac_profile(int always, u32 scsi_id, u32 *bytes, u8 *buf, u32 room);
 extern int key_p(void);
 extern u32 rpt_flags(u32 scsi_id, u32 cfg_lba);
@@ -157,17 +159,23 @@ static void screen(void)
 		if (h > 2048 || !h) h = 342;
 		if (w > 4096 || !w) w = row * 8;
 	}
-	/* 24-bit mode with a 32-bit frame buffer address (Quadra 700/900/950: $F9001000; IIfx: ScrnBase
-	 * $F9000A00): written as it is, the address lands in low RAM (the 68030 ignores the high byte, TC
-	 * initial shift 8, MC68030UM 9.5.1.4; the 68040's 24-bit tables repeat the low 16 MB). The 68040
-	 * draws after _SwapMMUMode to 32-bit, as QuickDraw does (its ROMs are 32-bit clean); others use the
-	 * slot's 24-bit window $s00000-$sFFFFF for $Fs000000-$Fs0FFFFF (Guide to the Macintosh Family
-	 * Hardware, 24-bit address map, slots $9-$E), or draw nothing. */
+	/* 24-bit mode with a high byte in the address. The CPU decodes the low 24 bits only (68000/68020
+	 * pins A0-A23; the 68030's 24-bit tables, TC initial shift 8, MC68030UM 9.5.1.4; the 68040's 24-bit
+	 * tables repeat the low 16 MB). Two kinds of address occur:
+	 *  - a 24-bit address with flag bits above it, as the ROM's QuickDraw uses it in 24-bit mode: the
+	 *    low 24 bits lie above RAM ($800000 and up: a slot window $s00000-$sFFFFF or the I/O space
+	 *    $F00000-$FFFFFF). SE/30: $FEE08040 (pseudo-slot $E); IIci and IIsi: $FBB08000 (pseudo-slot
+	 *    $B); LC and LC II: $50F40000 (I/O space $F40000). Drawn through the low 24 bits.
+	 *  - a 32-bit address (Quadra 700/900/950: $F9001000; IIfx: $F9000A00): the low 24 bits land in
+	 *    RAM. $Fs000000-$Fs0FFFFF is drawn through the slot's 24-bit window $s00000-$sFFFFF (Guide to
+	 *    the Macintosh Family Hardware, 24-bit address map, slots $9-$E); any other such address after
+	 *    _SwapMMUMode to 32-bit (gate_message), as QuickDraw does on the 32-bit clean ROMs.
+	 * 24-bit RAM ends at $800000 (8 MB, the 24-bit address map). */
 	if ((fb >> 24) && mac_stripaddr(0xFFFFFFFF) != 0xFFFFFFFF) {
 		u32 s = (fb >> 24) & 0xF;
-		if (gi.cpu >= 4) b32 = 1;
+		if ((fb & 0xFFFFFF) >= 0x800000) fb &= 0xFFFFFF;
 		else if ((fb >> 28) == 0xF && s >= 9 && s <= 0xE && !(fb & 0x00F00000)) fb = (s << 20) | (fb & 0xFFFFF);
-		else fb = 0;
+		else b32 = 1;
 	}
 	if (d != 1 && d != 2 && d != 4 && d != 8 && d != 16 && d != 32) fb = 0;
 	if (row & 1) fb = 0;
@@ -208,11 +216,15 @@ static u32 slen(const char *s) { u32 n = 0; while (s[n]) n++; return n; }
 void gate_message(const char *l1, const char *l2, const char *l3)
 {
 	const char *ln[3];
-	u32 n = 0, i, k, x0, y0, bw, bh, x, y, c, mode = 0xFFFFFFFF;
+	u32 n = 0, i, k, x0, y0, bw, bh, x, y, c, mode = 0xFFFFFFFF, sr = 0;
 	screen();
 	if (!fb) return;
 	if (b32) {
 		if (!gate_trap(0xA05D)) return;                   /* no _SwapMMUMode: the frame buffer is out of reach */
+		/* interrupts off while in 32-bit mode: the handlers of a ROM that is not 32-bit clean use
+		 * addresses with flag bits in the high byte (Inside Macintosh VI, "Memory Management Utilities",
+		 * 32-bit clean). Only the loader's own code runs until the mode is back. */
+		sr = mac_spl7();
 		mode = mac_swapmmu(1);
 	}
 	ln[0] = l1; ln[1] = l2; ln[2] = l3;
@@ -240,7 +252,22 @@ void gate_message(const char *l1, const char *l2, const char *l3)
 			}
 		}
 	}
-	if (mode != 0xFFFFFFFF) mac_swapmmu(mode);
+	if (mode != 0xFFFFFFFF) { mac_swapmmu(mode); mac_setsr(sr); }
+}
+
+/* the message stays 5 s at 60 Hz (Ticks $16A; bounded when Ticks stands) or until a key or the mouse
+ * button goes down that was up when the wait started: KeyMap $174 (16 bytes, a set bit is a key down)
+ * and MBState $172 (bit 7 clear: button down), both kept by the ROM's keyboard and mouse drivers
+ * (SysEqu.a; Inside Macintosh I, "Toolbox Event Manager") */
+static void wait(void)
+{
+	u8 km[16], mb = LM8(0x172) & 0x80;
+	u32 t0 = LM32(0x16A), k = 0, i;
+	for (i = 0; i < 16; i++) km[i] = LM8(0x174 + i);
+	while (LM32(0x16A) - t0 < 300 && ++k < 40000000) {
+		if (mb && !(LM8(0x172) & 0x80)) return;
+		for (i = 0; i < 16; i++) if (LM8(0x174 + i) & ~km[i]) return;
+	}
 }
 
 extern void s2_exit(void) __attribute__((noreturn));
@@ -248,9 +275,8 @@ extern void s2_exit(void) __attribute__((noreturn));
 /* a failed precondition of the loader (stage2.c halt): the message for 5 s, then back to the ROM */
 void gate_stop(const char *l1)
 {
-	u32 t0 = LM32(0x16A), n = 0;
 	gate_message(l1, G_NEXT, 0);
-	while (LM32(0x16A) - t0 < 300 && ++n < 40000000) ;
+	wait();
 	s2_exit();
 }
 
@@ -325,10 +351,7 @@ int gate(u32 base, u32 scsi_id, u32 partial, u32 s1err)
 		mac_profile(!key_p(), scsi_id, &b, (u8 *)base + spare, room);
 	}
 	gate_message(l1, G_NEXT, (gi.romsize && !gi.sumok) ? G_ROMDIFF : 0);
-	{
-		u32 t0 = LM32(0x16A), k = 0;                       /* 5 s at 60 Hz (Ticks), bounded if Ticks stands */
-		while (LM32(0x16A) - t0 < 300 && ++k < 40000000) ;
-	}
+	wait();
 	status(prof ? 7 : 6);
 	return 1;
 }
