@@ -240,11 +240,14 @@ static void scc_init(void)
  *  - A timer counts while START (bit 0) is set, and only then: clearing START stops it and the
  *    counter holds its value. (Before, a write was inferred from a changed cell, and a stopped timer
  *    went on counting: a one-shot timer restarted with the count it held was never seen to restart.)
- *  - Underflow sets the pending ICR flag and reloads the counter from the latch; a one-shot timer
- *    then stops (START cleared).
+ *  - Underflow (the count after 0) sets the pending ICR flag and reloads the counter from the latch,
+ *    so a continuous timer's period is latch + 1 counts (WinUAE cia.cpp: "period is latch + 1";
+ *    timer/micro.asm ReadEClockTime and EClock_Int count $10000 per underflow of latch $FFFF); a
+ *    one-shot timer then stops (START cleared).
  *  - ICR writes set or clear mask bits (bit 7 SET/CLR) at once; the cell keeps the read value.
  *  - CIA-A PRA/DDRA writes: the input bits read the pins at once (pra_apply).
- * E-clock 709379 Hz: 927/1024 counts per VIA T2 clock (vecs_service1). */
+ * The timers count the E-clock (709379 Hz) from VIA T2 time, at most CIA_STEP counts a tick
+ * (vecs_service1). */
 struct ciat { u8 run; u16 last, lat; };
 static struct ciat ta_a = { 0, 0, 0xffff }, tb_a = { 0, 0, 0xffff }, ta_b = { 0, 0, 0xffff }, tb_b = { 0, 0, 0xffff };
 
@@ -256,10 +259,10 @@ static inline __attribute__((always_inline)) void tick_timer(volatile u8 *lo, vo
 	if (c & 0x10) { v = t->lat; c &= (u8)~0x10; *cr = c; }       /* FORCE LOAD (cia_write handles it at once) */
 	t->run = c & 0x01;                                          /* START clear: stopped, the counter holds */
 	if (t->run) {
-		if (v <= dec) {
+		if (dec > v) {
 			*pend |= flag;
 			if (c & 0x08) { t->run = 0; *cr = (u8)(c & ~1); v = t->lat; }   /* one-shot: reload, stop */
-			else v = (u16)(t->lat - (u32)(dec - v) % ((u32)t->lat + 1));
+			else v = (u16)(t->lat - (u32)(dec - v - 1) % ((u32)t->lat + 1));
 		} else {
 			v = (u16)(v - dec);
 		}
@@ -422,6 +425,18 @@ static u16 vpos_c;
 static u8 vbl_pend;
 static u16 t2_last = 0xffff;
 static u32 t2_acc, cia_acc;
+/* E-clock counts the CIA timers have not counted yet. A tick counts at most CIA_STEP of them (11.5 ms
+ * of the E-clock), and none while it interrupts a redraw: Amiga code that polls a timer with its
+ * interrupts disabled runs on a real Amiga without a break, and here every break is longer than a
+ * count. graphics.library's test of the CIA-A TOD (graphics at $F8C4B8-$F8C4FA in Kickstart 40.063:
+ * timer A one-shot from $FFFF, then a loop until TAHI reads below $80) leaves its loop only while
+ * the counter stands between $7FFF and 0, a stretch of 46 ms; a tick that came more than that late
+ * (a redraw of that length with the ticks nested in it, console output from the tick, a stopped
+ * emulator) took the counter past 0 in one step, the one-shot timer stopped at $FFFF and the loop
+ * never ended. What a tick does not count stays owed and is counted by the next ones, so the timers
+ * lose no time; ticks more than CIA_STEP apart for a long stretch leave them behind until then. */
+#define CIA_STEP 0x2000
+static u32 cia_owed;
 
 /* Mac-native devices: called every VIA tick with the elapsed VIA T2 clocks (783360 Hz). Weak: optional. */
 extern void dev_tick(u32 via_clocks) __attribute__((weak));
@@ -602,8 +617,9 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		 * the virtual CIAs, and with them timer.device's E-clock based system time, ran 316 ppm
 		 * slow, so the Workbench clock fell behind by about 1.1 s an hour (27 s a day).
 		 * d <= 60000: d * 59347 + 65535 < 2^32. */
-		cia_acc += d * 59347; cdec = cia_acc >> 16; cia_acc &= 0xffff;
-		if (cdec > 0xffff) cdec = 0xffff;
+		cia_acc += d * 59347; cia_owed += cia_acc >> 16; cia_acc &= 0xffff;
+		cdec = in_render ? 0 : cia_owed > CIA_STEP ? CIA_STEP : cia_owed;
+		cia_owed -= cdec;
 		tick_timer(&CIAA(4), &CIAA(5), &CIAA(0xE), &ta_a, &pend_a, 0x01, (u16)cdec);
 		tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
 		tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
