@@ -18,7 +18,7 @@
  * - Paula: the counting loop while the four channels play by DMA, per Paula level (diag.h
  *   D_PAULA_LEVEL, set for the measurement and put back), against the same loop in silence; the time
  *   lost per output sample (diag.h D_SAMPLES).
- * - Workbench: a window drag and a drawer opening by events written to input.device (IND_WRITEEVENT
+ * - Workbench: a window drag, pointer moves without a button and a drawer opening by events written to input.device (IND_WRITEEVENT
  *   11; devices/inputevent.h: ie_Class +4, ie_SubClass +5, ie_Code +6, ie_Qualifier +8, ie_X/ie_Y or
  *   ie_EventAddress +10, ie_TimeStamp +14; IECLASS_RAWMOUSE 2, IECLASS_NEWPOINTERPOS $13 with
  *   IESUBCLASS_PIXEL 1 and struct IEPointerPixel). ICON=x,y: screen position of the volume icon whose
@@ -403,6 +403,18 @@ static void sp_wb(void)
 		if (R16(win + 4) == x0 || !t) notdone(S_NOT_MEASURED, S_SPI_WB_DRAG, T(S_R_TIMEOUT));
 		else val(S_SPI_WB_DRAG, c2us(t) / 32, S_SPU_US_STEP);
 		INTU(-72, [XA0] = win);
+	}
+	{
+		/* the pointer (rtg.library's soft sprite on a board screen): 64 moves of 3, 2 pixels from a
+		 * quarter of the screen's width and height on, over the backdrop, no button */
+		u32 n1 = nwins(scr);
+		ptr_at(scr, (int)R16(scr + 12) / 4, (int)R16(scr + 14) / 4);
+		tw_start(&w); settle(&w, 5 * VIA_HZ, scr, n1);
+		tw_start(&w);
+		for (k = 0; k < 64; k++) ptr_rel(3, 2, 0);
+		t = settle(&w, 20 * VIA_HZ, scr, n1);
+		if (!t) notdone(S_NOT_MEASURED, S_SPI_WB_PTR, T(S_R_TIMEOUT));
+		else val(S_SPI_WB_PTR, c2us(t) / 64, S_SPU_US_MOVE);
 	}
 	if (!O.icon_set) notdone(S_NOT_MEASURED, S_SPI_WB_OPEN1, T(S_SP_R_NOICON));
 	else for (k = 0; k < 2; k++) {
