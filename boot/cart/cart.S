@@ -118,6 +118,20 @@ rt_init:
 9:	move.l	\tmp, -(%sp)
 .endm
 	.equ	ISTACK_SIZE, 16384
+/* FIRSTINSN pc, ipl: an interrupt taken before the first instruction of acc_fault or trace_hook (an
+ * exception leaves the IPL where it was, and the CPU takes a pending interrupt at that instruction
+ * boundary) counts as IPL 7, the level that instruction sets. Nothing is dispatched into the Amiga
+ * level there. Dispatched code would run on the interrupted stack under the 60-byte access fault
+ * frame, and its own custom writes would fault before the pending one is emulated. The next tick
+ * dispatches what is pending. */
+.macro FIRSTINSN pc, ipl
+	cmp.l	#acc_fault, \pc
+	beq.s	7f
+	cmp.l	#trace_hook, \pc
+	bne.s	8f
+7:	moveq	#7, \ipl
+8:
+.endm
 
 	.globl	l6_handler
 l6_handler:
@@ -146,6 +160,7 @@ l6_handler:
 	move.w	(%a1), %d4
 	lsr.w	#8, %d4
 	and.l	#7, %d4				/* IPL of the interrupted code */
+	FIRSTINSN %d3, %d4
 	move.l	%d2, -(%sp)
 	move.l	%d3, -(%sp)
 	move.l	%d4, -(%sp)
@@ -661,6 +676,8 @@ scc_irq:
 	move.w	(%a1), %d0
 	lsr.w	#8, %d0
 	and.l	#7, %d0				/* IPL of the interrupted code */
+	move.l	2(%a1), %d1
+	FIRSTINSN %d1, %d0
 	move.l	%d0, -(%sp)
 	jsr	scc_service
 	addq.l	#4, %sp

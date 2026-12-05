@@ -55,7 +55,10 @@ table", at address 0 as on a 68000.
   stack (ISTACKM), the others the frame and 16 bytes of registers. A trapped custom-chip or CIA
   access puts its format 7 frame (60 bytes) there, where a 68000 stacks nothing: Turrican 3's sound
   mixer points sp at a volume table with its saved sp 148 bytes below, and its level 6 handler uses
-  80 of them.
+  80 of them. A VIA1 tick or SCC interrupt taken before the first instruction of the access fault or
+  trace handler (which raises the IPL to 7) dispatches nothing into the Amiga level (cart.S
+  FIRSTINSN): the next tick does, so no Amiga handler runs on the interrupted stack under the fault
+  frame.
 - Limits: a handler entered through a frame a program builds by hand for a 68000 (6 bytes, then RTE)
   fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
   installed through vbr_tab, loops.
