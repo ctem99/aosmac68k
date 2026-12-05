@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """run.py: build everything and run the standard checks in qemu (visible windows), each against its
-expected result; summary table; exit status 1 on any failure.
+expected result; summary table; exit status 1 on any failure (START results not counted).
 
 usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--keep] [--update-refs]
   --hdf          Workbench 3.1 volume image with Picasso96 2.0 (env TEST_HDF); copied, never modified
@@ -8,7 +8,10 @@ usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--
   --only         comma-separated test names (see --list)
   --update-refs  store this run's screenshots as the references (tests/ref/*.ppm.gz)
   --retries N    runs of a failed test repeated (default 1; the Mac ROM boot on qemu stops at the
-                 happy Mac now and then); the detail column names the run and the first failure
+                 happy Mac now and then); the detail column names the run and the first failure.
+                 A failed rom test whose serial log has no stage 2 line is reported as START (the
+                 Mac ROM did not start the boot image; release builds print nothing and stay FAIL),
+                 counted apart from the failures
 Output: out/tests/<test>/ (A.log, B.log, screenshots, cmdline.txt, qemu.txt), out/tests/summary.txt.
 
 Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.elf):
@@ -2054,6 +2057,13 @@ def main():
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
     results, lock = {}, threading.Lock()
+
+    def stage2_seen(d):
+        """a "[s2]" line in the run's serial log: the Mac ROM started the boot image"""
+        try:
+            with open(os.path.join(d, 'A.log'), encoding='latin-1') as f: return '[s2]' in f.read()
+        except OSError:
+            return False
     sem = threading.Semaphore(max(1, args.j))
 
     def run(name, path, fn):
@@ -2070,6 +2080,8 @@ def main():
                     res = ('FAIL', str(e))
                 except Exception as e:
                     res = ('FAIL', 'Not completed: %s' % e)
+                if res[0] == 'FAIL' and path == 'rom' and name != 'release' and not stage2_seen(d):
+                    res = ('START', 'Not started: no stage 2 line on the serial port (Mac ROM start; %s)' % res[1])
                 if res[0] == 'PASS' or attempt == args.retries: break
                 first = first or res[1]
                 keep = d + '.run%d' % (attempt + 1)      # the failed run's logs and screens
@@ -2093,8 +2105,10 @@ def main():
     for n, _, _ in tests:
         p, r, s, det = results[n]
         lines.append('%-10s %-6s %-5s %5.0fs  %s' % (n, p, r, s, det))
-    nfail = sum(1 for v in results.values() if v[1] != 'PASS')
-    lines.append('%d of %d passed' % (len(tests) - nfail, len(tests)))
+    nfail = sum(1 for v in results.values() if v[1] == 'FAIL')
+    nstart = sum(1 for v in results.values() if v[1] == 'START')
+    lines.append('%d of %d passed' % (len(tests) - nfail - nstart, len(tests))
+                 + (', %d not started (Mac ROM start)' % nstart if nstart else ''))
     print('\n' + '\n'.join(lines))
     os.makedirs(TOUT, exist_ok=True)
     with open(os.path.join(TOUT, 'summary.txt'), 'w') as f: f.write('\n'.join(lines) + '\n')

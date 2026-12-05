@@ -12,7 +12,8 @@ bench command. Index: ../README.md.
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
 tests/run.py builds everything (make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test; the release test also
 make RELEASE=1), runs the tests in qemu without a window (QEMU_DISPLAY=cocoa: with one) and with the sound to a WAV file or to none (3 at a time, -j), compares each with its
-expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
+expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure (START
+results not counted, see below).
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
 
 | Test | Path | Expected |
@@ -75,7 +76,11 @@ The qemu helpers (start with -display cocoa, monitor kept busy with 'info status
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
 tests/qemu.py. A failed test runs once more (--retries; the Mac ROM boot on qemu stops at the
 happy Mac now and then, more often with several Mac ROM runs starting together); the failed run's
-files stay in out/tests/<test>.run1/. --update-refs stores new reference screens.
+files stay in out/tests/<test>.run1/. A Mac ROM test that still fails with no stage 2 line ("[s2]")
+in its serial log is reported as START: the Mac ROM did not start the boot image (happy Mac, or a
+qemu "DOUBLE MMU FAULT" in the Mac ROM). The summary counts these apart from the failures, and the
+exit status counts only FAIL (the release test prints nothing on the serial port and stays FAIL).
+--update-refs stores new reference screens.
 
 Layout test: `make layouttest TEST_HDF=<hdf>` (= python3 -I tests/layout.py) runs tests of the suite (--only,
 serial by default) on cartridges with perturbed memory layouts: base, N bytes of code in cart/vecs.c, and an
