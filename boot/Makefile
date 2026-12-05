@@ -31,7 +31,7 @@ CHIPSET ?= aga
 CHIPFLAGS = $(if $(filter ocs,$(CHIPSET)),,-DCHIPSET_AGA)
 OUT     = $(O)/HD00_512.hda
 # single-disk image: boot pieces + the Workbench partition (like an A/UX install disk)
-AMIGA_PART ?= $(HOME)/Documents/WınUAE/HDF/WB31-CLEAN.hdf
+AMIGA_PART ?= $(HOME)/Documents/WinUAE/HDF/WB31-CLEAN.hdf
 SINGLE  = $(O)/HD0_512-single.hda
 
 all: $(OUT) $(O)/vecs.elf
