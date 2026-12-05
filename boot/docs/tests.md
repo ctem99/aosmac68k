@@ -10,6 +10,21 @@ bench command. Index: ../README.md.
     python3 -I tests/run.py --hdf <hdf> --mem 8 --only wb_rom   # every qemu run with that many MB of RAM (default 64)
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
+
+### Test volume
+
+Built in a scratch folder <d> (DESIGN.md D6; xdftool and python from /Volumes/osport/common/venv/bin):
+
+    mkdir -p <d>/adfs   # amiga-wb31_{install,workbench,extras,storage,locale,fonts}.adf: links to the [!] ADFs of
+                        # resources/os/install/amigaos/Workbench3.1, Workbench v3.1 rev 40.42 (1994)(Commodore)(M10)
+    gunzip -c analysis/evidence/wb31_hdf_install/WB31-CLEAN.pre-install.hdf.gz > <d>/pre.hdf   # main checkout only
+    xdftool <d>/wb31.hdf create size=350Mi + format WB31 ffs
+    python -I tools/wb31_hdf_prep.py <d>/pre.hdf <d>/wb31.hdf
+    python -I tools/wb31_hdf_install.py install <d>/adfs <d>/wb31.hdf <d>/manifest.json <d>/install.txt
+    cp <d>/wb31.hdf <d>/wb31_p96.hdf && python3 -I boot/p96/install.py <d>/wb31_p96.hdf   # after make p96
+
+Check: `wb31_hdf_install.py verify` gives 572 files, 92 directories, 3335024 bytes. A worktree also needs
+boot/cart/ks.rom copied from the main checkout (not in git).
 tests/run.py builds everything (make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test; the release test also
 make RELEASE=1), runs the tests in qemu without a window (QEMU_DISPLAY=cocoa: with one) and with the sound to a WAV file or to none (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure (START
