@@ -11,8 +11,9 @@ bench command. Index: ../README.md.
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
 tests/run.py builds everything (make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test; the release test also
-make RELEASE=1), runs the tests in visible qemu windows (3 at a time, -j), compares each with its
-expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure.
+make RELEASE=1), runs the tests in qemu without a window (QEMU_DISPLAY=cocoa: with one) and with the sound to a WAV file or to none (3 at a time, -j), compares each with its
+expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure (START
+results not counted, see below).
 Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screenshots.
 
 | Test | Path | Expected |
@@ -54,6 +55,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | macvol | -kernel | an HFS+ volume made by hdiutil (Apple partition map) read with names, CRC-32 and the resource fork equal to the host's tree; an HFS volume (hfsutils) with the WRITE option: StartNotify on a file and on its directory (bench/fstest NOTIFY), Copy SYS:C ALL CLONE to it and back equal in content, dates and protection bits, Protect, Filenote (a comment; "TEXT/ttxt" sets type and creator, seen by hfsutils), Rename, a resource fork written as "Sort.rsrc", Relabel, then 600 random operations (bench/fstest STRESS) without a mismatch; on the host fsck_hfs finds the volume clean and macfs/host/fstool reads the manifest's objects back equal |
 | windows | -kernel | bench/wintest: a 5-line hires bar whose DIWHIGH window ends at line $23, then a lores view in a second window (lines $2A-$121): the view fills the screen (green at the centre and the sides); past line 255: WAIT $FF07 then WAIT $FE,$DF (passed at once) and colour 1 blue, WAIT $FF,$DF then WAIT $10,$07 (line $110) and colour 1 magenta, both at the bottom of the screen; no [alert]/[exc] |
 | vbr0 | -kernel | bench/vbrtest installed as C:WHDLoad: after a write into page 0 above the vectors, its MOVEC to VBR is rerouted (control register $FFF), MOVEC 0 to VBR then VBR read back gives 0 with the CPU on the cartridge's table, a TRAP #0 with its handler at $80 and the supervisor stack at $600 is taken, VBR set back; Workbench, no [alert]/[exc] |
+| speed | -kernel | qemu -icount shift=5,sleep=off (SPEED_ICOUNT; empty: the host clock): `HWProbe SPEED WRITE UNIT=2 ICON=52,72` from S:User-Startup; each value of S:Probe/Speed.txt (docs/diagnostics.md "Speed set") within 15 % (SPEED_MARGIN) of tests/ref/speed.txt: a cost above, a rate below fails; out/tests/speed/compare.txt holds both columns |
 | fullcheck | Mac ROM | Early Startup Control ▸ Full Check..., Restart: the Mac restarts, stage 2 runs the Mac part, AmigaOS starts and S:User-Startup's `HWProbe VALIDATE PENDING` the AmigaOS part; both parts' items in Full check.txt (reports.py --summary, 14 Mac and 38 AmigaOS items with their expected status), the one-shot flag cleared |
 | validate | Mac ROM | F held: the Mac part; `HWProbe VALIDATE PENDING KEYS=20 WRITE POWEROFF` with F11 and Shift sent: F11, key-up loss and the scratch write test pass, left-only 440 Hz and right-only 880 Hz on qemu's WAV output (±10 %), qemu ends (soft power off) |
 | hwtest | Mac ROM | D held: the hardware test; Hardware test.txt with 32 items passing, the tones per channel on the WAV output, a key restarts the Mac (a second stage 2 start) |
@@ -74,7 +76,11 @@ The qemu helpers (start with -display cocoa, monitor kept busy with 'info status
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
 tests/qemu.py. A failed test runs once more (--retries; the Mac ROM boot on qemu stops at the
 happy Mac now and then, more often with several Mac ROM runs starting together); the failed run's
-files stay in out/tests/<test>.run1/. --update-refs stores new reference screens.
+files stay in out/tests/<test>.run1/. A Mac ROM test that still fails with no stage 2 line ("[s2]")
+in its serial log is reported as START: the Mac ROM did not start the boot image (happy Mac, or a
+qemu "DOUBLE MMU FAULT" in the Mac ROM). The summary counts these apart from the failures, and the
+exit status counts only FAIL (the release test prints nothing on the serial port and stays FAIL).
+--update-refs stores new reference screens.
 
 Layout test: `make layouttest TEST_HDF=<hdf>` (= python3 -I tests/layout.py) runs tests of the suite (--only,
 serial by default) on cartridges with perturbed memory layouts: base, N bytes of code in cart/vecs.c, and an

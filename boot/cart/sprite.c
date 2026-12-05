@@ -63,10 +63,15 @@ static void ctlpos(struct spr *s)
 	}
 }
 
+/* spr_dma: before line dma_next (with DMA as at dma_on) no sprite starts, stops or fetches, and
+ * dma_m (the armed sprites) holds. spr_frame and spr_move start it over. */
+static int dma_next, dma_m, dma_on;
+
 /* frame start: the registers as the CPU left them (r = the custom cells), FMODE sprite width */
 void spr_frame(const u16 *r, int wb)
 {
 	int n, i;
+	dma_next = 0;
 	if (!coltab[0x03 | 0x0C]) {
 		for (i = 0; i < 256; i++) {
 			int g0 = i & 3, g1 = i & 0x0C, g2 = i & 0x30, g3 = i & 0xC0;
@@ -99,6 +104,7 @@ void spr_frame(const u16 *r, int wb)
 void spr_move(u16 reg, u16 v)
 {
 	struct spr *s;
+	dma_next = 0;
 	if (reg < 0x140) {
 		s = &S[(reg - 0x120) >> 2];
 		if (reg & 2) s->pt = (s->pt & 0xFFFF0000) | (v & 0xFFFE);
@@ -117,7 +123,8 @@ void spr_move(u16 reg, u16 v)
 /* sprite DMA of line y; on = DMACON DMAEN and SPREN. Returns the armed sprites (bit n). */
 int spr_dma(int y, int on)
 {
-	int n, i, m = 0;
+	int n, i, m = 0, nx = 0x7FFF;
+	if (y < dma_next && on == dma_on) return dma_m;
 	for (n = 0; n < 8; n++) {
 		struct spr *s = &S[n];
 		if (y >= VBL_END) {
@@ -137,7 +144,15 @@ int spr_dma(int y, int on)
 			}
 		}
 		if (s->armed) m |= 1 << n;
+		/* the next line where this sprite's state can change */
+		if (y < VBL_END) nx = VBL_END;
+		else if (on && (s->dma || s->fetch)) nx = y + 1;
+		else {
+			if (s->vstart > y && s->vstart < nx) nx = s->vstart;
+			if (s->vstop > y && s->vstop < nx) nx = s->vstop;
+		}
 	}
+	dma_next = nx; dma_m = m; dma_on = on;
 	return m;
 }
 

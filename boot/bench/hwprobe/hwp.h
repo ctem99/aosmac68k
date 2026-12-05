@@ -112,7 +112,9 @@ struct opt {
 	int write, force, motor, floppy, extloop, scan, files, all, tracks, poweroff, pending;
 	u32 keys;                                     /* VALIDATE KEYS=n: seconds of the key window */
 	u32 cyl, head, secs, unit, addr, val, len, size, debug_set, nextcd, fmode;   /* fmode: floppy capture (MODE=) */
-	int has_unit, has_debug, has_nextcd;
+	int has_unit, has_debug, has_nextcd, icon_set;
+	u32 icon_x, icon_y;                           /* SPEED ICON=x,y */
+	u32 speed_parts;                              /* SPEED: parts named (bit n: part n), 0 = all */
 	const char *to, *wtest;
 };
 extern struct opt O;
@@ -123,6 +125,7 @@ void set_floppy(void); void set_sound(void); void set_serial(void); void set_tim
 void set_adb(void); void set_scsi(void); void set_dayna(void); void set_cache(void);
 void set_cart(void); void set_system(void); void set_test(void); void set_regs(const char *which); void set_cpu(void);
 void set_bootlog(void);
+void set_speed(void);                               /* speed.c */
 void set_software(void); void set_snapshot(void); void set_reports(void);   /* snap.c: machine reports */
 void snap_to_hfs(const char *path);
 void cmd_profile(const char *arg);

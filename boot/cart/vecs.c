@@ -248,7 +248,8 @@ static void scc_init(void)
 struct ciat { u8 run; u16 last, lat; };
 static struct ciat ta_a = { 0, 0, 0xffff }, tb_a = { 0, 0, 0xffff }, ta_b = { 0, 0, 0xffff }, tb_b = { 0, 0, 0xffff };
 
-static void tick_timer(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struct ciat *t, u8 *pend, u8 flag, u16 dec)
+/* inlined: four calls a tick, whose seven arguments each cost more than a running timer's count */
+static inline __attribute__((always_inline)) void tick_timer(volatile u8 *lo, volatile u8 *hi, volatile u8 *cr, struct ciat *t, u8 *pend, u8 flag, u16 dec)
 {
 	u16 v = (u16)((*hi << 8) | *lo);
 	u8 c = *cr;
@@ -293,15 +294,20 @@ u8 pra_pins = 0xC0;                     /* /FIR1, /FIR0 pin levels (1 = released
 /* Bits 5-2 (/RDY, /TK0, /WPRO, /CHNG) are the floppy drive lines (cart/floppy/drive.c fd_pra), high
  * without the floppy model. Bits 1-0 (/LED, OVL) are outputs. */
 extern u8 fd_pra(void) __attribute__((weak));
+u8 pra_dirty = 1;                       /* a CIA-A write since the aliases were last set (chip.c cia_wrote) */
 void pra_apply(void)
 {
+	static u8 last;
 	u8 ddr = CIAA(2), pins = (u8)(pra_pins | (fd_pra ? fd_pra() : 0x3C)), v;
 	volatile u8 *pra = &CIAA(0);
 	int i;
 	v = (u8)((*pra & ddr) | (pins & ~ddr & 0xFC) | (*pra & ~ddr & 0x03));
 	/* CIA-A decodes A11-A8 only on odd addresses: $BFE003 ... $BFE0FF read as PRA as well (programs
 	 * poll the fire buttons and the drive lines there); the cells are plain RAM, so every alias gets
-	 * the read value */
+	 * the read value. Only when it changed, or a write may have landed on an alias: the 128 cells on
+	 * every tick are a third of the tick's time (HWProbe SPEED). */
+	if (v == last && !pra_dirty) return;
+	last = v; pra_dirty = 0;
 	for (i = 0; i < 0x100; i += 2) pra[i] = v;
 }
 
@@ -567,7 +573,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		static u32 hb_frame;
 		if (frames_c - hb_frame >= 250) { hb_frame = frames_c; heartbeat(pc, (u32)ipl); }   /* every 5 s (50 Hz) */
 	}
-	crash_tick();                        /* crash.c: a crash report waiting for the SCSI bus */
+	if (!(ticks_c & 255)) crash_tick();  /* crash.c: a crash report waiting for the SCSI bus (every 256th tick) */
 	icr_track(&CIAA(0xD), &mask_a, lastw_a);
 	icr_track(&CIAB(0xD), &mask_b, lastw_b);
 	/* A delivered flag is dropped once the ICR read stub reports it consumed (icr_taken_*), or after
@@ -639,13 +645,19 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 			 * going; in_render stops a nested tick from rendering. No Amiga interrupt is dispatched
 			 * meanwhile (vecs_service1 and serial.device's interrupt check in_render). */
 			u16 t0 = t2_now();
+			u32 k0 = ticks_c;
 			render_due = 0;
 			in_render = 1;
 			__asm__ volatile ("move.w #0x2300,%%sr" ::: "memory", "cc");
 			vecs_render();
 			__asm__ volatile ("move.w #0x2600,%%sr" ::: "memory", "cc");
 			in_render = 0;
-			{ u32 dt = (u16)(t0 - t2_now()); rnd_clk += dt; if (dt > rnd_max) rnd_max = dt; }
+			{
+				/* T2 wraps after 65536 clocks (84 ms; a full redraw can take longer): the
+				 * wraps from the ticks of 200 clocks that went by */
+				u32 d16 = (u16)(t0 - t2_now()), dt = d16 + (((ticks_c - k0) * 200 - d16 + 32768) & 0xFFFF0000u);
+				rnd_clk += dt; if (dt > rnd_max) rnd_max = dt;
+			}
 		}
 	}
 	CW(0x004) = (u16)(lof | (chip_aga ? 0x2300 : chip_ecs ? 0x2000 : 0) | ((vpos_c >> 8) & 1));   /* VPOSR: LOF + V8; Agnus id 0 (OCS PAL), $20 (ECS 8372 PAL) or $23 (Alice PAL), WinUAE custom.cpp VPOSR */
@@ -742,6 +754,28 @@ static int patch_icr_reads(void)
 			}
 		}
 	}
+	return n;
+}
+
+/* DISABLE and ENABLE (exec/ables.i: "move.w #$4000,$DFF09A" 33FC 4000 00DF F09A, "move.w #$C000,$DFF09A"
+ * 33FC C000 00DF F09A; 75 and 86 sites in Kickstart 40.063, DESIGN.md D4) -> "jsr intena_off.l" or
+ * "jsr intena_on.l" (cart.S) and a NOP: the write trap costs an access fault and a trace exception
+ * per site (on qemu, whose 68040 restarts the faulting instruction, about 550 instructions), and
+ * these two make up nearly all trapped writes of a running system (HWProbe SPEED, a count by
+ * register). Returns the sites rewritten; 0 when the image is patched already (a warm reboot). */
+extern void intena_off(void), intena_on(void);
+static int patch_intena(void)
+{
+	volatile u16 *w = (volatile u16 *)0x00F80000;
+	int n = 0;
+	u32 i;
+	for (i = 0; i + 4 < 0x80000 / 2; i++)
+		if (w[i] == 0x33FC && (w[i + 1] == 0x4000 || w[i + 1] == 0xC000) && w[i + 2] == 0x00DF && w[i + 3] == 0xF09A) {
+			u32 s = w[i + 1] == 0x4000 ? (u32)intena_off : (u32)intena_on;
+			w[i] = 0x4EB9; w[i + 1] = (u16)(s >> 16); w[i + 2] = (u16)s; w[i + 3] = 0x4E71;   /* jsr stub.l; nop */
+			n++;
+			i += 3;
+		}
 	return n;
 }
 
@@ -975,7 +1009,7 @@ void vecs_early(void)
 		puts_("\n[vecs] cartridge early hook (exec coldstart)\n");
 	}
 	{
-		int n;
+		int n, ni;
 		/* Start exec the way a cold boot does: on the boot tables (no write protection: custom-chip
 		 * writes are trapped only from vecs_init's mmu_enable), VBR 0 (above). ColdReboot's RESET
 		 * instruction leaves the MMU and VBR as they were; with the full tables exec's first
@@ -993,6 +1027,7 @@ void vecs_early(void)
 			v1[0x1C00] = 0x7F; v1[0x1A00] = 0x7F; v2[0x1C00] = 0x7F; v2[0x1A00] = 0x7F;
 		}
 		n = patch_icr_reads();
+		ni = patch_intena();
 		asc_quiet();             /* IPL 7 here: nothing the Mac left in the sound chip may interrupt later */
 		if (n == 0) {
 			/* Kickstart already patched: a warm reboot after audio.device ran. FIFO mode off, as
@@ -1016,7 +1051,8 @@ void vecs_early(void)
 		}
 		ks_checksum();
 		__asm__ volatile("cpusha %%bc" ::: "memory");
-		puts_("[vecs] ICR reads rewritten to read-clear stubs: "); hex((u32)n, 2); puts_("\n");
+		puts_("[vecs] ICR reads rewritten to read-clear stubs: "); hex((u32)n, 2);
+		puts_(", DISABLE/ENABLE to stubs: "); hex((u32)ni, 2); puts_("\n");
 	}
 }
 
@@ -1673,6 +1709,63 @@ static void out_rgb(u32 rowa, int X0, int w, int xs, const u32 *c)
 	}
 }
 
+/* Lines shown on more than one row (a 256-line display on 480 rows): the line's output pixels are
+ * made once in RAM (line_px), then each row is a copy of them (row_put). Depths 8, 16 and 32 bits;
+ * cap = room in buf. wd pixels from idx (colour indexes through pal) or rgb (24-bit, HAM), each xs
+ * pixels wide. Returns the bytes, 0 when not done here. */
+static __attribute__((noinline)) int line_px(u8 *buf, int cap, int wd, int xs, const u8 *idx, const u32 *rgb, const u32 *pal)
+{
+	int x, n = wd * xs, b = fbdepth == 8 ? 1 : fbdepth == 16 ? 2 : (fbdepth == 32 || fbdepth == 24) ? 4 : 0;
+	if (!b || n * b > cap || (rgb && b == 1 && clut_mode != 1)) return 0;
+	if (b == 1 && !rgb) {
+		if (xs == 2) {
+			u16 *d = (u16 *)(void *)buf;
+			if (clut_direct) for (x = 0; x < wd; x++) { u32 c = idx[x]; d[x] = (u16)(c | c << 8); }
+			else for (x = 0; x < wd; x++) { u32 c = (u8)pal[idx[x]]; d[x] = (u16)(c | c << 8); }
+		} else for (x = 0; x < wd; x++) buf[x] = (u8)pal[idx[x]];
+		return n;
+	}
+	if (b == 1) {                                         /* HAM in the RGB332 CLUT */
+		for (x = 0; x < wd; x++) {
+			u32 v = rgb[x];
+			v = ((v >> 16) & 0xE0) | ((v >> 11) & 0x1C) | ((v >> 6) & 3);
+			if (xs == 2) { *(u16 *)(void *)buf = (u16)(v | v << 8); buf += 2; } else *buf++ = (u8)v;
+		}
+		return n;
+	}
+	for (x = 0; x < wd; x++) {
+		u32 v = rgb ? rgb[x] : pal[idx[x]];
+		if (b == 2) {
+			if (rgb) v = ((v >> 9) & 0x7C00) | ((v >> 6) & 0x03E0) | ((v >> 3) & 0x001F);
+			*(u16 *)(void *)buf = (u16)v; buf += 2; if (xs == 2) { *(u16 *)(void *)buf = (u16)v; buf += 2; }
+			continue;
+		}
+		*(u32 *)(void *)buf = v; buf += 4; if (xs == 2) { *(u32 *)(void *)buf = v; buf += 4; }
+	}
+	return n * b;
+}
+/* super-hires shown 2:1: every other pixel of a line, n kept */
+static __attribute__((noinline)) void dec8(u8 *L, int n) { const u8 *s = L; for (; n > 0; n--) { *L++ = *s; s += 2; } }
+static __attribute__((noinline)) void dec32(u32 *L, int n) { const u32 *s = L; for (; n > 0; n--) { *L++ = *s; s += 2; } }
+/* n bytes to the framebuffer at dst (the empty asm: see out_line) */
+static __attribute__((noinline)) void row_put(u32 dst, const u8 *src, int n)
+{
+	volatile u32 *d = (volatile u32 *)dst;
+	const u32 *s = (const u32 *)(const void *)src;
+	int k;
+	for (k = n >> 4; k > 0; k--) {
+		u32 a = s[0], b = s[1], c = s[2], e = s[3];
+		__asm__("" : "+d"(a), "+d"(b), "+d"(c), "+d"(e));
+		d[0] = a; d[1] = b; d[2] = c; d[3] = e; d += 4; s += 4;
+	}
+	for (k = (n >> 2) & 3; k > 0; k--) { u32 v = *s++; __asm__("" : "+d"(v)); *d++ = v; }
+	{
+		volatile u8 *db = (volatile u8 *)d;
+		const u8 *sb = (const u8 *)s;
+		for (k = n & 3; k > 0; k--) { u32 v = *sb++; __asm__("" : "+d"(v)); *db++ = (u8)v; }
+	}
+}
+
 /* Hold-and-modify (HRM "Hold-And-Modify Mode"; AGA: WinUAE drawing.cpp decode_ham_pixel_aga_fast).
  * HAM6: planes 5,6 are the control bits (00 palette 0-15, 01 blue, 10 red, 11 green), the 4 data
  * bits go to both nibbles of the gun. HAM8: planes 1,2 are the control bits, the 6 data bits (planes
@@ -1706,16 +1799,44 @@ static void ham_line(const u8 *idx, int n, int ham8, const u32 *p24, u32 *out)
 #define MAXSP 1024                              /* visible sprite pixels in one line (8 sprites x 64 x 2 hires pixels) */
 #define MAXW 2048                                /* pixels in one fetched line (super-hires overscan is < 1500) */
 
-/* plane byte -> 8 pixels with bit 0 set where the bit is set (vecs_render fills it) */
-static u32 c2p_t[256][2];
-/* planar -> chunky, a byte (8 pixels) of planes p0, p0 + step, ... at a time: n8 bytes from each base */
+/* Planar -> chunky, 32 pixels at a time: a long of each plane (planes p0, p0 + step, ... below
+ * planes; the others 0), transposed as a bit matrix by 5 rounds of merges. A merge swaps a bit of
+ * the long's number with a bit of the bit position: plane bits 0, 1, 2 with position bits 0, 1, 2
+ * (the pixel in its byte), then the pixel's bits 1, 0 (now in the long's number) with position
+ * bits 4, 3 (its byte). Longs that start as 0 (above the planes taken: up to 2 planes 2-7, up to
+ * 4 planes 4-7) stay 0 through the rounds before the one that copies into them. n8 bytes from each base, rounded up to 4 (the line buffers
+ * have room for it). */
+#define C2P_MRG(a, b, s, m) do { u32 t_ = (((a) >> (s)) ^ (b)) & (m); (b) ^= t_; (a) ^= t_ << (s); } while (0)
+#define C2P_SPL(a, b, s, m) do { (b) = ((a) >> (s)) & (m); (a) &= ~((m) << (s)); } while (0)
+static u32 c2p_zero[64];                         /* the planes not taken: never written */
 static void c2p_line(u32 *out, const u32 *base, int p0, int step, int planes, int n8, u32 x32)
 {
-	int i, p;
-	for (i = 0; i < n8; i++) {
-		u32 a = 0, b = 0;
-		for (p = p0; p < planes; p += step) { u8 v = ((volatile u8 *)base[p])[i]; a |= c2p_t[v][0] << p; b |= c2p_t[v][1] << p; }
-		out[2 * i] = a ^ x32; out[2 * i + 1] = b ^ x32;
+	const volatile u32 *q[8];
+	int i, p, n = (n8 + 3) >> 2;
+	for (p = 0; p < 8; p++) q[p] = c2p_zero;
+	for (p = p0; p < planes; p += step) q[p] = (const volatile u32 *)base[p];
+	for (i = 0; i < n; i++) {
+		u32 a0 = q[0][i], a1 = q[1][i], a2, a3, a4, a5, a6, a7;
+		C2P_MRG(a0, a1, 1, 0x55555555u);
+		if (planes <= 2) { C2P_SPL(a0, a2, 2, 0x33333333u); C2P_SPL(a1, a3, 2, 0x33333333u); }
+		else {
+			a2 = q[2][i]; a3 = q[3][i];
+			C2P_MRG(a2, a3, 1, 0x55555555u);
+			C2P_MRG(a0, a2, 2, 0x33333333u); C2P_MRG(a1, a3, 2, 0x33333333u);
+		}
+		if (planes <= 4) {
+			C2P_SPL(a0, a4, 4, 0x0F0F0F0Fu); C2P_SPL(a1, a5, 4, 0x0F0F0F0Fu); C2P_SPL(a2, a6, 4, 0x0F0F0F0Fu); C2P_SPL(a3, a7, 4, 0x0F0F0F0Fu);
+		} else {
+			a4 = q[4][i]; a5 = q[5][i]; a6 = q[6][i]; a7 = q[7][i];
+			C2P_MRG(a4, a5, 1, 0x55555555u); C2P_MRG(a6, a7, 1, 0x55555555u);
+			C2P_MRG(a4, a6, 2, 0x33333333u); C2P_MRG(a5, a7, 2, 0x33333333u);
+			C2P_MRG(a0, a4, 4, 0x0F0F0F0Fu); C2P_MRG(a1, a5, 4, 0x0F0F0F0Fu); C2P_MRG(a2, a6, 4, 0x0F0F0F0Fu); C2P_MRG(a3, a7, 4, 0x0F0F0F0Fu);
+		}
+		C2P_MRG(a0, a2, 16, 0x0000FFFFu); C2P_MRG(a1, a3, 16, 0x0000FFFFu); C2P_MRG(a4, a6, 16, 0x0000FFFFu); C2P_MRG(a5, a7, 16, 0x0000FFFFu);
+		C2P_MRG(a0, a1, 8, 0x00FF00FFu); C2P_MRG(a2, a3, 8, 0x00FF00FFu); C2P_MRG(a4, a5, 8, 0x00FF00FFu); C2P_MRG(a6, a7, 8, 0x00FF00FFu);
+		out[0] = a7 ^ x32; out[1] = a3 ^ x32; out[2] = a6 ^ x32; out[3] = a2 ^ x32;
+		out[4] = a5 ^ x32; out[5] = a1 ^ x32; out[6] = a4 ^ x32; out[7] = a0 ^ x32;
+		out += 8;
 	}
 }
 
@@ -1885,7 +2006,9 @@ static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_ehb;
 static u16 s_sfm;
 
 #define ROW_MARK(r) do { if ((u32)(r) < MAXROWS) rows_now[(u32)(r) >> 5] |= 1u << ((r) & 31); } while (0)
-void vecs_render(void)
+/* vecs_render is built for size (the cartridge's room); its per-pixel loops are in the functions it
+ * calls, built for speed */
+__attribute__((optimize("Os"))) void vecs_render(void)
 {
 	static u16 r[256];
 	static u32 lastbg = 0xffffffff;
@@ -1896,7 +2019,6 @@ void vecs_render(void)
 	static u32 fpal[256], pal0[256], refpal[256], pal[256];
 	static u16 spx[MAXSP];
 	static u8 spc[MAXSP];
-	static int c2p_ok;
 	static const u8 bwsh[4] = { 0, 1, 1, 2 };
 	u8 *raw = (u8 *)raw32;
 	u32 nev, e = 0, y, p, i, cop = CRL(0x080), pt[8], sig = 2166136261u, esig = 2166136261u;
@@ -1904,16 +2026,14 @@ void vecs_render(void)
 	const u32 *lp;
 	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb;
 	int lace_frame = 0, shf = 0, firstp, lastp, hl = 1;
+	/* the line layout (worked out again after a copper write; lay 0), kept from line to line: lay 1
+	 * bitplanes, lay 2 none */
+	u16 bplcon0 = 0, diwstrt, diwstop, ddfstrt = 0, ddfstop = 0, c1, dh = 0;
+	int lay, planes = 0, res = 0, mult, bw, words = 0, w = 0, wd = 0, cx = 0, vstart = 0, vstop = 0, hstart = 0, hstop, xs = 1, ox = 0;
+	int skip = 0, skip2 = 0, cut = 0, ham = 0, ehb = 0, dec = 0;
+	s32 adv1 = 0, adv2 = 0;
+	s16 mod1 = 0, mod2 = 0;
 	u16 dmac;
-
-	if (!c2p_ok) {
-		for (i = 0; i < 256; i++) {
-			u32 a = 0, b = 0, j;
-			for (j = 0; j < 4; j++) { a |= ((i >> (7 - j)) & 1) << (24 - 8 * j); b |= ((i >> (3 - j)) & 1) << (24 - 8 * j); }
-			c2p_t[i][0] = a; c2p_t[i][1] = b;
-		}
-		c2p_ok = 1;
-	}
 
 	/* P96 Mac.card: while its RTG screen is switched in, the framebuffer (and the CLUT) is not ours;
 	 * when it is switched back out, force one full redraw (background fill and CLUT included). */
@@ -2046,13 +2166,12 @@ void vecs_render(void)
 	lp = refpal;
 	if (s_multi) { for (i = 0; i < 256; i++) fpal[i] = pal0[i]; lp = fpal; pal_valid = 0; }
 	palok = !s_multi && pal_valid && pal_key == dsig;
+	lay = 0;
 	for (y = 0; y < 312; y++) {
-		u16 bplcon0, diwstrt, diwstop, ddfstrt, ddfstop, c1, dh;
-		int planes, res, mult, bw, words, w, wd, cx, vstart, vstop, hstart, hstop, xs, ox, row, rowe, skip, draw, ham, ehb, dec;
-		int skip2, cut, dpf, swiv, sm, out;
+		int row, rowe, draw, dpf, swiv, sm, out;
 		u32 lsig;
-		s16 mod1, mod2;
 		while (e < nev && ev[e].line <= y) {
+			lay = 0;
 			u16 reg = ev[e].reg;
 			r[reg >> 1] = ev[e].val;
 			if (reg >= 0xE0 && reg < 0x100) { p = (reg - 0xE0) >> 2; pt[p] = ((u32)r[(0xE0 >> 1) + 2 * p] << 16) | r[(0xE2 >> 1) + 2 * p]; }
@@ -2064,45 +2183,58 @@ void vecs_render(void)
 			e++;
 		}
 		sm = spr_dma((int)y, (dmac & 0x0220) == 0x0220);          /* DMACON DMAEN + SPREN */
-		diwstrt = r[0x8E >> 1]; diwstop = r[0x90 >> 1]; dh = r[0x1E4 >> 1];
-		vstart = (diwstrt >> 8) | (dhv ? (dh & 7) << 8 : 0);
-		vstop = (diwstop >> 8) | (dhv ? ((dh >> 8) & 7) << 8 : (diwstop & 0x8000) ? 0 : 0x100);
-		if ((int)y < vstart || (int)y >= vstop) continue;
-		bplcon0 = r[0x100 >> 1];
-		planes = nplanes(bplcon0);
-		res = (chip_ecs && (bplcon0 & 0x0040)) ? 2 : (bplcon0 & 0x8000) ? 1 : 0;     /* SHRES: ECS Denise and later */
-		mult = 1 << res;
-		bw = chip_aga ? bwsh[r[0x1FC >> 1] & 3] : 0;
-		ddfstrt = r[0x92 >> 1]; ddfstop = r[0x94 >> 1];
-		mod1 = (s16)r[0x108 >> 1]; mod2 = (s16)r[0x10A >> 1];
-		if (!chip_aga) words = ((int)(ddfstop - ddfstrt) >> (3 - res)) + (1 << res);   /* 1/2/4 words per 8 colour clocks */
-		else {
-			int unit = (16 << bw) >> (res + 1), d = (int)ddfstop - (int)ddfstrt;
-			if (unit < 8) unit = 8;
-			words = d < 0 ? 0 : ((d + unit - 1) / unit + 1) * ((unit << (res + 1)) >> 4);
-		}
-		if (planes == 0 || words <= 0 || words > MAXW / 16 - 2 || (!chip_aga && (planes > 6 || words > (res == 2 ? 128 : 64)))) continue;
-		hstart = (diwstrt & 0xFF) | (dhv ? ((dh >> 5) & 1) << 8 : 0);
-		hstop = (diwstop & 0xFF) | (dhv ? ((dh >> 13) & 1) << 8 : 0x100);
-		c1 = r[0x102 >> 1];
-		{
-			/* all in 35 ns units (1/4 lores pixel), then playfield pixels. BPLCON1: PF1H scrolls the odd
-			 * planes (playfield 1), PF2H the even planes (playfield 2); HRM "Playfield Horizontal Scrolling".
-			 * cut = window pixels left of the first fetched pixel (not shown). */
-			int m = 2 - res + bw, lead = m >= 2 ? 16 : m == 1 ? 8 : 4, dl = (c1 & 15) << 2, dl2 = ((c1 >> 4) & 15) << 2, b0;
-			if (chip_aga) {                                   /* 16/32/64 lores px */
-				dl = (dl | ((c1 >> 8) & 3) | (((c1 >> 10) & 3) << 6)) & ((64 << bw) - 1);
-				dl2 = (dl2 | ((c1 >> 12) & 3) | (((c1 >> 14) & 3) << 6)) & ((64 << bw) - 1);
+		if (!lay) {
+			/* the line's layout from the registers: it holds until the copper's next write */
+			diwstrt = r[0x8E >> 1]; diwstop = r[0x90 >> 1]; dh = r[0x1E4 >> 1];
+			vstart = (diwstrt >> 8) | (dhv ? (dh & 7) << 8 : 0);
+			vstop = (diwstop >> 8) | (dhv ? ((dh >> 8) & 7) << 8 : (diwstop & 0x8000) ? 0 : 0x100);
+			bplcon0 = r[0x100 >> 1];
+			planes = nplanes(bplcon0);
+			res = (chip_ecs && (bplcon0 & 0x0040)) ? 2 : (bplcon0 & 0x8000) ? 1 : 0;     /* SHRES: ECS Denise and later */
+			mult = 1 << res;
+			bw = chip_aga ? bwsh[r[0x1FC >> 1] & 3] : 0;
+			ddfstrt = r[0x92 >> 1]; ddfstop = r[0x94 >> 1];
+			mod1 = (s16)r[0x108 >> 1]; mod2 = (s16)r[0x10A >> 1];
+			if (!chip_aga) words = ((int)(ddfstop - ddfstrt) >> (3 - res)) + (1 << res);   /* 1/2/4 words per 8 colour clocks */
+			else {
+				int unit = (16 << bw) >> (res + 1), d = (int)ddfstop - (int)ddfstrt;
+				if (unit < 8) unit = 8;
+				words = d < 0 ? 0 : ((d + unit - 1) / unit + 1) * ((unit << (res + 1)) >> 4);
 			}
-			b0 = (hstart - 2 * (int)ddfstrt - lead - 1) * 4;
-			skip = (b0 - dl) / (4 >> res); skip2 = (b0 - dl2) / (4 >> res);
-			w = (hstop - hstart) * mult;
-			cut = 0;
-			if (skip < 0) { w += skip; cut = -skip; skip2 += cut; skip = 0; }
-			if (skip + w > words * 16) w = words * 16 - skip;
-			if (w <= 0) { for (p = 0; p < (u32)planes; p++) pt[p] += words * 2 + ((p & 1) ? mod2 : mod1); continue; }
+			lay = planes == 0 || words <= 0 || words > MAXW / 16 - 2 || (!chip_aga && (planes > 6 || words > (res == 2 ? 128 : 64))) ? 2 : 1;
+			if (lay == 1) {
+				/* all in 35 ns units (1/4 lores pixel), then playfield pixels. BPLCON1: PF1H scrolls the odd
+				 * planes (playfield 1), PF2H the even planes (playfield 2); HRM "Playfield Horizontal Scrolling".
+				 * cut = window pixels left of the first fetched pixel (not shown). */
+				int m = 2 - res + bw, lead = m >= 2 ? 16 : m == 1 ? 8 : 4, dl, dl2, b0;
+				hstart = (diwstrt & 0xFF) | (dhv ? ((dh >> 5) & 1) << 8 : 0);
+				hstop = (diwstop & 0xFF) | (dhv ? ((dh >> 13) & 1) << 8 : 0x100);
+				c1 = r[0x102 >> 1];
+				dl = (c1 & 15) << 2; dl2 = ((c1 >> 4) & 15) << 2;
+				if (chip_aga) {                                   /* 16/32/64 lores px */
+					dl = (dl | ((c1 >> 8) & 3) | (((c1 >> 10) & 3) << 6)) & ((64 << bw) - 1);
+					dl2 = (dl2 | ((c1 >> 12) & 3) | (((c1 >> 14) & 3) << 6)) & ((64 << bw) - 1);
+				}
+				b0 = (hstart - 2 * (int)ddfstrt - lead - 1) * 4;
+				skip = (b0 - dl) / (4 >> res); skip2 = (b0 - dl2) / (4 >> res);
+				w = (hstop - hstart) * mult;
+				cut = 0;
+				if (skip < 0) { w += skip; cut = -skip; skip2 += cut; skip = 0; }
+				if (skip + w > words * 16) w = words * 16 - skip;
+				ham = is_ham(bplcon0, planes); ehb = is_ehb(bplcon0, r[0x104 >> 1], planes);
+				/* output: super-hires wider than the screen is shown 2:1; lores is doubled when it fits;
+				 * anything still wider than the screen is cropped evenly on both sides */
+				dec = (res == 2 && w > (int)fbw);
+				wd = dec ? w >> 1 : w;
+				xs = (res == 0 && wd * 2 <= (int)fbw) ? 2 : 1;
+				cx = 0;
+				if (wd * xs > (int)fbw) { cx = (wd - (int)fbw / xs) / 2; wd = (int)fbw / xs; }
+				ox = ((int)fbw - wd * xs) / 2; if (ox < 0) ox = 0;
+				adv1 = words * 2 + mod1; adv2 = words * 2 + mod2;
+			}
 		}
-		ham = is_ham(bplcon0, planes); ehb = is_ehb(bplcon0, r[0x104 >> 1], planes);
+		if ((int)y < vstart || (int)y >= vstop || lay == 2) continue;
+		if (w <= 0) { for (p = 0; p < (u32)planes; p++) pt[p] += (p & 1) ? adv2 : adv1; continue; }
 		if (vfirst < 0) {
 			/* Non-interlaced: stretch the display window to the full Mac screen height (PAL 256 ->
 			 * 480 lines: also the right aspect for 1:2 hires pixels on a 4:3 screen). Interlaced:
@@ -2132,21 +2264,13 @@ void vecs_render(void)
 				}
 			}
 		}
-		/* output: super-hires wider than the screen is shown 2:1; lores is doubled when it fits;
-		 * anything still wider than the screen is cropped evenly on both sides */
-		dec = (res == 2 && w > (int)fbw);
-		wd = dec ? w >> 1 : w;
-		xs = (res == 0 && wd * 2 <= (int)fbw) ? 2 : 1;
-		cx = 0;
-		if (wd * xs > (int)fbw) { cx = (wd - (int)fbw / xs) / 2; wd = (int)fbw / xs; }
-		ox = ((int)fbw - wd * xs) / 2; if (ox < 0) ox = 0;
 		row = (((int)y - vfirst) * (int)fbh) / hfirst;
 		rowe = (((int)y - vfirst + 1) * (int)fbh) / hfirst;
 		if (oy >= 0) { row = oy + 2 * ((int)y - vfirst); rowe = row + 2; }
 		draw = full || dline[y] || (y & 63) == roll;
 		lsig = sm ? spr_sig(sm) : 0;                     /* what the sprites show on this line */
 		if (lsig != spr_lsig[y]) { draw = 1; spr_lsig[y] = lsig; }
-		if (!draw)
+		if (!draw && nd)
 			for (p = 0; p < (u32)planes && !draw; p++) {
 				u32 a = pt[p] & chip_mask, b = a + (u32)words * 2, k;
 				if (ys == 2) { u32 bpr = (u32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2; if (shf) a -= bpr; else b += bpr; }
@@ -2157,7 +2281,7 @@ void vecs_render(void)
 		dpf = (bplcon0 & 0x0C00) == 0x0400;               /* BPLCON0 DBLPF */
 		/* a line with sprites is gone through even when it is not redrawn: their collisions */
 		if (out || sm) {
-			int rr, half, nh = ys == 2 ? 2 : 1, pw, x0, en, need;
+			int rr, half, nh = ys == 2 ? 2 : 1, pw, x0, en, need, nb, bpp = fbdepth == 8 ? 1 : fbdepth == 16 ? 2 : 4;
 			u16 c2 = r[0x104 >> 1], c3 = r[0x106 >> 1], c4 = r[0x10C >> 1], clx = r[0x098 >> 1], clx2 = r[0x10E >> 1];
 			u8 am = chip_aga && !dpf ? (u8)(c4 >> 8) : 0;    /* BPLAM (not in dual playfield) */
 			u32 x32 = am * 0x01010101u;
@@ -2183,6 +2307,8 @@ void vecs_render(void)
 			for (half = 0; half < nh; half++) {
 				u32 base[8];
 				int r0 = row, r1 = rowe, nsp = 0, k;
+				const u8 *src, *Li = 0;
+				u32 *Lh = 0;
 				if (half && !out) break;
 				/* the playfield pixels: for the display, or for sprite/playfield collisions when CLXCON
 				 * enables planes (none enabled: every pixel matches) */
@@ -2216,24 +2342,39 @@ void vecs_render(void)
 					else { int s = 2 * ((int)y - vfirst) + half; r0 = s * (int)fbh / (2 * hl); r1 = (s + 1) * (int)fbh / (2 * hl); }
 					if (r1 > (int)fbh) r1 = (int)fbh;
 				}
+				nb = 0;
+				src = (const u8 *)rgbl;
 				if (ham) {
-					u32 *L = rgbl + skip;
+					Lh = rgbl + skip;
 					ham_line(raw, skip + w, planes == 8, lp, rgbl);
-					for (k = 0; k < nsp; k++) L[spx[k]] = lp[spc[k]];
-					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
-					for (rr = r0; rr < r1; rr++) { out_rgb(fb + (u32)rr * fbrow, ox, wd, xs, L + cx); ROW_MARK(rr); }
+					for (k = 0; k < nsp; k++) Lh[spx[k]] = lp[spc[k]];
+					if (dec) dec32(Lh, w >> 1);
+					Lh += cx;
+					src = raw;                                              /* done with: ham_line read it */
+					if (r1 - r0 >= 2) nb = line_px(raw, (int)sizeof raw32, wd, xs, 0, Lh, pal);
 				} else {
 					u8 *L = raw + skip;
 					if (dpf) { const u8 *t = dpf_map(c2, c3); for (k = 0; k < w; k++) L[k] = t[L[k]]; }
 					else if (swiv) for (k = 0; k < w; k++) if (L[k] & 0x10) L[k] = 0x10;
 					for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
 					if (res == 2 && chip_ecs && !chip_aga) ecs_shres_line(L, w);
-					if (dec) for (k = 0; k < (w >> 1); k++) L[k] = L[2 * k];
-					for (rr = r0; rr < r1; rr++) { out_line(fb + (u32)rr * fbrow, ox, wd, xs, L + cx, pal); ROW_MARK(rr); }
+					if (dec) dec8(L, w >> 1);
+					Li = L + cx;
+					if (r1 - r0 >= 2) {                                     /* rgbl: free outside HAM */
+						if (fbdepth == 8 && clut_direct && xs == 1) { src = Li; nb = wd; }
+						else nb = line_px((u8 *)rgbl, (int)sizeof rgbl, wd, xs, Li, 0, pal);
+					}
+				}
+				for (rr = r0; rr < r1; rr++) {
+					u32 ra = fb + (u32)rr * fbrow;
+					if (nb) { row_put(ra + (u32)(ox * bpp), src, nb); rnd_rows++; }
+					else if (ham) out_rgb(ra, ox, wd, xs, Lh);
+					else out_line(ra, ox, wd, xs, Li, pal);
+					ROW_MARK(rr);
 				}
 			}
 		}
-		for (p = 0; p < (u32)planes; p++) pt[p] += words * 2 + ((p & 1) ? mod2 : mod1);
+		for (p = 0; p < (u32)planes; p++) pt[p] += (p & 1) ? adv2 : adv1;
 	}
 	for (i = 0; i < 320; i++) dline[i] = 0;
 	for (i = 0; i < MAXROWS / 32; i++) {

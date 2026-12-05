@@ -70,8 +70,9 @@ class Qemu:
         sock = os.path.join(self.sockdir, 'm')
         cmd = [QEMU, '-M', 'q800', '-m', str(mem or MEM), '-display', DISPLAY, '-name', name]
         if bios: cmd += ['-bios', MAC_ROM]
-        if audio_wav:
-            cmd += ['-audiodev', 'wav,id=snd0,path=' + audio_wav, '-machine', 'q800,audiodev=snd0']
+        # sound to a WAV file, or none: qemu's default would play it on the host
+        audio = ('wav,id=snd0,path=' + audio_wav) if audio_wav else 'none,id=snd0'
+        cmd += ['-audiodev', audio, '-machine', 'q800,audiodev=snd0']
         cmd += (extra_serial or ['-serial', 'file:' + self.alog]) + ['-serial', 'file:' + self.blog]
         cmd += ['-monitor', 'unix:%s,server,nowait' % sock] + list(args)
         self.cmdline = cmd

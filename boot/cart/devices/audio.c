@@ -194,10 +194,11 @@ static void bm_housekeeping(void)
 
 void macaudio_tick(u32 d)
 {
-	int c, act = 0;
+	int act;
 	if (!asc_up) return;
-	for (c = 0; c < 4; c++) if (ch[c].cur && !ch[c].stopped) act = 1;
-	if (paula_busy()) act = 1;
+	act = paula_busy_tick ||                  /* paula.c audio_tick, earlier in the same tick */
+	      (ch[0].cur && !ch[0].stopped) || (ch[1].cur && !ch[1].stopped) ||
+	      (ch[2].cur && !ch[2].stopped) || (ch[3].cur && !ch[3].stopped);
 	if (act) tail = 800;                     /* then ~0.2 s of silence, and the chip is switched off again */
 	else if (!tail) return;
 	else if (!--tail) {                      /* Batman: FIFO mode stays on (ROM state), the FIFO runs empty */

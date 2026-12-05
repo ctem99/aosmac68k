@@ -33,6 +33,23 @@ lc:
 	movem.l	(%sp)+, %d2-%d7/%a2-%a6
 	rts
 
+/* u32 lcx(u32 base, s32 lvo, const u32 r[14] = d0-d7 a0-a5): as lc for calls with more registers
+ * (graphics.library ClipBlit, ScrollRaster, BltBitMapRastPort); the entry goes on the stack under
+ * the return address and RTS enters it, as no register is left for it */
+	.globl	lcx
+lcx:
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)
+	move.l	48(%sp), %a6
+	move.l	%a6, %d0
+	add.l	52(%sp), %d0
+	move.l	56(%sp), %a5
+	pea	1f(%pc)
+	move.l	%d0, -(%sp)
+	movem.l	(%a5), %d0-%d7/%a0-%a5
+	rts
+1:	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	rts
+
 /* u32 sv(u32 (*fn)(u32), u32 arg): fn(arg) in supervisor mode with SR = sv_set ($2700 = IPL 7);
  * sv_sr = the caller's SR */
 	.globl	sv, sv_sr, sv_set

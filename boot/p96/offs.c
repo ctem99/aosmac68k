@@ -9,4 +9,6 @@ void offs(void)
 	O(MI_PixelClock, ModeInfo, PixelClock);
 	O(CHK_Flags, BoardInfo, Flags); O(CHK_SetSwitch, BoardInfo, SetSwitch); O(CHK_CLUT, BoardInfo, CLUT);
 	O(CHK_CardData, BoardInfo, CardData); O(CHK_LibResSize, LibResolution, HashChain);
+	O(BI_FillRectDefault, BoardInfo, blit[BLIT_FillRect + 1]); O(BI_BlitRectDefault, BoardInfo, blit[BLIT_BlitRect + 1]);
+	O(BI_BlitPlanar2ChunkyDefault, BoardInfo, blit[BLIT_BlitPlanar2Chunky + 1]);
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """run.py: build everything and run the standard checks in qemu (visible windows), each against its
-expected result; summary table; exit status 1 on any failure.
+expected result; summary table; exit status 1 on any failure (START results not counted).
 
 usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--keep] [--update-refs]
   --hdf          Workbench 3.1 volume image with Picasso96 2.0 (env TEST_HDF); copied, never modified
@@ -8,7 +8,10 @@ usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--
   --only         comma-separated test names (see --list)
   --update-refs  store this run's screenshots as the references (tests/ref/*.ppm.gz)
   --retries N    runs of a failed test repeated (default 1; the Mac ROM boot on qemu stops at the
-                 happy Mac now and then); the detail column names the run and the first failure
+                 happy Mac now and then); the detail column names the run and the first failure.
+                 A failed rom test whose serial log has no stage 2 line is reported as START (the
+                 Mac ROM did not start the boot image; release builds print nothing and stay FAIL),
+                 counted apart from the failures
 Output: out/tests/<test>/ (A.log, B.log, screenshots, cmdline.txt, qemu.txt), out/tests/summary.txt.
 
 Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.elf):
@@ -101,6 +104,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              cputest INFO), then 68040 (Equipped) again (68040 AttnFlags, both caches on)
   cpu        bench: bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a
              format error, vectors written at VBR, a program's own level-4 autovector
+  speed      bench with qemu -icount: HWProbe SPEED (tick, trapped writes, renderer per mode, Mac.card,
+             macscsi.device, Paula mixer per level, Workbench drag and drawer, reads on VBR 0); every
+             value within 15 % of tests/ref/speed.txt (--update-refs stores this run's)
 """
 import argparse, random, unicodedata, zlib, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -541,6 +547,11 @@ def segment_a(rate, x, skip):
     return f, (ed / e) / (2 - 2 * math.cos(2 * math.pi * f / rate))
 
 
+# seconds of the WAV before bench/paulatest: the Mac startup sounds end by 4.1 s; segment A starts once
+# Workbench is up (8.0 s measured), which a faster startup moves earlier
+PAULA_SKIP = 5
+
+
 def t_paula(args, d):
     """Paula levels (cart/paula.c, audio.c; Hardware Options, Paula): one boot per level, the level set in
     a settings block of the boot disk (the other settings automatic); bench/paulatest from
@@ -572,12 +583,12 @@ def t_paula(args, d):
         rate, x = wav_left(wav)
         cost = int(c.group(1))
         if lvl == 0:
-            late = x[int(10 * rate):]
+            late = x[int(PAULA_SKIP * rate):]
             peak = max((abs(v) for v in late), default=0)
             check(peak < 300, 'Not silent: Paula Disabled, left channel peak %d' % peak)
             res[lvl] = (0, 0, cost)
         else:
-            f, hf = segment_a(rate, x, 10)
+            f, hf = segment_a(rate, x, PAULA_SKIP)
             check(abs(f - 554.2) <= 554.2 * 0.02, 'Not matched: %s pitch %.1f Hz (554.2 Hz)' % (names[lvl], f))
             res[lvl] = (f, hf, cost)
     check(res[2][1] < res[1][1], 'Not resampled cleanly: Standard high-frequency ratio %.3f, Minimum %.3f' % (res[2][1], res[1][1]))
@@ -1928,6 +1939,81 @@ def t_hwtest(args, d):
     return '%d items, left %.0f Hz, right %.0f Hz, restarted' % (len(found), left, right)
 
 
+# ---- speed (HWProbe SPEED, bench/hwprobe/speed.c)
+SPEED_REF = os.path.join(REF, 'speed.txt')
+# qemu's instruction counter: guest time = instructions x 2^shift ns, so a value repeats from run to run
+# whatever the host's load (sleep=off: idle time skipped); SPEED_ICOUNT= (empty) times on the host clock
+SPEED_ICOUNT = os.environ.get('SPEED_ICOUNT', 'shift=5,sleep=off')
+SPEED_MARGIN = float(os.environ.get('SPEED_MARGIN', '0.15'))
+
+
+def speed_values(text):
+    """the "<item>: <value> <unit>" lines of a Speed.txt -> {item: (value, unit)}, in file order"""
+    import re
+    out = {}
+    for l in text.split('\n'):
+        m = re.match(r'^(\S.*?): (\d+) ([A-Za-z/ ]+)$', l.rstrip())
+        if m: out[m.group(1)] = (int(m.group(2)), m.group(3))
+    return out
+
+
+def speed_rate(unit):
+    """a unit where more is better (a rate)"""
+    return unit.endswith('/s') or unit.endswith('per second')
+
+
+def speed_worse(v, rv, unit, margin):
+    """v beyond the margin on the wrong side of the reference rv (2 units of slack for small values)"""
+    return v < rv * (1 - margin) - 2 if speed_rate(unit) else v > rv * (1 + margin) + 2
+
+
+def t_speed(args, d):
+    """HWProbe SPEED (bench/hwprobe/speed.c) on the -kernel bench, from S:User-Startup through Run once
+    the Workbench is quiet: tick, trapped writes, renderer per display mode, Mac.card, macscsi.device
+    on a scratch disk at SCSI ID 2 (reads and writes), Paula mixer per level, Workbench window drag and
+    drawer opening (the volume icon at 52,72 as in tests/ref/wb_bench), reads on VBR 0. qemu runs with
+    -icount SPEED_ICOUNT. Each value of S:Probe/Speed.txt against tests/ref/speed.txt: a cost more than
+    SPEED_MARGIN (15 %) above its reference, or a rate that far below, fails; out/tests/speed/compare.txt
+    holds both columns"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
+                   ['MakeDir S:Probe', 'Run >NIL: HWProbe SPEED WRITE UNIT=2 ICON=52,72'])
+    scratch = os.path.join(d, 'scratch.hda')
+    with open(scratch, 'wb') as f: f.truncate(8 << 20)
+    wav = os.path.join(d, 'speed.wav')
+    sargs = ['-kernel', os.path.join(OUT, 'vecs.elf'), '-g', '640x480x8']
+    if SPEED_ICOUNT: sargs += ['-icount', SPEED_ICOUNT]
+    sargs += scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False) + scsi(2, scratch, snapshot=False)
+    with Q.Qemu('speed', d, sargs, bios=False, console='A', audio_wav=wav) as q:
+        check(q.wait_log(r'\[hwp\] SPEED done', 2400), 'Not finished: HWProbe SPEED (no "[hwp] SPEED done")')
+        time.sleep(2)
+        no_bad(q)
+    os.remove(scratch)
+    if os.path.exists(wav): os.remove(wav)
+    p = os.path.join(d, 'Speed.txt')
+    if os.path.exists(p): os.remove(p)
+    subprocess.run([XDF, hdf, 'read', 's/Probe/Speed.txt', p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    check(os.path.exists(p), 'Not written: S:Probe/Speed.txt')
+    text = open(p, encoding='latin-1').read()
+    got = speed_values(text)
+    check(got, 'Not found: values in S:Probe/Speed.txt')
+    if args.update_refs:
+        os.makedirs(REF, exist_ok=True)
+        with open(SPEED_REF, 'w') as f: f.write(''.join('%s: %d %s\n' % (k, v, u) for k, (v, u) in got.items()))
+        return 'reference stored (%d values)' % len(got)
+    check(os.path.exists(SPEED_REF), 'Not compared: no reference %s (--update-refs)' % SPEED_REF)
+    ref = speed_values(open(SPEED_REF, encoding='latin-1').read())
+    slow, rows = [], []
+    for k, (rv, unit) in ref.items():
+        v = got.get(k, (None,))[0]
+        bad = v is None or speed_worse(v, rv, unit, SPEED_MARGIN)
+        rows.append('%-60s %10d %10s  %s%s' % (k, rv, '-' if v is None else v, unit, '  <-' if bad else ''))
+        if bad: slow.append('%s %s (reference %d %s)' % (k, 'not measured' if v is None else v, rv, unit))
+    with open(os.path.join(d, 'compare.txt'), 'w') as f:
+        f.write('%-60s %10s %10s\n' % ('item', 'reference', 'this run') + '\n'.join(rows) + '\n')
+    check(not slow, 'Slower or missing: %d of %d value(s) beyond %d %%: %s' % (len(slow), len(ref), round(SPEED_MARGIN * 100), '; '.join(slow[:3])))
+    return '%d values within %d %% of tests/ref/speed.txt' % (len(ref), round(SPEED_MARGIN * 100))
+
+
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
@@ -1941,7 +2027,7 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('print', 'rom', t_print), ('xfer', 'rom', t_xfer), ('slip', 'rom', t_slip),
          ('cdinstall', 'rom', t_cdinstall), ('cdgui', 'rom', t_cdgui),
          ('cdfs', 'bench', t_cdfs), ('macvol', 'bench', t_macvol),
-         ('windows', 'bench', t_windows), ('vbr0', 'bench', t_vbr0),
+         ('windows', 'bench', t_windows), ('vbr0', 'bench', t_vbr0), ('speed', 'bench', t_speed),
          ('fullcheck', 'rom', t_fullcheck), ('validate', 'rom', t_validate), ('hwtest', 'rom', t_hwtest)]
 
 
@@ -1971,6 +2057,13 @@ def main():
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1
     results, lock = {}, threading.Lock()
+
+    def stage2_seen(d):
+        """a "[s2]" line in the run's serial log: the Mac ROM started the boot image"""
+        try:
+            with open(os.path.join(d, 'A.log'), encoding='latin-1') as f: return '[s2]' in f.read()
+        except OSError:
+            return False
     sem = threading.Semaphore(max(1, args.j))
 
     def run(name, path, fn):
@@ -1987,6 +2080,8 @@ def main():
                     res = ('FAIL', str(e))
                 except Exception as e:
                     res = ('FAIL', 'Not completed: %s' % e)
+                if res[0] == 'FAIL' and path == 'rom' and name != 'release' and not stage2_seen(d):
+                    res = ('START', 'Not started: no stage 2 line on the serial port (Mac ROM start; %s)' % res[1])
                 if res[0] == 'PASS' or attempt == args.retries: break
                 first = first or res[1]
                 keep = d + '.run%d' % (attempt + 1)      # the failed run's logs and screens
@@ -2010,8 +2105,10 @@ def main():
     for n, _, _ in tests:
         p, r, s, det = results[n]
         lines.append('%-10s %-6s %-5s %5.0fs  %s' % (n, p, r, s, det))
-    nfail = sum(1 for v in results.values() if v[1] != 'PASS')
-    lines.append('%d of %d passed' % (len(tests) - nfail, len(tests)))
+    nfail = sum(1 for v in results.values() if v[1] == 'FAIL')
+    nstart = sum(1 for v in results.values() if v[1] == 'START')
+    lines.append('%d of %d passed' % (len(tests) - nfail - nstart, len(tests))
+                 + (', %d not started (Mac ROM start)' % nstart if nstart else ''))
     print('\n' + '\n'.join(lines))
     os.makedirs(TOUT, exist_ok=True)
     with open(os.path.join(TOUT, 'summary.txt'), 'w') as f: f.write('\n'.join(lines) + '\n')

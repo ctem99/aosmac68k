@@ -56,6 +56,7 @@ Probe sets:
 | `SNAPSHOT` | levels 1 and 2 as recorded on the boot disk, then SYSTEM, SOFTWARE, CART, CPU, REGS ALL, TIMERS, ADB, SCSI, DAYNA and FLOPPY (no motor); also written to Snapshot.txt on the HFS partition ("Machine reports") | Snapshot.txt on the boot disk |
 | `PROFILE [ALWAYS\|KEY] [WRITE]` | when stage 2 collects the Mac profile: at every Mac startup or with P held | `WRITE`: the report table's flag |
 | `VALIDATE [WRITE] [KEYS=n] [POWEROFF] [PENDING]` | the Full Check's AmigaOS part ("Full check"): one PASS / FAIL / CHECK line per item with the measured value and the expected range, into S:Probe/Validate.txt and slot 1 of Full check.txt; the Mac part appended as recorded | `WRITE`: the scratch area; `POWEROFF`: switches the Mac off |
+| `SPEED [TICK] [WRITES] [RENDER] [MACCARD] [SCSI] [PAULA] [WORKBENCH] [VBR0] [UNIT=id] [ICON=x,y] [WRITE]` | the costs of the extension's chip set emulation and of the Mac drivers ("Speed set"), into S:Probe/Speed.txt | screens and windows opened and closed; Paula level set per measurement and restored; `WRITE`: SCSI writes to unit `UNIT=`; VBR 0 last |
 | `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, SERIAL, ADB, SCSI, DAYNA, FLOPPY, CACHE, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
 
 Switches: `WRITE` (monitor writes, Toolbox settings, file write test, PROFILE), `FORCE` (Toolbox commands
@@ -63,6 +64,17 @@ without page `$31`), `TO=<file>`, `QUIET`, `UNIT=<id>`, `SIZE=<KB>`, `SECS=<n>`,
 VALIDATE: `KEYS=<n>` (key window, 10 s), `POWEROFF`, `PENDING` (only when stage 2 ran the Mac part at this Mac
 startup: HWINFO[22] bit 2, cleared; bench/hwprobe/install.py puts `C:HWProbe VALIDATE PENDING` into
 S:User-Startup).
+
+### Speed set
+
+`HWProbe SPEED` writes one line per value, `<item>: <value> <unit>`, timed on VIA1 timer 2 and the extension's
+tick count (bench/hwprobe/speed.c, its header lists the method per part). Parts named on the command line run alone;
+none named: all, VBR 0 last (the Amiga vector table stays at page 0 afterwards). Values: the tick's cost and share,
+one trapped custom-register and CIA write, the renderer per display mode (an unchanged frame, a redrawn row), Mac.card
+fill, copy, scroll, planar blit, text and pixel, macscsi.device CMD_READ and CMD_WRITE of 64 KB and 512 bytes, the
+Paula mixer per level (the median of three windows), a Workbench window drag and drawer opening (`ICON=x,y`: the
+volume icon), CIA-A PRA and VHPOSR reads on VBR 0. The test speed (docs/tests.md "Test suite") compares them with
+tests/ref/speed.txt.
 
 The extension state comes from its diagnostic table (cart/diag.h; address in RTGINFO[15]): numbered
 cells only, the labels are in the probe's string table. ADB requests go through the extension's

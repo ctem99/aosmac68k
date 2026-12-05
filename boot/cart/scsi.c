@@ -113,7 +113,8 @@ static void esp_init(void)
 
 /* Blind transfer: the data phase of a block command through the 53C96's pseudo-DMA port, 512 bytes
  * at a time (Linux drivers/scsi/mac_esp.c mac_esp_send_pdma_cmd: Quadra 800 class, MAC_SCSI_QUADRA,
- * port at the chip's base + $100, word moves; qemu hw/m68k/q800.c ESP_PDMA). Transfer Information
+ * port at the chip's base + $100; qemu hw/m68k/q800.c ESP_PDMA): long moves into a long-aligned buffer,
+ * as the Quadra 800 ROM's SCSI Manager makes them (PDMAL), word moves otherwise. Transfer Information
  * with the DMA bit and the transfer counter set; before each 512-byte block the FIFO shows the target's
  * data (data in: 2 bytes or more) or has been emptied (data out), the same wait at every block boundary
  * as the Mac's SCSIRBlind/SCSIWBlind with one scInc per block (macdrv/macdrv.S); inside a block the
@@ -122,6 +123,9 @@ static void esp_init(void)
  * the FIFO, and the command goes on in the polled phase loop. Returns 0 (*st, *ir: the interrupt that
  * ended the transfer; *moved: bytes moved to or from p) or -1 (no interrupt: bus timeout). */
 #define PDMA (*(volatile u16 *)0x50F10100)
+#define PDMAL (*(volatile u32 *)0x50F10100)   /* the port read and written a long at a time, as the Quadra 800
+                                               * ROM's SCSI Manager does ($408D1FB6 "move.l (a1),(a2)+",
+                                               * $408D20CA "move.l (a2)+,(a1)", a1 = the chip's base + $100) */
 #define BLIND_MAX 0x8000u            /* bytes per Transfer Information: the 16-bit transfer counter */
 static int esp_blind(int write, u8 *p, u32 n, u32 *moved, u8 *st, u8 *ir)
 {
@@ -141,7 +145,21 @@ static int esp_blind(int write, u8 *p, u32 n, u32 *moved, u8 *st, u8 *ir)
 			if (write ? ff == 0 : ff >= 2) break;
 			if (!--t) return -1;
 		}
-		if (write) for (k = 0; k < 256; k += 8) {
+		if (!((u32)w & 3)) {                        /* a long-aligned buffer: long moves */
+			u32 *l = (u32 *)w;
+			if (write) for (k = 0; k < 128; k += 8) {
+				PDMAL = l[0]; PDMAL = l[1]; PDMAL = l[2]; PDMAL = l[3];
+				PDMAL = l[4]; PDMAL = l[5]; PDMAL = l[6]; PDMAL = l[7];
+				l += 8;
+			}
+			else for (k = 0; k < 128; k += 8) {
+				l[0] = PDMAL; l[1] = PDMAL; l[2] = PDMAL; l[3] = PDMAL;
+				l[4] = PDMAL; l[5] = PDMAL; l[6] = PDMAL; l[7] = PDMAL;
+				l += 8;
+			}
+			w = (u16 *)l;
+		}
+		else if (write) for (k = 0; k < 256; k += 8) {
 			PDMA = w[0]; PDMA = w[1]; PDMA = w[2]; PDMA = w[3];
 			PDMA = w[4]; PDMA = w[5]; PDMA = w[6]; PDMA = w[7];
 			w += 8;

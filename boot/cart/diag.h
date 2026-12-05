@@ -70,6 +70,8 @@ enum dx_id {
 	D_S_WR11, D_S_MIDICLK, D_S_MIDI,
 	/* devices/serial.c: Paula's serial port */
 	D_S_PAULA, D_PS_CH, D_PS_DR, D_PS_PER, D_PS_RX, D_PS_TX, D_PS_DROP,
+	/* paula.c: the level (autocfg.h PAULA_*; HWProbe SPEED sets it for its measurement) */
+	D_PAULA_LEVEL,
 	D_COUNT
 };
 

@@ -65,7 +65,7 @@ struct BoardInfo {
 	     *CalculateBytesPerRow, *CalculateMemory, *GetCompatibleFormats, *SetDisplay, *ResolvePixelClock,
 	     *GetPixelClock, *SetClock, *SetMemoryMode, *SetWriteMask, *SetClearMask, *SetReadPlane,
 	     *WaitVerticalSync, *SetInterrupt, *WaitBlitter;
-	void *blit[22];              /* ScrollPlanar .. BlitPlanar2DirectDefault: rtg.library defaults stay */
+	void *blit[22];              /* ScrollPlanar .. BlitPlanar2DirectDefault, indices BLIT_* below */
 	void *EnableSoftSprite, *EnableSoftSpriteDefault, *AllocCardMemAbs, *SetSplitPosition, *ReInitMemory,
 	     *GetCompatibleDACFormats, *CoerceMode, *Reserved3Default, *WriteYUVRect, *WriteYUVRectDefault,
 	     *GetVSyncState, *GetVBeamPos, *SetDPMSLevel, *ResetChip, *GetFeatureAttrs, *AllocBitMap,
@@ -94,6 +94,11 @@ struct BoardInfo {
 	u32 MemorySpaceSize;
 	/* rtg.library private from here on */
 };
+
+/* BoardInfo.blit[]: each function is followed by its *Default entry (boardinfo.h) */
+enum { BLIT_ScrollPlanar, BLIT_UpdatePlanar = 2, BLIT_BlitPlanar2Chunky = 4, BLIT_FillRect = 6, BLIT_InvertRect = 8,
+       BLIT_BlitRect = 10, BLIT_BlitTemplate = 12, BLIT_BlitPattern = 14, BLIT_DrawLine = 16,
+       BLIT_BlitRectNoMaskComplete = 18, BLIT_BlitPlanar2Direct = 20 };
 
 /* BIF_ flags (boardinfo.h) */
 #define BIF_HARDWARESPRITE    (1u << 0)

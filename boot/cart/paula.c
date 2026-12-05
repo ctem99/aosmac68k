@@ -144,12 +144,13 @@ void paula_ack(u16 v)                   /* INTREQ write clearing AUDx requests *
 	int c;
 	for (c = 0; c < 4; c++) if ((v & (0x80 << c)) && pc[c].mode == P_MAN) man_take(&pc[c], c);
 }
-int paula_busy(void)
+static inline int busy_now(void)
 {
-	int c;
-	for (c = 0; c < 4; c++) if (pc[c].mode != P_IDLE || pc[c].mq_r != pc[c].mq_w) return 1;
-	return 0;
+	return (pc[0].mode | pc[1].mode | pc[2].mode | pc[3].mode) != P_IDLE ||
+	       pc[0].mq_r != pc[0].mq_w || pc[1].mq_r != pc[1].mq_w || pc[2].mq_r != pc[2].mq_w || pc[3].mq_r != pc[3].mq_w;
 }
+int paula_busy(void) { return busy_now(); }
+u8 paula_busy_tick;             /* paula_busy() as this tick's audio_tick found it (audio.c macaudio_tick) */
 
 /* ---- rendering (tick context, IPL 6) ---- */
 static u16 vol_of(u16 w) { w &= 127; return w > 64 ? 64 : w; }
@@ -283,6 +284,12 @@ void paula_filter(s16 *l, s16 *r, int n)
 void audio_tick(u32 d)
 {
 	int c;
+	if (!busy_now()) {                            /* no channel playing or queued: nothing owed */
+		paula_busy_tick = 0;
+		wall_acc = (wall_acc + d * 1862) & 0xffff;
+		lag = 0;
+		return;
+	}
 	for (c = 0; c < 4; c++) {
 		struct pch *p = &pc[c];
 		if (p->mode != P_MAN) continue;
@@ -298,7 +305,8 @@ void audio_tick(u32 d)
 	 * now and then). Idle channels owe nothing; the mixer runs ahead by up to the FIFO fill. */
 	wall_acc += d * 1862;
 	lag += (s32)(wall_acc >> 16); wall_acc &= 0xffff;
-	if (!paula_busy()) lag = 0;
+	paula_busy_tick = (u8)busy_now();
+	if (!paula_busy_tick) lag = 0;
 	else if (!paula_mixer) { if (lag > 0) paula_render(0, 0, lag); }
 	else if (lag > 1113) paula_render(0, 0, lag - 445);
 	if (lag < -8192) lag = -8192;
@@ -311,5 +319,6 @@ static const struct dx_ent dx_paula[] = {
 	DX_F(D_P_VOL, pc, vol, DG_PAULA), DX_F(D_P_MODE, pc, mode, DG_PAULA), DX_F(D_P_STARVED, pc, starved, DG_PAULA),
 	DX_F(D_P_MQR, pc, mq_r, DG_PAULA), DX_F(D_P_MQW, pc, mq_w, DG_PAULA), DX_V(D_PAULA_MIXER, paula_mixer, DG_PAULA),
 	DX_V(D_PAULA_LAG, lag, DG_PAULA), DX_V(D_AUD_IRQS, aud_irqs_c, DG_PAULA), DX_V(D_PAULA_UNDER, paula_under_c, DG_PAULA),
+	DX_V(D_PAULA_LEVEL, paula_level, DG_PAULA),
 };
 const struct dx_part dx_part_paula = { dx_paula, DX_N(dx_paula) };
