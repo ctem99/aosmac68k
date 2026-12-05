@@ -129,10 +129,11 @@ cb_CalcBPR:				/* a0 bi, d0.w width, d7 format -> d0.w bytes per row */
 	addq.l	#8, %sp
 	movem.l	(%sp)+, %d1/%a0-%a1
 	rts
-/* FillRect, BlitRect, BlitPlanar2Chunky: card.c gets the caller's registers d0-d7/a0-a6 as one block
- * and returns -1 for a case it leaves to rtg.library's routine, which then runs with the registers
- * unchanged. All registers are kept. */
-	.globl	cb_FillRect, cb_BlitRect, cb_BlitPlanar2Chunky
+/* The drawing entries: card.c gets the caller's registers d0-d7/a0-a6 as one block and returns -1 for a
+ * case it leaves to rtg.library's routine, which then runs with the registers unchanged. All registers
+ * are kept. */
+	.globl	cb_FillRect, cb_InvertRect, cb_BlitRect, cb_BlitTemplate, cb_BlitPattern
+	.globl	cb_BlitPlanar2Chunky, cb_BlitPlanar2Direct
 	.macro	DRAW name, func, dflt
 \name:
 	movem.l	%d0-%d7/%a0-%a6, -(%sp)
@@ -149,6 +150,10 @@ cb_CalcBPR:				/* a0 bi, d0.w width, d7 format -> d0.w bytes per row */
 	DRAW	cb_FillRect, fill_rect, BI_FillRectDefault
 	DRAW	cb_BlitRect, blit_rect, BI_BlitRectDefault
 	DRAW	cb_BlitPlanar2Chunky, blit_p2c, BI_BlitPlanar2ChunkyDefault
+	DRAW	cb_InvertRect, invert_rect, BI_InvertRectDefault
+	DRAW	cb_BlitTemplate, blit_template, BI_BlitTemplateDefault
+	DRAW	cb_BlitPattern, blit_pattern, BI_BlitPatternDefault
+	DRAW	cb_BlitPlanar2Direct, blit_p2d, BI_BlitPlanar2DirectDefault
 #ifdef CHECK
 	.globl	call_regs
 call_regs:				/* void call_regs(void *fn, struct regs *r): test build (card.c) */
