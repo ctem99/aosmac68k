@@ -162,12 +162,24 @@ static u32 rep_fh, con_fh;
 static char rbuf[2048], cbuf[512];
 static u32 rn, cn;
 static int in_head;
+/* held report (rep_hold): the text of a set stays in memory while the set runs and goes to the report file and
+ * the console at rep_release, so that no file or console write falls between the set's measurements */
+#define HOLD_SIZE 32768u
+static char *hold;
+static u32 hold_n;
+static const char *hold_set;
 static void rflush(void) { if (rn && rep_fh) dos_write(rep_fh, rbuf, rn); rn = 0; }
 static void cflush(void) { if (cn && con_fh) dos_write(con_fh, cbuf, cn); cn = 0; }
 void out_flush(void) { rflush(); cflush(); }
 static void emit(const char *s, u32 n)
 {
 	u32 i;
+	if (hold) {
+		for (i = 0; i < n && hold_n < HOLD_SIZE; i++) hold[hold_n++] = s[i];
+		if (i == n) return;
+		rep_release();                                /* buffer full: the text goes out from here on */
+		s += i; n -= i;
+	}
 	if (!con_fh) con_fh = DOS(-60);
 	for (i = 0; i < n; i++) {
 		if (rep_fh) { rbuf[rn++] = s[i]; if (rn == sizeof rbuf) rflush(); }
@@ -230,6 +242,23 @@ int rep_open(const char *set, const char *name)
 	if (!rep_fh) { u32 e = IoErr(); notdone(S_NOT_OPENED, S_FMT_S, dos_reason(e), path); return -1; }
 	rep_path = path;
 	return 0;
+}
+int rep_hold(const char *set)                        /* 1: the report text is held until rep_release */
+{
+	if (hold || rep_fh) return 0;
+	hold = (char *)AllocMem(HOLD_SIZE, MEMF_PUBLIC);
+	if (!hold) return 0;
+	hold_n = 0; hold_set = set;
+	return 1;
+}
+void rep_release(void)                               /* the held text into the set's report file, opened here, and to the console */
+{
+	char *h = hold;
+	if (!h) return;
+	hold = 0;
+	rep_open(hold_set, 0);
+	emit(h, hold_n);
+	FreeMem((u32)h, HOLD_SIZE);
 }
 void rep_close(void)
 {

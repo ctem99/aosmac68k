@@ -22,7 +22,11 @@
  *   11; devices/inputevent.h: ie_Class +4, ie_SubClass +5, ie_Code +6, ie_Qualifier +8, ie_X/ie_Y or
  *   ie_EventAddress +10, ie_TimeStamp +14; IECLASS_RAWMOUSE 2, IECLASS_NEWPOINTERPOS $13 with
  *   IESUBCLASS_PIXEL 1 and struct IEPointerPixel). ICON=x,y: screen position of the volume icon whose
- *   drawer is opened. The time runs until the Workbench and input.device tasks wait for 50 ms.
+ *   drawer is opened. The value is the busy time (bz_poll) up to the last work before 50 ms without any.
+ * Repetition: a value is the median of REPS measurements (the renderer: of three groups of frames; SCSI: of
+ * 32 commands or 8 groups of commands), and a measurement starts at a vertical blank (tof). The report text
+ * stays in memory until the last measurement is taken (rt.c rep_hold): a write to the report file would have
+ * the file system and macscsi.device at work during the measurements after it.
  * - VBR 0: CIA-A PRA and VHPOSR reads with the CPU on the vector table at 0, where the extension
  *   traps reads of those pages (docs/cartridge.md "WHDLoad"); last, as the Amiga vector table stays
  *   page 0 afterwards.
@@ -75,26 +79,48 @@ static u32 spin(u32 clk)
 }
 static u32 spin_sv(u32 clk) { return spin(clk); }
 
+/* ---- repetitions ---- */
+#define REPS 5                                       /* measurements of a value; their median is the value */
+static u32 median(u32 *v, u32 n)                     /* v is sorted in place; n even: the mean of the middle two */
+{
+	u32 i, j, t;
+	if (!n) return 0;
+	for (i = 1; i < n; i++) { t = v[i]; for (j = i; j && v[j - 1] > t; j--) v[j] = v[j - 1]; v[j] = t; }
+	return (n & 1) ? v[n / 2] : v[n / 2 - 1] + (v[n / 2] - v[n / 2 - 1]) / 2;
+}
+/* graphics.library WaitTOF (-270): a measurement starts at the vertical blank, so that the frame's interrupt
+ * work (the VERTB servers and the tasks they wake, every 312 lines: vecs.c) falls at the same place in each */
+static void tof(void) { if (GfxBase) GFX(-270); }
+
 /* ---- tick ---- */
-#define SPAN 39168u                                  /* 50 ms: below the tick's 76 ms catch-up limit (vecs.c) */
+#define SPAN 39168u                                  /* 50 ms */
+/* a frame: 312 lines of 50 VIA clocks (vecs.c: lines = t2_acc / 50, a frame at vpos_c >= 312). A window of whole
+ * frames holds the same number of vertical blanks wherever it starts. Three frames (59.7 ms) stay below the
+ * tick's catch-up limit of 60000 clocks (vecs.c). */
+#define FRAME 15600u
 static void sp_tick(void)
 {
-	u32 n7 = 0, nd = 0, nf = 0, t0, ticks = 0, k;
+	u32 cost[REPS], tpm[REPS], ipm[REPS], k;
 	u16 keep = sv_set;
 	head(S_SP_H_TICK);
-	Forbid();
-	for (k = 0; k < 4; k++) {
-		sv_set = 0x2700; n7 += sv(spin_sv, SPAN); sv_set = keep;
-		Disable(); t0 = *tick_p; nd += spin(SPAN); ticks += *tick_p - t0; Enable();
-		nf += spin(SPAN);
+	for (k = 0; k < REPS; k++) {
+		u32 n7, nd, nf, t0, ticks;
+		tof();
+		Forbid();
+		sv_set = 0x2700; n7 = sv(spin_sv, 3 * FRAME); sv_set = keep;
+		Disable(); t0 = *tick_p; nd = spin(3 * FRAME); ticks = *tick_p - t0; Enable();
+		nf = spin(3 * FRAME);
+		Permit();
+		if (!n7 || !ticks) { notdone(S_NOT_MEASURED, S_SPI_TICK, T(S_R_NODIAG)); return; }
+		if (nd > n7) nd = n7;
+		if (nf > n7) nf = n7;
+		cost[k] = c2ns((u32)(((u64)3 * FRAME * (n7 - nd)) / n7), ticks);
+		tpm[k] = (u32)(((u64)1000 * (n7 - nd)) / n7);
+		ipm[k] = (u32)(((u64)1000 * (n7 - nf)) / n7);
 	}
-	Permit();
-	if (!n7 || !ticks) { notdone(S_NOT_MEASURED, S_SPI_TICK, T(S_R_NODIAG)); return; }
-	if (nd > n7) nd = n7;
-	if (nf > n7) nf = n7;
-	val(S_SPI_TICK, c2ns((u32)(((u64)4 * SPAN * (n7 - nd)) / n7), ticks), S_SPU_NS_TICK);
-	val(S_SPI_TICKPM, (u32)(((u64)1000 * (n7 - nd)) / n7), S_SPU_PM);
-	val(S_SPI_INTPM, (u32)(((u64)1000 * (n7 - nf)) / n7), S_SPU_PM);
+	val(S_SPI_TICK, median(cost, REPS), S_SPU_NS_TICK);
+	val(S_SPI_TICKPM, median(tpm, REPS), S_SPU_PM);
+	val(S_SPI_INTPM, median(ipm, REPS), S_SPU_PM);
 }
 
 /* ---- trapped writes ---- */
@@ -120,19 +146,23 @@ static void sp_writes(void)
 {
 	static const u16 item[6] = { 0, S_SPI_W_INTENA, S_SPI_W_WORD, S_SPI_W_LONG, S_SPI_W_MOVEM, S_SPI_W_CIA };
 	static const u8 per[6] = { 1, 2, 1, 1, 1, 1 };
-	u32 afwm = R32(0xDFF044), cpt = R32(0xDFF048), ddrb = R8(0xBFE301), t[6], k, n = 1000;
+	u32 afwm = R32(0xDFF044), cpt = R32(0xDFF048), ddrb = R8(0xBFE301), t[6][REPS], k, r, n = 1000;
 	struct tw w;
 	head(S_SP_H_TRAP);
-	Forbid();
-	for (k = 0; k < 6; k++) {
-		u32 v = k == 5 ? ddrb : k == 2 ? afwm >> 16 : afwm;
-		tw_start(&w);
-		wloop(n, (int)k, v, cpt);
-		t[k] = tw_clk(&w);
+	for (r = 0; r < REPS; r++) {
+		tof();
+		Forbid();
+		for (k = 0; k < 6; k++) {
+			u32 v = k == 5 ? ddrb : k == 2 ? afwm >> 16 : afwm;
+			tw_start(&w);
+			wloop(n, (int)k, v, cpt);
+			t[k][r] = tw_clk(&w);
+		}
+		R32(0xDFF044) = afwm; R32(0xDFF048) = cpt;
+		Permit();
+		for (k = 1; k < 6; k++) t[k][r] = t[k][r] > t[0][r] ? t[k][r] - t[0][r] : 0;      /* above the RAM loop of the same pass */
 	}
-	R32(0xDFF044) = afwm; R32(0xDFF048) = cpt;
-	Permit();
-	for (k = 1; k < 6; k++) val(item[k], c2ns(t[k] > t[0] ? t[k] - t[0] : 0, n * per[k]), S_SPU_NS_W);
+	for (k = 1; k < 6; k++) val(item[k], c2ns(median(t[k], REPS), n * per[k]), S_SPU_NS_W);
 }
 
 /* ---- input events ---- */
@@ -149,14 +179,33 @@ static int in_open(void)
 	return 1;
 }
 static void in_close(void) { if (in_port) { CloseDevice((u32)in_io); DeleteMsgPort(in_port); in_port = 0; } }
+static void in_fill(u32 *io, u8 *ev, u8 cls, u8 sub, u16 code, u16 qual, u32 xy)
+{
+	mset(ev, 0, 22);
+	ev[4] = cls; ev[5] = sub; *(u16 *)(ev + 6) = code; *(u16 *)(ev + 8) = qual; *(u32 *)(ev + 10) = xy;
+	if (TimerBase) lc(TimerBase, -66, (u32[9]){ [RA0] = (u32)(ev + 14) });      /* GetSysTime */
+	*(u16 *)((u8 *)io + 28) = 11; *(u32 *)((u8 *)io + 36) = 22; *(u32 *)((u8 *)io + 40) = (u32)ev;
+}
 static void in_send(u8 cls, u8 sub, u16 code, u16 qual, u32 xy)
 {
-	mset(iev, 0, 22);
-	iev[4] = cls; iev[5] = sub; *(u16 *)(iev + 6) = code; *(u16 *)(iev + 8) = qual; *(u32 *)(iev + 10) = xy;
-	if (TimerBase) lc(TimerBase, -66, (u32[9]){ [RA0] = (u32)(iev + 14) });     /* GetSysTime */
-	*(u16 *)((u8 *)in_io + 28) = 11; *(u32 *)((u8 *)in_io + 36) = 22; *(u32 *)((u8 *)in_io + 40) = (u32)iev;
+	in_fill(in_io, iev, cls, sub, code, qual, xy);
 	DoIO((u32)in_io);
 }
+/* A double click as four button events queued at once (SendIO), each in a request of its own: the caller is not
+ * held until input.device answers, which it does only after Intuition has let its handler through. */
+static u32 dc_io[4][12];
+static u8 dc_ev[4][24];
+static void dclick_send(void)
+{
+	u32 j;
+	for (j = 0; j < 4; j++) {
+		int down = !(j & 1);
+		mcpy(dc_io[j], in_io, 48);
+		in_fill(dc_io[j], dc_ev[j], 2, 0, down ? 0x68 : 0xE8, (u16)(0x8000 | (down ? 0x4000 : 0)), 0);
+		SendIO((u32)dc_io[j]);
+	}
+}
+static void dclick_wait(void) { u32 j; for (j = 0; j < 4; j++) WaitIO((u32)dc_io[j]); }
 static void ptr_at(u32 scr, int x, int y) { ppix[0] = scr; ppix[1] = ((u32)(u16)x << 16) | (u16)y; in_send(0x13, 1, 0xFF, 0, (u32)ppix); }
 static void ptr_rel(int dx, int dy, int btn) { in_send(2, 0, 0xFF, (u16)(0x8000 | (btn ? 0x4000 : 0)), ((u32)(u16)dx << 16) | (u16)dy); }
 static void button(int down) { in_send(2, 0, down ? 0x68 : 0xE8, (u16)(0x8000 | (down ? 0x4000 : 0)), 0); }
@@ -189,32 +238,40 @@ static void sp_render(void)
 		}
 		for (i = 0; i < 10; i++) GFX(-270);
 		{
-		u32 unch = 0, sclk = 0, sn = 0, srows = 0;
+		u32 unch = 0, row = 0, have_row = 0;
 		for (k = 0; k < 4; k++) {
-			struct rc a, b;
-			u32 n;
-			rc_get(&a);
-			for (i = 0; i < (k ? 24u : 12u); i++) {
-				if (k == 1) INTU(-162, [XA0] = scr, [XD0] = 0, [XD1] = i < 12 ? 1 : (u32)-1);    /* MoveScreen: a new position each frame */
-				if (k == 2) {
-					u32 x = (i * 16) % (w - 64);
-					GFX(-342, [XA1] = rp, [XD0] = i & (np - 1));
-					GFX(-306, [XA1] = rp, [XD0] = x, [XD1] = 40, [XD2] = x + 63, [XD3] = 103);
+			/* the unchanged and the moved frames in three groups each, the median group as the value: a
+			 * frame that takes other work (a nested interrupt's, a full redraw) stays in one group */
+			u32 groups = k < 2 ? 3 : 1, per = (k ? 24u : 12u) / groups, g, gv[3], ng = 0, n = 0, rows = 0;
+			for (g = 0; g < groups; g++) {
+				struct rc a, b;
+				u32 gn, gclk;
+				rc_get(&a);
+				for (i = g * per; i < (g + 1) * per; i++) {
+					if (k == 1) INTU(-162, [XA0] = scr, [XD0] = 0, [XD1] = i < 12 ? 1 : (u32)-1);    /* MoveScreen: a new position each frame */
+					if (k == 2) {
+						u32 x = (i * 16) % (w - 64);
+						GFX(-342, [XA1] = rp, [XD0] = i & (np - 1));
+						GFX(-306, [XA1] = rp, [XD0] = x, [XD1] = 40, [XD2] = x + 63, [XD3] = 103);
+					}
+					if (k == 3 && in_port) ptr_rel((i & 1) ? -8 : 8, (i & 2) ? 4 : -4, 0);
+					GFX(-270);
 				}
-				if (k == 3 && in_port) ptr_rel((i & 1) ? -8 : 8, (i & 2) ? 4 : -4, 0);
-				GFX(-270);
+				rc_get(&b);
+				gn = b.n - a.n; gclk = b.clk - a.clk;
+				n += gn; rows += b.rows - a.rows;
+				if (!k && gn) gv[ng++] = gclk / gn;
+				/* the cost per row, above an unchanged frame's, from the moved frames: each move redraws
+				 * the whole screen once. Drawn and pointer frames add the blitter's dirty ranges and the
+				 * sprite lines, whose share varies with where a frame falls against the drawing. */
+				if (k == 1 && b.rows != a.rows) gv[ng++] = c2ns(gclk > gn * unch ? gclk - gn * unch : 0, b.rows - a.rows);
 			}
-			rc_get(&b);
-			n = b.n - a.n;
 			if (!n) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_SP_R_NORENDER), T(name[m])); break; }
-			if (!k) { unch = (b.clk - a.clk) / n; P(S_SP_RND, T(name[m]), T(kind[k]), c2us(unch), T(S_SPU_US_R)); }
-			else if (k == 1) { sclk = b.clk - a.clk; sn = n; srows = b.rows - a.rows; }
-			P(S_SP_RNDROWS, T(name[m]), T(kind[k]), b.rows - a.rows, n);
+			if (!k) { unch = median(gv, ng); P(S_SP_RND, T(name[m]), T(kind[k]), c2us(unch), T(S_SPU_US_R)); }
+			else if (k == 1 && ng) { row = median(gv, ng); have_row = 1; }
+			P(S_SP_RNDROWS, T(name[m]), T(kind[k]), rows, n);
 		}
-		/* the cost per row, above an unchanged frame's, from the moved frames: each move redraws the
-		 * whole screen once. Drawn and pointer frames add the blitter's dirty ranges and the sprite
-		 * lines, whose share varies with where a frame falls against the drawing. */
-		if (srows) P(S_SP_RND, T(name[m]), T(S_SPK_ROW), c2ns(sclk > sn * unch ? sclk - sn * unch : 0, srows), T(S_SPU_NS_ROW));
+		if (have_row) P(S_SP_RND, T(name[m]), T(S_SPK_ROW), row, T(S_SPU_NS_ROW));
 		}
 		INTU(-66, [XA0] = scr);
 	}
@@ -224,7 +281,7 @@ static void sp_render(void)
 static void sp_rtg(void)
 {
 	static const char txt[] = "The quick brown fox jumps over the lazy dog 0123456789 ABCDEFGHIJ";
-	u32 wb, mid, scr, rp, w, h, bm, i, n;
+	u32 wb, mid, scr, rp, w, h, bm, i, n, g, v[REPS];
 	struct tw t;
 	head(S_SP_H_RTG);
 	if (RTGINFO[0] != 0x52544749u)                 /* RTG_MAGIC (p96/card.h) */ { notdone(S_NOT_MEASURED, S_SP_H_RTG, T(S_SP_R_NORTG)); return; }
@@ -239,37 +296,60 @@ static void sp_rtg(void)
 	if (!scr) { notdone(S_NOT_OPENED, S_SP_H_RTG, T(S_SP_R_NOSCREEN)); return; }
 	rp = scr + 84; w = R16(scr + 12); h = R16(scr + 14);
 	for (i = 0; i < 10; i++) GFX(-270);
-	n = 64; tw_start(&t);
-	for (i = 0; i < n; i++) { GFX(-342, [XA1] = rp, [XD0] = i & 255); GFX(-306, [XA1] = rp, [XD0] = 0, [XD1] = 0, [XD2] = 255, [XD3] = 255); }
-	val(S_SPI_R_FILL, c2us(tw_clk(&t) / n), S_SPU_US_OP);
-	tw_start(&t);
-	for (i = 0; i < n; i++) GFX(-552, [XA0] = rp, [XD0] = 0, [XD1] = 0, [XA1] = rp, [XD2] = 256 + (i & 1) * 8, [XD3] = 8, [XD4] = 256, [XD5] = 256, [XD6] = 0xC0);
-	val(S_SPI_R_COPY, c2us(tw_clk(&t) / n), S_SPU_US_OP);
-	n = 16; tw_start(&t);
-	for (i = 0; i < n; i++) GFX(-396, [XA1] = rp, [XD0] = 0, [XD1] = 8, [XD2] = 0, [XD3] = 0, [XD4] = w - 1, [XD5] = h - 1);
-	val(S_SPI_R_SCROLL, c2us(tw_clk(&t) / n), S_SPU_US_OP);
+	/* each operation in REPS groups of n, a group from a vertical blank; the median group is the value */
+	n = 16;
+	for (g = 0; g < REPS; g++) {
+		tof(); tw_start(&t);
+		for (i = g * n; i < (g + 1) * n; i++) { GFX(-342, [XA1] = rp, [XD0] = i & 255); GFX(-306, [XA1] = rp, [XD0] = 0, [XD1] = 0, [XD2] = 255, [XD3] = 255); }
+		v[g] = tw_clk(&t);
+	}
+	val(S_SPI_R_FILL, c2us(median(v, REPS) / n), S_SPU_US_OP);
+	for (g = 0; g < REPS; g++) {
+		tof(); tw_start(&t);
+		for (i = g * n; i < (g + 1) * n; i++) GFX(-552, [XA0] = rp, [XD0] = 0, [XD1] = 0, [XA1] = rp, [XD2] = 256 + (i & 1) * 8, [XD3] = 8, [XD4] = 256, [XD5] = 256, [XD6] = 0xC0);
+		v[g] = tw_clk(&t);
+	}
+	val(S_SPI_R_COPY, c2us(median(v, REPS) / n), S_SPU_US_OP);
+	n = 4;
+	for (g = 0; g < REPS; g++) {
+		tof(); tw_start(&t);
+		for (i = 0; i < n; i++) GFX(-396, [XA1] = rp, [XD0] = 0, [XD1] = 8, [XD2] = 0, [XD3] = 0, [XD4] = w - 1, [XD5] = h - 1);
+		v[g] = tw_clk(&t);
+	}
+	val(S_SPI_R_SCROLL, c2us(median(v, REPS) / n), S_SPU_US_OP);
 	bm = GFX(-918, [XD0] = 256, [XD1] = 256, [XD2] = 8, [XD3] = 1, [XA0] = 0);      /* AllocBitMap, BMF_CLEAR */
 	if (bm) {
-		n = 16; tw_start(&t);
-		for (i = 0; i < n; i++) GFX(-606, [XA0] = bm, [XD0] = 0, [XD1] = 0, [XA1] = rp, [XD2] = (i & 1) * 16, [XD3] = 0, [XD4] = 256, [XD5] = 256, [XD6] = 0xC0);
-		val(S_SPI_R_PLANAR, c2us(tw_clk(&t) / n), S_SPU_US_OP);
+		for (g = 0; g < REPS; g++) {
+			tof(); tw_start(&t);
+			for (i = g * n; i < (g + 1) * n; i++) GFX(-606, [XA0] = bm, [XD0] = 0, [XD1] = 0, [XA1] = rp, [XD2] = (i & 1) * 16, [XD3] = 0, [XD4] = 256, [XD5] = 256, [XD6] = 0xC0);
+			v[g] = tw_clk(&t);
+		}
+		val(S_SPI_R_PLANAR, c2us(median(v, REPS) / n), S_SPU_US_OP);
 		GFX(-228);                                   /* WaitBlit */
 		GFX(-924, [XA0] = bm);
 	}
 	GFX(-342, [XA1] = rp, [XD0] = 1);
-	n = 64; tw_start(&t);
-	for (i = 0; i < n; i++) { GFX(-240, [XA1] = rp, [XD0] = 8, [XD1] = 20 + (i & 15) * 10); GFX(-60, [XA1] = rp, [XA0] = (u32)txt, [XD0] = 64); }
-	val(S_SPI_R_TEXT, c2us(tw_clk(&t) / n), S_SPU_US_OP);
-	n = 4096; tw_start(&t);
-	for (i = 0; i < n; i++) GFX(-324, [XA1] = rp, [XD0] = i & 511, [XD1] = 300 + (i >> 9));
-	val(S_SPI_R_PIXEL, c2ns(tw_clk(&t), n), S_SPU_NS_OP);
+	n = 16;
+	for (g = 0; g < REPS; g++) {
+		tof(); tw_start(&t);
+		for (i = g * n; i < (g + 1) * n; i++) { GFX(-240, [XA1] = rp, [XD0] = 8, [XD1] = 20 + (i & 15) * 10); GFX(-60, [XA1] = rp, [XA0] = (u32)txt, [XD0] = 64); }
+		v[g] = tw_clk(&t);
+	}
+	val(S_SPI_R_TEXT, c2us(median(v, REPS) / n), S_SPU_US_OP);
+	n = 2048;
+	for (g = 0; g < REPS; g++) {
+		tof(); tw_start(&t);
+		for (i = g * n; i < (g + 1) * n; i++) GFX(-324, [XA1] = rp, [XD0] = i & 511, [XD1] = 300 + (i >> 9));
+		v[g] = tw_clk(&t);
+	}
+	val(S_SPI_R_PIXEL, c2ns(median(v, REPS), n), S_SPU_NS_OP);
 	INTU(-66, [XA0] = scr);
 }
 
 /* ---- SCSI ---- */
 static void sp_scsi(void)
 {
-	u32 io[12], buf, i, n;
+	u32 io[12], buf, i, n, v[32];
 	s32 e;
 	struct tw t;
 	head(S_SP_H_SCSI);
@@ -279,23 +359,33 @@ static void sp_scsi(void)
 	if (!scsi_open(O.unit, (u32)io, &e)) { notdone(S_NOT_OPENED, S_SP_H_SCSI, ioerr_text(e)); FreeMem(buf, 65536); return; }
 	for (n = 0; n < 2; n++) {                       /* reads, then writes of what was read */
 		if (n && !O.write) break;
-		e = 0; tw_start(&t);
+		/* 32 commands timed one by one, the median command as the value: a command that a frame's interrupt
+		 * work falls into is one of the 32 */
+		e = 0; tof();
 		for (i = 0; i < 32 && !e; i++) {
 			*(u16 *)((u8 *)io + 28) = (u16)(n ? 3 : 2); *(u32 *)((u8 *)io + 36) = 65536;
 			*(u32 *)((u8 *)io + 40) = buf; *(u32 *)((u8 *)io + 44) = i * 65536;
+			tw_start(&t);
 			e = DoIO((u32)io);
+			v[i] = tw_clk(&t);
 		}
 		if (e) notdone(n ? S_NOT_WRITTEN : S_NOT_READ, n ? S_SPI_S_WR : S_SPI_S_RD, ioerr_text(e));
-		else val(n ? S_SPI_S_WR : S_SPI_S_RD, (u32)(((u64)2048 * VIA_HZ) / (tw_clk(&t) | 1)), S_SPU_KBS);
+		else val(n ? S_SPI_S_WR : S_SPI_S_RD, (u32)(((u64)64 * VIA_HZ) / (median(v, 32) | 1)), S_SPU_KBS);
 	}
-	e = 0; tw_start(&t);
-	for (i = 0; i < 256 && !e; i++) {
-		*(u16 *)((u8 *)io + 28) = 2; *(u32 *)((u8 *)io + 36) = 512;
-		*(u32 *)((u8 *)io + 40) = buf; *(u32 *)((u8 *)io + 44) = i * 512;
-		e = DoIO((u32)io);
+	/* 512-byte reads in 8 groups of 32 commands (a command takes about 56 VIA clocks, too few to time alone),
+	 * the median group as the value */
+	e = 0; tof();
+	for (n = 0; n < 8 && !e; n++) {
+		tw_start(&t);
+		for (i = n * 32; i < (n + 1) * 32 && !e; i++) {
+			*(u16 *)((u8 *)io + 28) = 2; *(u32 *)((u8 *)io + 36) = 512;
+			*(u32 *)((u8 *)io + 40) = buf; *(u32 *)((u8 *)io + 44) = i * 512;
+			e = DoIO((u32)io);
+		}
+		v[n] = tw_clk(&t);
 	}
 	if (e) notdone(S_NOT_READ, S_SPI_S_SMALL, ioerr_text(e));
-	else val(S_SPI_S_SMALL, (u32)(((u64)256 * VIA_HZ) / (tw_clk(&t) | 1)), S_SPU_CPS);
+	else val(S_SPI_S_SMALL, (u32)(((u64)32 * VIA_HZ) / (median(v, 8) | 1)), S_SPU_CPS);
 	CloseDevice((u32)io);
 	FreeMem(buf, 65536);
 }
@@ -318,28 +408,25 @@ static void sp_paula(void)
 		R32(a) = smp; R16(a + 4) = 512; R16(a + 6) = 254; R16(a + 8) = 64;
 	}
 	for (i = 0; i < 4; i++) {
-		u32 v[3], k, t;
+		u32 v[REPS], k;
 		R8(lv) = (u8)i;
-		for (k = 0; k < 3; k++) {
+		for (k = 0; k < REPS; k++) {
 			/* the loop's count without sound just before each window with it: other interrupt work
 			 * (a redraw, the Mac.card shadow copy) changes over the set */
-			idle = spin(8 * SPAN);
+			tof();
+			idle = spin(20 * FRAME);
 			R16(0xDFF096) = 0x820F;
 			spin(SPAN / 2);
 			s0 = R32(sm);
-			n = spin(8 * SPAN);
+			n = spin(20 * FRAME);
 			s0 = R32(sm) - s0;
 			R16(0xDFF096) = 0x000F;
 			spin(SPAN / 4);
 			/* the CPU time the loop lost, per output sample the mixer made meanwhile (the sound
 			 * chip takes samples at its own pace, which the time base need not share) */
-			v[k] = idle > n && s0 ? c2ns((u32)(((u64)8 * SPAN * (idle - n)) / idle), s0) : 0;
+			v[k] = idle > n && s0 ? c2ns((u32)(((u64)20 * FRAME * (idle - n)) / idle), s0) : 0;
 		}
-		/* the median of three */
-		if (v[0] > v[1]) { t = v[0]; v[0] = v[1]; v[1] = t; }
-		if (v[1] > v[2]) { t = v[1]; v[1] = v[2]; v[2] = t; }
-		if (v[0] > v[1]) { t = v[0]; v[0] = v[1]; v[1] = t; }
-		val2(S_SPI_PAULA, lname[i], v[1], S_SPU_NS_SMP);
+		val2(S_SPI_PAULA, lname[i], median(v, REPS), S_SPU_NS_SMP);
 	}
 	for (c = 0; c < 4; c++) R16(0xDFF0A8 + 16 * c) = 0;
 	R8(lv) = keep;
@@ -348,23 +435,41 @@ static void sp_paula(void)
 }
 
 /* ---- Workbench ---- */
-static u32 wb_task, in_task;
-static int waiting(u32 t) { return !t || R8(t + 15) == 4; }
-/* VIA clocks until the Workbench and input.device tasks have waited for 50 ms together (this task at a
- * lower priority runs only while they wait or lie lower); 0 after max clocks */
-static u32 nwins(u32 scr) { u32 k = 0, x; Forbid(); for (x = R32(scr + 4); x; x = R32(x)) k++; Permit(); return k; }
-static u32 settle(const struct tw *w, u32 max, u32 scr, u32 nwin)
+static u32 wb_task;
+/* Busy time: this task polls the clock at a priority below the Workbench's, so it runs only while no task above
+ * it is ready. A step of GAP clocks or more between two polls is time that an interrupt's work or another task
+ * took (the VIA1 tick alone takes about 15 clocks, "Tick cost"); shorter steps are idle time. A step of WORK
+ * clocks (1 ms) or more belongs to the operation measured; the vertical blank's servers and the tasks they wake
+ * on an idle Workbench stay below it. The operation ends at the last such step before a span without one; its
+ * busy time is the time up to there less the idle time.
+ * Idle time is left out because Intuition waits for the vertical blank inside the operations: SetWindowPointerA
+ * (Kickstart 40.063 intuition.library LVO -816, ROM $FCF90E) calls graphics.library WaitTOF at $FE120A before
+ * it frees the previous pointer, which Workbench reaches once per drawer opening. The wait lasts up to one frame
+ * (312 lines, 20 ms) by where in the frame the operation started. */
+#define GAP 60u
+#define WORK 783u
+struct bz { struct tw w; u32 last, idle, end, busy; };
+static void bz_start(struct bz *b) { tw_start(&b->w); b->last = b->idle = b->end = b->busy = 0; }
+static u32 bz_poll(struct bz *b)                     /* VIA clocks since bz_start */
 {
-	u32 quiet = 0, since = 0, now;
+	u32 now = tw_clk(&b->w), d = now - b->last;
+	b->last = now;
+	if (d < GAP) b->idle += d;
+	else if (d >= WORK) { b->end = now; b->busy = now - b->idle; }
+	return now;
+}
+/* polls until span clocks have passed without a step of WORK clocks; the busy time up to the last one (1 when
+ * there was none); 0 after max clocks */
+static u32 bz_quiet(struct bz *b, u32 span, u32 max)
+{
 	for (;;) {
-		now = tw_clk(w);
+		u32 now = bz_poll(b);
+		if (now - b->end >= span) return b->busy ? b->busy : 1;
 		if (now > max) return 0;
-		if (waiting(wb_task) && waiting(in_task) && (!scr || nwins(scr) == nwin)) {
-			if (!quiet) { quiet = 1; since = now; }
-			else if (now - since >= SPAN) return since ? since : 1;
-		} else quiet = 0;
 	}
 }
+static int calm(u32 span, u32 max) { struct bz b; bz_start(&b); return bz_quiet(&b, span, max) != 0; }
+static u32 nwins(u32 scr) { u32 k = 0, x; Forbid(); for (x = R32(scr + 4); x; x = R32(x)) k++; Permit(); return k; }
 static u32 newest(u32 scr, const u32 *old, u32 nold)
 {
 	u32 x, i, r = 0;
@@ -375,8 +480,8 @@ static u32 newest(u32 scr, const u32 *old, u32 nold)
 }
 static void sp_wb(void)
 {
-	u32 scr, win, x0, t, n0, old[32], k, me = FindTask(0), pri;
-	struct tw w;
+	u32 scr, win, t, old[32], k, me = FindTask(0), pri, v[REPS], nv;
+	struct bz b;
 	head(S_SP_H_WB);
 	if (!wb_task || !in_port || !IntBase) { notdone(S_NOT_MEASURED, S_SP_H_WB, T(S_SP_R_NOWB)); return; }
 	scr = INTU(-510, [XA0] = 0);
@@ -389,40 +494,55 @@ static void sp_wb(void)
 		win = INTU(-606, [XA0] = 0, [XA1] = (u32)tags);
 	}
 	if (win) {
-		n0 = nwins(scr);
-		tw_start(&w); settle(&w, 20 * VIA_HZ, scr, n0);
-		x0 = R16(win + 4);
-		ptr_at(scr, (int)x0 + 60, (int)R16(win + 6) + 4);
-		tw_start(&w); settle(&w, 5 * VIA_HZ, scr, n0);
-		tw_start(&w);
-		button(1);
-		for (k = 0; k < 32; k++) ptr_rel(3, 2, 1);
-		button(0);
-		while (R16(win + 4) == x0 && tw_clk(&w) < 10 * VIA_HZ) ;
-		t = settle(&w, 20 * VIA_HZ, scr, n0);
-		if (R16(win + 4) == x0 || !t) notdone(S_NOT_MEASURED, S_SPI_WB_DRAG, T(S_R_TIMEOUT));
-		else val(S_SPI_WB_DRAG, c2us(t) / 32, S_SPU_US_STEP);
+		/* REPS drags of 32 steps from the same place (MoveWindow -168 puts the window back) */
+		u32 x0 = R16(win + 4), y0 = R16(win + 6);
+		calm(SPAN, 20 * VIA_HZ);
+		for (nv = 0; nv < REPS; nv++) {
+			ptr_at(scr, (int)x0 + 60, (int)y0 + 4);
+			calm(SPAN, 5 * VIA_HZ);
+			tof();
+			bz_start(&b);
+			button(1);
+			for (k = 0; k < 32; k++) ptr_rel(3, 2, 1);
+			button(0);
+			while (R16(win + 4) == x0 && bz_poll(&b) < 10 * VIA_HZ) ;
+			t = R16(win + 4) != x0 ? bz_quiet(&b, SPAN, 20 * VIA_HZ) : 0;
+			if (!t) break;
+			v[nv] = t;
+			INTU(-168, [XA0] = win, [XD0] = x0 - R16(win + 4), [XD1] = y0 - R16(win + 6));
+			bz_start(&b);
+			while ((R16(win + 4) != x0 || R16(win + 6) != y0) && bz_poll(&b) < 10 * VIA_HZ) ;
+			if (R16(win + 4) != x0 || R16(win + 6) != y0 || !bz_quiet(&b, SPAN, 20 * VIA_HZ)) { nv = 0; break; }
+		}
+		if (nv < REPS) notdone(S_NOT_MEASURED, S_SPI_WB_DRAG, T(S_R_TIMEOUT));
+		else val(S_SPI_WB_DRAG, c2us(median(v, REPS)) / 32, S_SPU_US_STEP);
 		INTU(-72, [XA0] = win);
 	}
 	if (!O.icon_set) notdone(S_NOT_MEASURED, S_SPI_WB_OPEN1, T(S_SP_R_NOICON));
-	else for (k = 0; k < 2; k++) {
-		u32 nold = 0, x, d, shown;
-		Forbid(); for (x = R32(scr + 4); x && nold < 32; x = R32(x)) old[nold++] = x; Permit();
-		tw_start(&w); settle(&w, 20 * VIA_HZ, scr, nold);
-		ptr_at(scr, (int)O.icon_x, (int)O.icon_y);
-		tw_start(&w); settle(&w, 5 * VIA_HZ, scr, nold);
-		tw_start(&w);
-		button(1); button(0); button(1); button(0);
-		while (!(d = newest(scr, old, nold)) && tw_clk(&w) < 20 * VIA_HZ) ;
-		shown = tw_clk(&w);
-		t = d ? settle(&w, 60 * VIA_HZ, scr, nold + 1) : 0;
-		if (!d || !t) { notdone(S_NOT_MEASURED, k ? S_SPI_WB_OPEN2 : S_SPI_WB_OPEN1, T(S_R_TIMEOUT)); break; }
-		val(k ? S_SPI_WB_SHOWN2 : S_SPI_WB_SHOWN1, c2us(shown) / 1000, S_SPU_MS);
-		val(k ? S_SPI_WB_OPEN2 : S_SPI_WB_OPEN1, c2us(t) / 1000, S_SPU_MS);
-		ptr_at(scr, (int)R16(d + 4) + 6, (int)R16(d + 6) + 4);           /* close gadget, top left */
-		button(1); button(0);
-		tw_start(&w);
-		if (!settle(&w, 20 * VIA_HZ, scr, nold)) { notdone(S_NOT_MEASURED, S_SPI_WB_OPEN2, T(S_R_TIMEOUT)); break; }
+	else {
+		/* the first opening alone (the icons' blocks not yet in the file system's buffers), then REPS more */
+		for (k = 0, nv = 0; k < 1 + REPS; k++) {
+			u32 nold = 0, x, d;
+			Forbid(); for (x = R32(scr + 4); x && nold < 32; x = R32(x)) old[nold++] = x; Permit();
+			calm(SPAN, 20 * VIA_HZ);
+			ptr_at(scr, (int)O.icon_x, (int)O.icon_y);
+			calm(SPAN, 5 * VIA_HZ);
+			tof();
+			bz_start(&b);
+			dclick_send();
+			while (!(d = newest(scr, old, nold)) && bz_poll(&b) < 20 * VIA_HZ) ;
+			t = d ? bz_quiet(&b, SPAN, 60 * VIA_HZ) : 0;
+			dclick_wait();
+			if (!d || !t) { notdone(S_NOT_MEASURED, k ? S_SPI_WB_OPEN2 : S_SPI_WB_OPEN1, T(S_R_TIMEOUT)); break; }
+			if (!k) val(S_SPI_WB_OPEN1, c2us(t), S_SPU_US);
+			else v[nv++] = t;
+			ptr_at(scr, (int)R16(d + 4) + 6, (int)R16(d + 6) + 4);           /* close gadget, top left */
+			button(1); button(0);
+			bz_start(&b);
+			while (nwins(scr) != nold && bz_poll(&b) < 20 * VIA_HZ) ;
+			if (nwins(scr) != nold || !bz_quiet(&b, SPAN, 20 * VIA_HZ)) { notdone(S_NOT_MEASURED, S_SPI_WB_OPEN2, T(S_R_TIMEOUT)); break; }
+		}
+		if (nv == REPS) val(S_SPI_WB_OPEN2, c2us(median(v, REPS)), S_SPU_US);
 	}
 	EXEC(-300, [RA1] = me, [RD0] = pri);
 	INTU(-516, [XA0] = 0, [XA1] = scr);
@@ -455,13 +575,18 @@ static u32 vbr0_run(u32 n)
 static void sp_vbr0(void)
 {
 	u16 keep = sv_set;
-	u32 n = 1000;
+	u32 n = 1000, r, cia[REPS], cus[REPS];
 	head(S_SP_H_VBR0);
-	Forbid();
-	sv_set = 0x2700; sv(vbr0_run, n); sv_set = keep;
-	Permit();
-	val(S_SPI_V_CIA, c2ns(vres[1] > vres[0] ? vres[1] - vres[0] : 0, n), S_SPU_NS_R);
-	val(S_SPI_V_CUS, c2ns(vres[2] > vres[0] ? vres[2] - vres[0] : 0, n), S_SPU_NS_R);
+	for (r = 0; r < REPS; r++) {
+		tof();
+		Forbid();
+		sv_set = 0x2700; sv(vbr0_run, n); sv_set = keep;
+		Permit();
+		cia[r] = vres[1] > vres[0] ? vres[1] - vres[0] : 0;
+		cus[r] = vres[2] > vres[0] ? vres[2] - vres[0] : 0;
+	}
+	val(S_SPI_V_CIA, c2ns(median(cia, REPS), n), S_SPU_NS_R);
+	val(S_SPI_V_CUS, c2ns(median(cus, REPS), n), S_SPU_NS_R);
 }
 
 static void mark(int id) { if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(T(id)); }
@@ -481,10 +606,23 @@ void set_speed(void)
 	P(S_SP_TITLE);
 	tick_p = (volatile u32 *)dx_addr(D_TICKS);
 	if (!tick_p) { notdone(S_NOT_RUN, S_SET_SPEED, T(S_R_NODIAG)); mark(S_SP_CON_DONE); return; }
-	/* the Workbench up and quiet first: its start would otherwise run through the measurements */
+	/* Before the first measurement, so that no other task's disk work falls into one:
+	 * - the Workbench up: its start would otherwise run through the measurements;
+	 * - the process "Boot log" of a development build ended: it rewrites S:Boot.log every 2 s while the console
+	 *   text grows, until 10 s after the Workbench exists (cart/bootlog.c bootlog_proc; at most 180 s);
+	 * - the file system's changed blocks written: ACTION_FLUSH (dos/dosextens.h: 27) to the handler of SYS:
+	 *   (dos.library DeviceProc -174, DoPkt -240);
+	 * - half a second without work of another task (bz_quiet), this task below the Workbench's priority. */
 	for (k = 0; k < 60 && !(wb_task = FindTask((u32)T(S_SP_WBTASK))); k++) Delay(50);
-	in_task = FindTask((u32)T(S_DEV_INPUT));
-	if (wb_task) { struct tw w; tw_start(&w); settle(&w, 30 * VIA_HZ, 0, 0); }
+	for (k = 0; k < 200 && FindTask((u32)T(S_SP_BLOGTASK)); k++) Delay(50);
+	k = DOS(-174, [RD1] = (u32)T(S_SP_SYS));
+	if (k) lcx(DOSBase, -240, (u32[14]){ [XD1] = k, [XD2] = 27 });
+	{
+		u32 me = FindTask(0), pri = (u32)(s32)(s8)R8(me + 9);
+		EXEC(-300, [RA1] = me, [RD0] = (u32)-5);       /* SetTaskPri */
+		calm(10 * SPAN, 30 * VIA_HZ);
+		EXEC(-300, [RA1] = me, [RD0] = pri);
+	}
 	in_open();
 	if (part(S_SP_H_TICK)) sp_tick();
 	if (part(S_SP_H_TRAP)) sp_writes();
