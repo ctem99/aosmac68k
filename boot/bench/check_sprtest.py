@@ -7,7 +7,8 @@ first examples; exit status 1 on a mismatch.
 
 The model follows the rules of the Amiga Hardware Reference Manual ("Sprite Hardware", "Interactions
 Among Playfields and Sprites", "Collision Detection", "Dual-Playfield Mode") and the AGA additions
-(BPLCON4 ESPRM/OSPRM, FMODE sprite width): it is written apart from cart/sprite.c on purpose."""
+(BPLCON4 ESPRM/OSPRM, FMODE sprite width): it is written apart from cart/sprite.c on purpose. Sprite
+positions are display pixels: the program writes HSTART $80 + x (HRM "Horizontal Position")."""
 import sys
 
 S16 = ([0xF0F0], [0x0FF0])

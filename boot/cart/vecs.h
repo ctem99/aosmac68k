@@ -41,7 +41,8 @@ int spr_dma(int y, int on);
 u32 spr_sig(int m);
 int spr_pixels(int m, const u8 *L, int w, int x0, int res, int pw, u16 con2, u16 con4, u16 clx, u16 clx2,
                int dpf, u8 bplam, int col, u16 *px, u8 *pc, int max);
-void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2);
+void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2, int step);
+int spr_ecs_shres(int m, u8 *L, int w, int x0, u16 con2, u16 clx, int col, u16 *px, u8 *pc, int max);
 extern volatile u32 dr_lo[], dr_hi[];
 extern volatile int dr_n;
 void chip_init(void);

@@ -276,6 +276,17 @@ out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
 	$(PY) bench/mkhunk.py out/sprtest.bin $@
 .PHONY: sprtest
 
+# bench/shrtest: super-hires test (ECS Denise colour registers, sprites, border, plane limits; AGA 8
+# planes and 35 ns sprites); expected pixels in bench/check_shrtest.py
+shrtest: out/shrtest
+out/shrtest: bench/shrtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/shrtest.c -o out/shrtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/shrtest.elf out/shrtest.o
+	$(CHKAI) out/shrtest.elf
+	$(OBJCOPY) -O binary out/shrtest.elf out/shrtest.bin
+	$(PY) bench/mkhunk.py out/shrtest.bin $@
+.PHONY: shrtest
+
 # bench/hwprobe: hardware probe and monitor (docs/diagnostics.md "Hardware probe"); several C files linked at 0,
 # one HUNK_CODE with RELOC32 (p96/elf2hunk.py). -fno-auto-inc-dec: m68k-elf-gcc 16.2 -O2 miscompiles
 # "move.b (a0)+,0(a0,a5.l)" byte copies (net/chkautoinc.py checks the output).

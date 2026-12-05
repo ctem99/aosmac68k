@@ -4,7 +4,9 @@
  * puts_, RTGINFO[9] hex at $F7F100, cart/vecs.c) once the phase is on the screen, then the CLXDAT
  * values, and gives the display back at the end. bench/check_sprtest.py has the expected pixels.
  * Display: lores 320 x 256, DIW $2C81-$2CC1, DDF $38-$D0, 4 planes. A sprite at display (x, y) has
- * HSTART $81 + x and VSTART $2C + y. Shape S (16 pixels): pixels 0-3 colour 1, 4-7 colour 2, 8-11
+ * HSTART $80 + x and VSTART $2C + y: it is shown one lores pixel right of the display window position
+ * of its HSTART (HRM "Sprite Hardware", "Horizontal Position": the window starts at sprite pixel 64,
+ * the value $40 of SPRxPOS bits 7-0). Shape S (16 pixels): pixels 0-3 colour 1, 4-7 colour 2, 8-11
  * colour 3, 12-15 transparent (DATA $F0F0, DATB $0FF0).
  *   1. Single playfield (plane value 5 in 8-pixel stripes at odd x / 8, else 0), sprite DMA: S at
  *      x 16, 24, 56, 96, 60, 136 (sprites 0-5), attached pair 6/7 at x 176 with the pixel values
@@ -114,7 +116,7 @@ static void draw(u8 *pl, int ph)
  * per line: 1 = 16 pixels, 2 = 32), attach bit; returns the end */
 static u16 *spr_list(u16 *p, int ww, int x, const int *ys, int n, int h, const u16 *a, const u16 *b, int att)
 {
-	int i, l, k, hs = 0x81 + x;
+	int i, l, k, hs = 0x80 + x;
 	for (i = 0; i < n; i++) {
 		int vs = 0x2C + ys[i], ve = vs + h;
 		*p++ = (u16)((vs & 0xFF) << 8 | ((hs >> 1) & 0xFF)); for (k = 1; k < ww; k++) *p++ = 0;
@@ -220,16 +222,16 @@ __attribute__((section(".text.entry"))) int _start(void)
 	c = cop_head(cop, pl, 0x4200, 0, 0x0024, 0, 0x0011, sp);
 	c = cop_col12(c);
 	c = cop_wait(c, 0x2C + 40);
-	*c++ = 0x158; *c++ = (u16)(((0x81 + 100) >> 1) & 0xFF);
-	*c++ = 0x15A; *c++ = (u16)((0x81 + 100) & 1);
+	*c++ = 0x158; *c++ = (u16)(((0x80 + 100) >> 1) & 0xFF);
+	*c++ = 0x15A; *c++ = (u16)((0x80 + 100) & 1);
 	*c++ = 0x15E; *c++ = 0x0FF0;
 	*c++ = 0x15C; *c++ = 0xF0F0;
 	c = cop_wait(c, 0x2C + 60);
-	*c++ = 0x15A; *c++ = (u16)((0x81 + 100) & 1);
+	*c++ = 0x15A; *c++ = (u16)((0x80 + 100) & 1);
 	cop_end(c);
 	CUST(0x096) = 0x0020;                                                   /* SPREN off */
-	CUST(0x168) = (u16)(((0x81 + 200) >> 1) & 0xFF);
-	CUST(0x16A) = (u16)((0x81 + 200) & 1);
+	CUST(0x168) = (u16)(((0x80 + 200) >> 1) & 0xFF);
+	CUST(0x16A) = (u16)((0x80 + 200) & 1);
 	CUST(0x16E) = 0x0FF0;
 	CUST(0x16C) = 0xF0F0;
 	show(gfx, dos, cop, 2);
