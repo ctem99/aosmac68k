@@ -22,12 +22,12 @@ Renderer, hires HAM8, unchanged: 7683 us per render
 Renderer, hires HAM8, redrawn row: 483211 ns per row
 Renderer, lores EHB, unchanged: 4007 us per render
 Renderer, lores EHB, redrawn row: 109363 ns per row
-Mac.card fill 256 x 256: 1945 us per operation
-Mac.card copy 256 x 256: 1949 us per operation
-Mac.card screen scroll: 8406 us per operation
-Mac.card planar 256 x 256: 62963 us per operation
-Mac.card text 64 characters: 842 us per operation
-Mac.card pixel: 4835 ns per operation
+Mac.card fill 256 x 256: 1376 us per operation
+Mac.card copy 256 x 256: 1644 us per operation
+Mac.card screen scroll: 6210 us per operation
+Mac.card planar 256 x 256: 23905 us per operation
+Mac.card text 64 characters: 841 us per operation
+Mac.card pixel: 4837 ns per operation
 SCSI read 64 KB: 61348 KB/s
 SCSI write 64 KB: 65769 KB/s
 SCSI read 512 bytes: 12783 commands per second
@@ -35,10 +35,10 @@ Paula mixer, Disabled: 830 ns per sample
 Paula mixer, Minimum: 3073 ns per sample
 Paula mixer, Standard: 5303 ns per sample
 Paula mixer, Maximum: 6721 ns per sample
-Workbench window drag: 1152 us per step
-Workbench drawer shown, first opening: 85 ms
-Workbench drawer opened, first opening: 85 ms
-Workbench drawer shown, second opening: 82 ms
-Workbench drawer opened, second opening: 82 ms
+Workbench window drag: 1160 us per step
+Workbench drawer shown, first opening: 75 ms
+Workbench drawer opened, first opening: 75 ms
+Workbench drawer shown, second opening: 63 ms
+Workbench drawer opened, second opening: 63 ms
 CIA-A PRA read: 6419 ns per read
 VHPOSR read: 7530 ns per read

@@ -25,6 +25,7 @@ extern void cb_SetSwitch(void), cb_SetColorArray(void), cb_SetGC(void), cb_SetPa
 	cb_CalcMem(void), cb_GetCompat(void), cb_ResolvePC(void), cb_GetPC(void), cb_nop(void), cb_zero(void),
 	cb_AllocCardMem(void);
 extern void *acm_orig;                   /* card.S: rtg.library's AllocCardMem under cb_AllocCardMem */
+extern void cb_FillRect(void), cb_BlitRect(void), cb_BlitPlanar2Chunky(void);
 
 #define DAFB_RESET (*(volatile u32 *)0xF9800200)
 #define DAFB_LUT   (*(volatile u8 *)0xF9800213)
@@ -183,6 +184,10 @@ int init_card(struct BoardInfo *bi)
 	bi->GetVSyncState = cb_zero;
 	bi->SetDPMSLevel = cb_nop;
 	bi->ResetChip = cb_nop;
+	/* drawing: rtg.library has put its CPU routines into both entries of each pair before InitCard */
+	bi->blit[BLIT_FillRect] = cb_FillRect;
+	bi->blit[BLIT_BlitRect] = cb_BlitRect;
+	bi->blit[BLIT_BlitPlanar2Chunky] = cb_BlitPlanar2Chunky;
 	/* video RAM alone: board memory chunks on 32-byte steps for the DAFB video base (card.S) */
 	if (!shadow && bi->AllocCardMem && !acm_orig) { acm_orig = bi->AllocCardMem; bi->AllocCardMem = cb_AllocCardMem; }
 
@@ -360,3 +365,325 @@ u32 calc_bpr(u32 width, u32 format)
 	if (b == bpp && width <= RTGINFO[RI_W]) return RTGINFO[RI_ROW];
 	return (width * b + 15) & ~15u;
 }
+
+/* ---- drawing: FillRect, BlitRect and BlitPlanar2Chunky (boardinfo.h; docs/p96.md "Drawing"). The board
+ * has no blitter, so these are CPU routines like rtg.library's own, which move one long per three
+ * instructions and build each chunky pixel bit by bit from the planes (TB profile of HWProbe SPEED
+ * MACCARD). Fills and copies go by unrolled long moves, planar to chunky by a table per plane that turns
+ * one plane byte into eight pixel bits. card.S hands over the caller's registers d0-d7/a0-a6 as struct
+ * regs. The cases left out (formats other than 8-bit CLUT, a plane mask other than $FF in a fill or
+ * copy, a minterm other than copy) return -1, and card.S passes the call unchanged to the *Default entry
+ * rtg.library put into the BoardInfo. */
+struct regs { u32 d[8]; void *a[7]; };
+struct RenderInfo { u8 *Memory; s16 BytesPerRow; s16 pad; u32 RGBFormat; };          /* boardinfo.h */
+struct PlanarBM { u16 BytesPerRow, Rows; u8 Flags, Depth; u16 pad; u8 *Planes[8]; };   /* graphics/gfx.h */
+#define BLIT_COPY 0x0C           /* BlitPlanar2Chunky minterm "destination = source" (B and C channels) */
+typedef int s32;
+#define W16(v) ((s32)(s16)(v))
+
+/* n bytes of the pen v (in all four bytes), long writes in between */
+static void fill_row(u8 *d, u32 n, u32 v)
+{
+	u32 *l, k;
+	while (((u32)d & 3) && n) { *d++ = (u8)v; n--; }
+	l = (u32 *)d;
+	for (k = n >> 4; k; k--) { l[0] = v; l[1] = v; l[2] = v; l[3] = v; l += 4; }
+	for (k = (n >> 2) & 3; k; k--) *l++ = v;
+	d = (u8 *)l;
+	for (n &= 3; n; n--) *d++ = (u8)v;
+}
+
+/* n bytes from s to d upwards; the destination aligned for long moves (the 68040 reads a misaligned
+ * source long in two bus cycles) */
+static void copy_up(u8 *d, const u8 *s, u32 n)
+{
+	u32 *l, k;
+	const u32 *m;
+	while (((u32)d & 3) && n) { *d++ = *s++; n--; }
+	l = (u32 *)d; m = (const u32 *)s;
+	for (k = n >> 4; k; k--) { l[0] = m[0]; l[1] = m[1]; l[2] = m[2]; l[3] = m[3]; l += 4; m += 4; }
+	for (k = (n >> 2) & 3; k; k--) *l++ = *m++;
+	d = (u8 *)l; s = (const u8 *)m;
+	for (n &= 3; n; n--) *d++ = *s++;
+}
+
+/* the same downwards from the ends: d and s point behind the last byte */
+static void copy_down(u8 *d, const u8 *s, u32 n)
+{
+	u32 *l, k;
+	const u32 *m;
+	while (((u32)d & 3) && n) { *--d = *--s; n--; }
+	l = (u32 *)d; m = (const u32 *)s;
+	for (k = n >> 4; k; k--) { l -= 4; m -= 4; l[3] = m[3]; l[2] = m[2]; l[1] = m[1]; l[0] = m[0]; }
+	for (k = (n >> 2) & 3; k; k--) *--l = *--m;
+	d = (u8 *)l; s = (const u8 *)m;
+	for (n &= 3; n; n--) *--d = *--s;
+}
+
+#ifdef CHECK                             /* the routines below under other names, compared in the test build */
+#define fill_rect fill_rect_
+#define blit_rect blit_rect_
+#define blit_p2c blit_p2c_
+#endif
+
+/* a0 bi, a1 ri, d0.w x, d1.w y, d2.w width, d3.w height, d4 pen, d5.b mask, d7 format */
+int fill_rect(struct regs *r)
+{
+	struct RenderInfo *ri = r->a[1];
+	u32 pen = r->d[4] & 0xFF;
+	s32 w = W16(r->d[2]), h = W16(r->d[3]), bpr = ri->BytesPerRow;
+	u8 *row;
+	if (r->d[7] != RGBFB_CLUT || (r->d[5] & 0xFF) != 0xFF) return -1;
+	if (w <= 0 || h <= 0) return 0;
+	pen |= pen << 8; pen |= pen << 16;
+	row = ri->Memory + W16(r->d[1]) * bpr + W16(r->d[0]);
+	for (; h; h--, row += bpr) fill_row(row, (u32)w, pen);
+	return 0;
+}
+
+/* a0 bi, a1 ri, d0.w srcx, d1.w srcy, d2.w dstx, d3.w dsty, d4.w width, d5.w height, d6.b mask,
+ * d7 format: a copy inside one bitmap. Rows go from the bottom when the copy moves down; on the same
+ * rows a copy to the right runs from the row ends. Two different rows of the rectangle never overlap
+ * in memory, since both lie inside one row's BytesPerRow. */
+int blit_rect(struct regs *r)
+{
+	struct RenderInfo *ri = r->a[1];
+	s32 sx = W16(r->d[0]), sy = W16(r->d[1]), dx = W16(r->d[2]), dy = W16(r->d[3]);
+	s32 w = W16(r->d[4]), h = W16(r->d[5]), bpr = ri->BytesPerRow;
+	u32 n = (u32)w;
+	u8 *s, *d;
+	if (r->d[7] != RGBFB_CLUT || (r->d[6] & 0xFF) != 0xFF) return -1;
+	if (w <= 0 || h <= 0) return 0;
+	s = ri->Memory + sy * bpr + sx;
+	d = ri->Memory + dy * bpr + dx;
+	if (dy > sy) {
+		s += (h - 1) * bpr; d += (h - 1) * bpr;
+		for (; h; h--, s -= bpr, d -= bpr) copy_up(d, s, n);
+	} else if (dy == sy && dx > sx) {
+		for (; h; h--, s += bpr, d += bpr) copy_down(d + n, s + n, n);
+	} else {
+		for (; h; h--, s += bpr, d += bpr) copy_up(d, s, n);
+	}
+	return 0;
+}
+
+/* expand[p][b]: the plane byte b (bit 7 = leftmost pixel) as eight pixel bytes with bit p set or clear,
+ * as two longs; 16 KB, allocated at the first planar blit */
+static u32 (*expand)[256][2];
+
+struct plane { const u8 *src; const u32 (*tab)[2]; };
+
+/* the rows of a planar blit: pixel values from np planes ORed onto the bits of the all-ones planes;
+ * off: the bit of the first pixel in its plane byte (each plane byte is then taken from two) */
+static inline __attribute__((always_inline)) void p2c_rows(struct plane *pl, u32 np, u32 ones, u32 m, u32 off,
+	s32 sbpr, u8 *drow, s32 bpr, s32 w, s32 h)
+{
+	for (; h; h--, drow += bpr) {
+		u8 *d = drow;
+		s32 x, i;
+		u32 j, k;
+		for (x = 0, j = 0; x < w; x += 8, j++) {
+			u32 a = ones, b = ones, c = 0;
+			for (k = 0; k < np; k++) {
+				if (off) {
+					c = (u32)(*(const u16 *)(pl[k].src + j) >> (8 - off)) & 0xFF;
+					a |= pl[k].tab[c][0];
+					b |= pl[k].tab[c][1];
+				} else                           /* c keeps bits 8-31 clear */
+					__asm__("move.b (%3,%4.l),%2\n\tor.l (%5,%2.l*8),%0\n\tor.l 4(%5,%2.l*8),%1"
+					        : "+d" (a), "+d" (b), "+d" (c) : "a" (pl[k].src), "d" (j), "a" (pl[k].tab));
+			}
+			if (w - x >= 8) {
+				if (m != 0xFFFFFFFFu) { a = (a & m) | (((u32 *)d)[0] & ~m); b = (b & m) | (((u32 *)d)[1] & ~m); }
+				((u32 *)d)[0] = a; ((u32 *)d)[1] = b; d += 8;
+			} else
+				for (i = 0; i < w - x; i++, a = a << 8 | b >> 24, b <<= 8, d++) *d = (u8)(((a >> 24) & m) | (*d & ~m));
+		}
+		for (k = 0; k < np; k++) pl[k].src += sbpr;
+	}
+}
+
+/* a0 bi, a1 planar BitMap, a2 ri, d0.w srcx, d1.w srcy, d2.w dstx, d3.w dsty, d4.w width, d5.w height,
+ * d6.b minterm, d7.b mask: the copy minterm onto an 8-bit bitmap; pixel bits outside the plane mask keep
+ * their value (Workbench icons come with mask 3, for example). Plane i gives bit i of the pixel; a plane
+ * pointer 0 gives 0 and $FFFFFFFF gives 1 (P96_Driver_Development, BlitPlanar2Chunky), planes from the bitmap's
+ * depth on give 0. A plane byte off a byte boundary is read as a word (the 68040 reads it misaligned). */
+int blit_p2c(struct regs *r)
+{
+	struct PlanarBM *bm = r->a[1];
+	struct RenderInfo *ri = r->a[2];
+	struct plane pl[8];
+	u32 depth = bm->Depth > 8 ? 8 : bm->Depth, p, np = 0, ones = 0, off = (u32)r->d[0] & 7;
+	u32 m = (r->d[7] & 0xFF) * 0x01010101u;
+	s32 sx = W16(r->d[0]), sy = W16(r->d[1]), w = W16(r->d[4]), h = W16(r->d[5]);
+	s32 bpr = ri->BytesPerRow, sbpr = bm->BytesPerRow;
+	u8 *drow;
+	if ((r->d[6] & 0xFF) != BLIT_COPY || ri->RGBFormat != RGBFB_CLUT) return -1;
+	if (w <= 0 || h <= 0) return 0;
+	if (!expand) {                       /* under Forbid: no other task draws with half a table */
+		u32 b, i, (*t)[256][2];
+		exec_forbid();
+		if (!expand && (t = exec_alloc(sizeof *expand * 8))) {
+			for (p = 0; p < 8; p++)
+				for (b = 0; b < 256; b++) {
+					t[p][b][0] = t[p][b][1] = 0;
+					for (i = 0; i < 8; i++)
+						if (b & (0x80u >> i)) t[p][b][i >> 2] |= 1u << (24 - 8 * (i & 3) + p);
+				}
+			expand = t;
+		}
+		exec_permit();
+		if (!expand) return -1;
+	}
+	for (p = 0; p < depth; p++) {
+		u32 a = (u32)bm->Planes[p];
+		if (a == 0xFFFFFFFFu) ones |= 0x01010101u << p;
+		else if (a) { pl[np].src = (const u8 *)a + sy * sbpr + (sx >> 3); pl[np++].tab = expand[p]; }
+	}
+	drow = ri->Memory + W16(r->d[3]) * bpr + W16(r->d[2]);
+	if (off) p2c_rows(pl, np, ones, m, off, sbpr, drow, bpr, w, h);
+	else p2c_rows(pl, np, ones, m, 0, sbpr, drow, bpr, w, h);
+	return 0;
+}
+
+#ifdef CHECK
+/* Test build (make CHECK=1, docs/p96.md): every drawing call also runs rtg.library's routine on the same
+ * rectangle, and the two results are compared. The serial log gets the differences, call counts (own
+ * routine / all), source offsets off a byte boundary, and the deepest stack use of either routine.
+ * The first planar blits run once more from 1..7 source pixels further and once with plane mask $0F;
+ * the real call then draws over them. Those extra runs need 4 KB of free stack (IPrefs draws with
+ * less than 300 bytes left). */
+#undef fill_rect
+#undef blit_rect
+#undef blit_p2c
+extern void call_regs(void *fn, struct regs *r);   /* card.S: fn with the registers of r */
+#define CHK_SIZE (2u << 20)
+static u8 *chk0, *chk1;
+static u32 chk_n[3], chk_own[3], chk_bad, chk_off, chk_depth[3][2];
+
+static void rect_io(u8 *buf, u8 *mem, s32 bpr, s32 nb, s32 h, int out)
+{
+	s32 i, y;
+	for (y = 0; y < h; y++, mem += bpr, buf += nb)
+		for (i = 0; i < nb; i++) { if (out) buf[i] = mem[i]; else mem[i] = buf[i]; }
+}
+
+/* free stack of the running task below p: ExecBase->ThisTask (276), tc_SPLower (58) */
+static u8 *stack_lower(void) { return *(u8 **)(*(u8 **)(*(u8 **)4 + 276) + 58); }
+
+/* stack use of a call made below top: up to 1 KB of free stack painted before, the deepest overwritten
+ * byte after (interrupts run on the supervisor stack) */
+static u8 *paint(u8 *top)
+{
+	u8 *lower = stack_lower() + 16, *p = top - 1024 > lower ? top - 1024 : lower < top ? lower : top, *q;
+	for (q = p; q < top; q++) *q = 0xA5;
+	return p;
+}
+
+static void painted(u8 *top, u8 *p, int op, int own)
+{
+	while (p < top && *p == 0xA5) p++;
+	if ((u32)(top - p) > chk_depth[op][own]) {
+		chk_depth[op][own] = (u32)(top - p);
+		dbg(own ? "[Mac.card] CHECK stack own op " : "[Mac.card] CHECK stack rtg op "); dbgx((u32)op);
+		dbg(" "); dbgx((u32)(top - p)); dbg("\n");
+	}
+}
+
+static void log_regs(const char *s, int op, struct regs *r)
+{
+	int i;
+	dbg(s); dbgx((u32)op); dbg(" d0-d7 ");
+	for (i = 0; i < 8; i++) { dbgx(r->d[i]); dbg(" "); }
+	dbg("\n");
+}
+
+static int check(int op, int (*own)(struct regs *), void *dflt, struct regs *r, u8 *mem, s32 bpr, s32 nb, s32 h)
+{
+	s32 i, n = nb * h;
+	u8 *top = (u8 *)&i - 128, *p;
+	int res;
+	if (!chk0) { chk0 = exec_alloc(CHK_SIZE); chk1 = exec_alloc(CHK_SIZE); }
+	chk_n[op]++;
+	if (nb <= 0 || h <= 0 || !chk0 || !chk1 || (u32)n > CHK_SIZE) return own(r);
+	rect_io(chk0, mem, bpr, nb, h, 1);
+	p = paint(top);
+	call_regs(dflt, r);
+	painted(top, p, op, 0);
+	rect_io(chk1, mem, bpr, nb, h, 1);
+	rect_io(chk0, mem, bpr, nb, h, 0);
+	p = paint(top);
+	res = own(r);
+	painted(top, p, op, 1);
+	if (res < 0) {                       /* rtg.library's picture stays */
+		rect_io(chk1, mem, bpr, nb, h, 0);
+		if (chk_n[op] - chk_own[op] <= 8) log_regs("[Mac.card] CHECK left to rtg.library: op ", op, r);
+		return 0;
+	}
+	chk_own[op]++;
+	rect_io(chk0, mem, bpr, nb, h, 1);
+	for (i = 0; i < n && chk0[i] == chk1[i]; i++) ;
+	if (i < n && chk_bad++ < 40) {
+		dbg("[Mac.card] CHECK diff at "); dbgx((u32)i); dbg(" own "); dbgx(chk0[i]); dbg(" rtg "); dbgx(chk1[i]);
+		log_regs(", op ", op, r);
+	}
+	if (!((chk_n[0] + chk_n[1] + chk_n[2]) & 63)) {
+		dbg("[Mac.card] CHECK calls fill "); dbgx(chk_own[0]); dbg("/"); dbgx(chk_n[0]); dbg(" copy "); dbgx(chk_own[1]);
+		dbg("/"); dbgx(chk_n[1]); dbg(" p2c "); dbgx(chk_own[2]); dbg("/"); dbgx(chk_n[2]); dbg(" off "); dbgx(chk_off);
+		dbg(" diffs "); dbgx(chk_bad); dbg("\n");
+	}
+	return 0;
+}
+
+int fill_rect(struct regs *r)
+{
+	struct BoardInfo *bi = r->a[0];
+	struct RenderInfo *ri = r->a[1];
+	s32 bpr = ri->BytesPerRow;
+	return check(0, fill_rect_, bi->blit[BLIT_FillRect + 1], r, ri->Memory + W16(r->d[1]) * bpr + W16(r->d[0]),
+	             bpr, W16(r->d[2]), W16(r->d[3]));
+}
+
+int blit_rect(struct regs *r)
+{
+	struct BoardInfo *bi = r->a[0];
+	struct RenderInfo *ri = r->a[1];
+	s32 bpr = ri->BytesPerRow;
+	return check(1, blit_rect_, bi->blit[BLIT_BlitRect + 1], r, ri->Memory + W16(r->d[3]) * bpr + W16(r->d[2]),
+	             bpr, W16(r->d[4]), W16(r->d[5]));
+}
+
+/* the extra runs of a planar blit, in a frame of their own: the console draws with little stack left */
+static __attribute__((noinline)) void p2c_extra(struct regs *r)
+{
+	struct BoardInfo *bi = r->a[0];
+	struct RenderInfo *ri = r->a[2];
+	struct regs v;
+	s32 bpr = ri->BytesPerRow;
+	u32 k, i;
+	for (k = 0; k < 8; k++) {
+		for (i = 0; i < 8; i++) v.d[i] = r->d[i];
+		for (i = 0; i < 7; i++) v.a[i] = r->a[i];
+		if (k) {
+			v.d[0] = (r->d[0] & 0xFFFF0000u) | (u16)(W16(r->d[0]) + (s32)k);
+			v.d[4] = (u16)(W16(r->d[4]) - (s32)k);
+			chk_off++;
+		} else
+			v.d[7] = 0x0F;
+		check(2, blit_p2c_, bi->blit[BLIT_BlitPlanar2Chunky + 1], &v, ri->Memory + W16(v.d[3]) * bpr + W16(v.d[2]),
+		      bpr, W16(v.d[4]), W16(v.d[5]));
+	}
+}
+
+int blit_p2c(struct regs *r)
+{
+	static u32 extra;
+	struct BoardInfo *bi = r->a[0];
+	struct RenderInfo *ri = r->a[2];
+	s32 bpr = ri->BytesPerRow;
+	if (r->d[0] & 7) chk_off++;
+	if (extra < 64 && W16(r->d[4]) > 8 && (u8 *)&bpr - stack_lower() > 4096) { extra++; p2c_extra(r); }
+	return check(2, blit_p2c_, bi->blit[BLIT_BlitPlanar2Chunky + 1], r, ri->Memory + W16(r->d[3]) * bpr + W16(r->d[2]),
+	             bpr, W16(r->d[4]), W16(r->d[5]));
+}
+#endif

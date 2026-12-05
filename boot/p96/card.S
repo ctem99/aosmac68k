@@ -129,6 +129,40 @@ cb_CalcBPR:				/* a0 bi, d0.w width, d7 format -> d0.w bytes per row */
 	addq.l	#8, %sp
 	movem.l	(%sp)+, %d1/%a0-%a1
 	rts
+/* FillRect, BlitRect, BlitPlanar2Chunky: card.c gets the caller's registers d0-d7/a0-a6 as one block
+ * and returns -1 for a case it leaves to rtg.library's routine, which then runs with the registers
+ * unchanged. All registers are kept. */
+	.globl	cb_FillRect, cb_BlitRect, cb_BlitPlanar2Chunky
+	.macro	DRAW name, func, dflt
+\name:
+	movem.l	%d0-%d7/%a0-%a6, -(%sp)
+	move.l	%sp, -(%sp)
+	jbsr	\func
+	addq.l	#4, %sp
+	tst.l	%d0
+	movem.l	(%sp)+, %d0-%d7/%a0-%a6	/* movem keeps the condition codes */
+	bmi.s	1f
+	rts
+1:	move.l	\dflt(%a0), -(%sp)
+	rts
+	.endm
+	DRAW	cb_FillRect, fill_rect, BI_FillRectDefault
+	DRAW	cb_BlitRect, blit_rect, BI_BlitRectDefault
+	DRAW	cb_BlitPlanar2Chunky, blit_p2c, BI_BlitPlanar2ChunkyDefault
+#ifdef CHECK
+	.globl	call_regs
+call_regs:				/* void call_regs(void *fn, struct regs *r): test build (card.c) */
+	movem.l	%d2-%d7/%a2-%a6, -(%sp)
+	move.l	48(%sp), %d0
+	move.l	52(%sp), %a1
+	pea	1f(%pc)
+	move.l	%d0, -(%sp)
+	movem.l	(%a1), %d0-%d7/%a0-%a6
+	rts				/* into fn, which returns to 1: */
+1:	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	rts
+#endif
+
 /* AllocCardMem (a0 bi, d0 size, d1 force, d2 system, d3 bytes per row, a1 ModeInfo, d7 format -> d0
  * memory): rtg.library's allocator with the size rounded up to 32 bytes, so every chunk of the board
  * memory starts on a 32-byte step from the frame buffer base, the unit of the DAFB video base

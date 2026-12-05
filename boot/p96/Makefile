@@ -5,6 +5,7 @@ CFLAGS = -mcpu=68040 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-p
 O     ?= ../out/p96
 RELEASE ?=
 CFLAGS += $(if $(filter 1,$(RELEASE)),-DRELEASE)
+CFLAGS += $(if $(filter 1,$(CHECK)),-DCHECK)
 
 all: $(O)/Mac.card
 
