@@ -48,6 +48,9 @@ extern void *exec_alloc(u32 size);      /* card.S: AllocMem(size, MEMF_PUBLIC), 
 extern void exec_forbid(void), exec_permit(void);
 extern u32 exec_setfunc(void *lib, int offset, void *func);   /* card.S: SetFunction */
 extern void *exec_openlib(const char *name, u32 version);
+extern void exec_cacheclear(void);       /* card.S: CacheClearU */
+extern void cb_MaskCopy8(void), cb_MaskCopyD(void);   /* card.S: mask_copy8, mask_copyd; every register kept */
+static void patch_mask_copy(struct BoardInfo *bi);
 extern void abm_wrap(void);              /* card.S: AllocBitMap wrapper for the V40 picture.datatype */
 extern u32 abm_orig;
 static void *gfx;
@@ -193,6 +196,7 @@ int init_card(struct BoardInfo *bi)
 	bi->blit[BLIT_BlitPattern] = cb_BlitPattern;
 	bi->blit[BLIT_BlitPlanar2Chunky] = cb_BlitPlanar2Chunky;
 	bi->blit[BLIT_BlitPlanar2Direct] = cb_BlitPlanar2Direct;
+	patch_mask_copy(bi);                 /* the soft sprite's masked copy */
 	/* video RAM alone: board memory chunks on 32-byte steps for the DAFB video base (card.S) */
 	if (!shadow && bi->AllocCardMem && !acm_orig) { acm_orig = bi->AllocCardMem; bi->AllocCardMem = cb_AllocCardMem; }
 
@@ -506,6 +510,8 @@ static void copy_down(u8 *d, const u8 *s, u32 n)
 #define blit_pattern blit_pattern_
 #define blit_p2c blit_p2c_
 #define blit_p2d blit_p2d_
+#define mask_copy8 mask_copy8_
+#define mask_copyd mask_copyd_
 #endif
 
 /* a0 bi, a1 ri, d0.w x, d1.w y, d2.w width, d3.w height, d4 pen (the pixel value), d5.b mask, d7 format */
@@ -787,6 +793,174 @@ int blit_p2d(struct regs *r)
 	return 0;
 }
 
+/* ---- pointer: rtg.library 40.3945 draws its soft sprite through a masked copy, one mask bit per pixel
+ * and pass: hunk 1 + $ED1A at 8 bits (absolute calls from hunk 4 + $3792, + $93DC, + $BB04 and three
+ * more), + $EEA8 for the other formats (a conversion per source and destination format through the
+ * table at hunk 1 + $145FC, an operation per destination format through the one at + $EFB2); about
+ * 1.9 K and 2 K instructions for a 16 x 16 pointer (docs/p96.md "Pointer"). No BoardInfo entry leads
+ * there, so InitCard writes a JMP to card.S cb_MaskCopy8 and cb_MaskCopyD over the first six bytes of
+ * each when the code is the expected one: hunk 0 found by two *Default entries (FillRect at + $10DC,
+ * BlitRectNoMaskComplete at + $116C), hunk 1 by the segment list (the BPTR before hunk 0's first byte),
+ * an FNV-1a hash over the routine (its relocated LEA operand at + $EEC6 as 0, and that operand checked).
+ * Both start with MOVEM.L and SUBQ.W #1,D5, six bytes: a trampoline of those and a JMP back runs
+ * rtg.library's routine for the cases left to it (mc_tramp, card.S). */
+typedef u16 __attribute__((aligned(1), may_alias)) u16a;
+typedef u32 __attribute__((aligned(1), may_alias)) u32a;
+void *mc_tramp[2];                       /* card.S: rtg.library's routine, 8 bits and other formats */
+
+/* four pixels from s to d where the bits of k say (bit 3: the first pixel); writes only, as the original */
+INLINE void mc_nib(u8 *d, const u8 *s, u32 k)
+{
+	switch (k) {
+	case 1: d[3] = s[3]; break;
+	case 2: d[2] = s[2]; break;
+	case 3: *(u16a *)(d + 2) = *(const u16a *)(s + 2); break;
+	case 4: d[1] = s[1]; break;
+	case 5: d[1] = s[1]; d[3] = s[3]; break;
+	case 6: *(u16a *)(d + 1) = *(const u16a *)(s + 1); break;
+	case 7: d[1] = s[1]; *(u16a *)(d + 2) = *(const u16a *)(s + 2); break;
+	case 8: d[0] = s[0]; break;
+	case 9: d[0] = s[0]; d[3] = s[3]; break;
+	case 10: d[0] = s[0]; d[2] = s[2]; break;
+	case 11: d[0] = s[0]; *(u16a *)(d + 2) = *(const u16a *)(s + 2); break;
+	case 12: *(u16a *)d = *(const u16a *)s; break;
+	case 13: *(u16a *)d = *(const u16a *)s; d[3] = s[3]; break;
+	case 14: *(u16a *)d = *(const u16a *)s; d[2] = s[2]; break;
+	case 15: *(u32a *)d = *(const u32a *)s; break;
+	}
+}
+
+/* the mask bits of up to 8 pixels of w left from m on, the first at bit 7 - off (off 0..7), as bits 7..0;
+ * the mask bytes read are those the original reads */
+INLINE u32 mc_bits(const u8 *m, u32 off, s32 w)
+{
+	u32 b = (u8)((u32)m[0] << off);
+	if (off && off + (u32)(w < 8 ? w : 8) > 8) b |= m[1] >> (8 - off);
+	return w < 8 ? b & (0xFF00u >> w) : b;
+}
+
+/* one row of the plain copy at 8 bits: eight pixels a pass */
+static void mc_row(u8 *d, const u8 *s, const u8 *m, u32 off, s32 w)
+{
+	u32 b;
+	for (; w > 0; w -= 8, d += 8, s += 8, m++) {
+		if (!(b = mc_bits(m, off, w))) continue;
+		if (b == 0xFF) { ((u32a *)d)[0] = ((const u32a *)s)[0]; ((u32a *)d)[1] = ((const u32a *)s)[1]; continue; }
+		mc_nib(d, s, b >> 4);
+		if (w > 4) mc_nib(d + 4, s + 4, b & 15);
+	}
+}
+
+/* one row at 8 bits with the source inverted (inv $FF) or a plane mask pm other than $FF, pixel by pixel */
+static void mc_row_px(u8 *d, const u8 *s, const u8 *m, u32 off, s32 w, u32 inv, u32 pm)
+{
+	u32 bit = 0x80u >> off, v;
+	for (; w > 0; w--, d++, s++) {
+		if (*m & bit) { v = (u32)*s ^ inv; *d = (u8)(pm == 0xFF ? v : (v & pm) | (*d & ~pm)); }
+		if (!(bit >>= 1)) { bit = 0x80; m++; }
+	}
+}
+
+/* one row of the plain copy of 2-byte or 4-byte pixels: eight a pass */
+INLINE void mc_row_n(u8 *d, const u8 *s, const u8 *m, u32 off, s32 w, u32 p)
+{
+	u32 b, i;
+	for (; w > 0; w -= 8, d += 8 * p, s += 8 * p, m++) {
+		if (!(b = mc_bits(m, off, w))) continue;
+		if (p == 4) for (i = 0; b; i++, b = (b << 1) & 0xFF) { if (b & 0x80) ((u32 *)d)[i] = ((const u32 *)s)[i]; }
+		else for (i = 0; b; i++, b = (b << 1) & 0xFF) { if (b & 0x80) ((u16 *)d)[i] = ((const u16 *)s)[i]; }
+	}
+}
+
+/* a0 source RenderInfo, a1 destination RenderInfo, a2 mask plane, d0.w source x, d1.w source y (also
+ * those of the mask), d2 destination x, d3.w destination y, d4.w width, d5.w height, d6.b minterm (bits
+ * 7..6 clear: the source inverted), d6 bits 15..8 plane mask, d7.w the mask's BytesPerRow; 8 bits (no
+ * RGBFormat read). A set mask bit (bit 15 of a mask word first) gives the pixel. The addresses as the
+ * original forms them (its source x goes into the low word of d2, so d2's upper word comes into the
+ * source address). */
+int mask_copy8(struct regs *r)
+{
+	struct RenderInfo *si = r->a[0], *di = r->a[1];
+	u32 sx = (u16)r->d[0], sy = (u16)r->d[1], pm = (r->d[6] >> 8) & 0xFF, inv = r->d[6] & 0xC0 ? 0 : 0xFF;
+	u32 sbpr = (u16)si->BytesPerRow, dbpr = (u16)di->BytesPerRow, mbpr = (u16)r->d[7];
+	s32 w = W16(r->d[4]), h = W16(r->d[5]);
+	const u8 *s, *m;
+	u8 *d;
+	if (h <= 0 || w <= 0) return 0;
+	s = si->Memory + ((r->d[2] & 0xFFFF0000u) | sx) + sy * sbpr;
+	d = di->Memory + (u16)r->d[3] * dbpr + r->d[2];
+	m = (const u8 *)r->a[2] + sy * mbpr + 2 * (sx >> 4) + ((sx & 15) >> 3);
+	sx &= 7;
+	for (; h > 0; h--, s += sbpr, d += dbpr, m += mbpr)
+		if (!inv && pm == 0xFF) mc_row(d, s, m, sx, w);
+		else mc_row_px(d, s, m, sx, w, inv, pm);
+	return 0;
+}
+
+/* registers as mask_copy8; the formats from the RenderInfos (+ 8), the plane mask not used. Handled: the
+ * plain copy with source and destination in the same format of the card's (R5G5B5, A8R8G8B8), where
+ * rtg.library's conversion is a plain read (hunk 1 + $14E4C, + $14B1A); everything else -1. */
+int mask_copyd(struct regs *r)
+{
+	struct RenderInfo *si = r->a[0], *di = r->a[1];
+	u32 sx = (u16)r->d[0], sy = (u16)r->d[1], mbpr = (u16)r->d[7], f = di->RGBFormat;
+	u32 p = f == RGBFB_A8R8G8B8 ? 4 : f == RGBFB_R5G5B5 ? 2 : 0;
+	u32 sbpr = (u16)si->BytesPerRow, dbpr = (u16)di->BytesPerRow;
+	s32 w = W16(r->d[4]), h = W16(r->d[5]);
+	const u8 *s, *m;
+	u8 *d;
+	if (!p || si->RGBFormat != f || !(r->d[6] & 0xC0)) return -1;
+	if (h <= 0 || w <= 0) return 0;
+	s = si->Memory + sx * p + sy * sbpr;
+	d = di->Memory + (u16)r->d[3] * dbpr + (u16)r->d[2] * p;
+	m = (const u8 *)r->a[2] + sy * mbpr + 2 * (sx >> 4) + ((sx & 15) >> 3);
+	sx &= 7;
+	for (; h > 0; h--, s += sbpr, d += dbpr, m += mbpr)
+		if (p == 4) mc_row_n(d, s, m, sx, w, 4);
+		else mc_row_n(d, s, m, sx, w, 2);
+	return 0;
+}
+
+static u32 fnv(const u8 *p, u32 n, u32 zero)   /* FNV-1a over n bytes, the 4 bytes from zero on as 0 (zero >= n: none) */
+{
+	u32 h = 0x811C9DC5u, i;
+	for (i = 0; i < n; i++) h = (h ^ (i - zero < 4 ? 0 : p[i])) * 0x01000193u;
+	return h;
+}
+
+static void patch_mask_copy(struct BoardInfo *bi)
+{
+	static const struct { u32 entry, from, len, zero, hash; void (*stub)(void); } t[2] = {
+		{ 0xED1A, 0xED1A, 300, 0x10000, 0x893BDF9Cu, cb_MaskCopy8 },
+		{ 0xEEA8, 0xEE48, 554, 0xEEC6 - 0xEE48, 0xBAF22B40u, cb_MaskCopyD } };
+	static int done;
+	u8 *h0 = (u8 *)bi->blit[BLIT_BlitRectNoMaskComplete + 1] - 0x116C, *h1, *f, *q;
+	u32 k, i;
+	if (done) return;
+	done = 1;
+	if ((u8 *)bi->blit[BLIT_FillRect + 1] - 0x10DC != h0 || ((u32)h0 & 3)) {
+		dbg("[Mac.card] Not patched: rtg.library masked copy (other *Default entries)\n"); return;
+	}
+	h1 = (u8 *)((*(u32 *)(h0 - 4) << 2) + 4);
+	for (k = 0; k < 2; k++) {
+		f = h1 + t[k].entry;
+		if (fnv(h1 + t[k].from, t[k].len, t[k].zero) != t[k].hash
+		    || (k && *(u32 *)(h1 + 0xEEC6) != (u32)(h1 + 0x145FC))) {
+			dbg("[Mac.card] Not patched: rtg.library masked copy at "); dbgx((u32)f); dbg(" (other code)\n"); continue;
+		}
+		if (!(q = exec_alloc(12))) continue;
+		for (i = 0; i < 6; i++) q[i] = f[i];          /* MOVEM.L, SUBQ.W #1,D5 */
+		*(u16 *)(q + 6) = 0x4EF9; *(u32 *)(q + 8) = (u32)(f + 6);   /* JMP (xxx).L */
+		mc_tramp[k] = q;
+		exec_forbid();
+		*(u16 *)f = 0x4EF9;
+		*(u32 *)(f + 2) = (u32)t[k].stub;
+		exec_cacheclear();
+		exec_permit();
+		dbg("[Mac.card] rtg.library masked copy at "); dbgx((u32)f); dbg(" patched\n");
+	}
+}
+
 #ifdef CHECK
 /* Test build (make CHECK=1, docs/p96.md): every drawing call also runs rtg.library's routine on the same
  * rectangle, and the two results are compared. The serial log gets the differences, call counts (own
@@ -803,9 +977,11 @@ int blit_p2d(struct regs *r)
 #undef blit_pattern
 #undef blit_p2c
 #undef blit_p2d
+#undef mask_copy8
+#undef mask_copyd
 extern void call_regs(void *fn, struct regs *r);   /* card.S: fn with the registers of r */
 #define CHK_SIZE (2u << 20)
-enum { OP_FILL, OP_COPY, OP_P2C, OP_INV, OP_TPL, OP_PAT, OP_P2D, OPS };
+enum { OP_FILL, OP_COPY, OP_P2C, OP_INV, OP_TPL, OP_PAT, OP_P2D, OP_MASK, OP_MASKD, OPS };
 static u8 *chk0, *chk1;
 static u32 chk_n[OPS], chk_own[OPS], chk_bad, chk_off, chk_depth[OPS][2], chk_all, chk_free[OPS];
 
@@ -854,7 +1030,7 @@ static void log_regs(const char *s, int op, struct regs *r)
 /* the rectangle of w x h pixels at (x, y) of ri after rtg.library's routine dflt and after own */
 static int check(int op, int (*own)(struct regs *), void *dflt, struct regs *r, struct RenderInfo *ri, s32 x, s32 y, s32 w, s32 h)
 {
-	s32 i, bpr = ri->BytesPerRow, fb = fmt_bytes(ri->RGBFormat), nb = w * fb, n = nb * h;
+	s32 i, bpr = ri->BytesPerRow, fb = op == OP_MASK ? 1 : fmt_bytes(ri->RGBFormat), nb = w * fb, n = nb * h;
 	u8 *top = (u8 *)&i - 128, *p, *mem = ri->Memory + y * bpr + x * fb;
 	int res;
 	u32 fr = (u32)((u8 *)r + sizeof *r - stack_lower());   /* the caller's free stack at the entry (card.S DRAW) */
@@ -887,7 +1063,7 @@ static int check(int op, int (*own)(struct regs *), void *dflt, struct regs *r, 
 		log_regs(", op ", op, r);
 	}
 	if (!(++chk_all & 63)) {
-		static const char *const nm[OPS] = { " fill ", " copy ", " p2c ", " inv ", " tpl ", " pat ", " p2d " };
+		static const char *const nm[OPS] = { " fill ", " copy ", " p2c ", " inv ", " tpl ", " pat ", " p2d ", " mask ", " maskd " };
 		dbg("[Mac.card] CHECK calls");
 		for (i = 0; i < OPS; i++) { dbg(nm[i]); dbgx(chk_own[i]); dbg("/"); dbgx(chk_n[i]); }
 		dbg(" off "); dbgx(chk_off); dbg(" diffs "); dbgx(chk_bad); dbg("\n");
@@ -1012,5 +1188,41 @@ int blit_p2d(struct regs *r)
 	if (r->d[0] & 7) chk_off++;
 	if (W16(r->d[4]) > 8 && room(&bi, &extra)) planar_extra(r, 1);
 	return check(OP_P2D, blit_p2d_, bi->blit[BLIT_BlitPlanar2Direct + 1], r, r->a[2], W16(r->d[2]), W16(r->d[3]), W16(r->d[4]), W16(r->d[5]));
+}
+
+/* the masked copies; the first calls run again with the other minterms and plane masks and from other
+ * source pixels, and the rectangle is then put back, since the real call draws only where the mask says */
+static __attribute__((noinline)) void mask_extra(struct regs *r, int op)
+{
+	static const u16 m6[3] = { 0xFF30, 0x0FC0, 0x0F30 };
+	static const u8 dx[7] = { 1, 3, 5, 7, 8, 9, 15 };
+	static u32 count[2];
+	static u8 keep[4096];
+	struct regs v;
+	struct RenderInfo *ri = r->a[1];
+	s32 w = W16(r->d[4]), h = W16(r->d[5]), bpr = ri->BytesPerRow, fb = op == OP_MASK ? 1 : fmt_bytes(ri->RGBFormat), k;
+	u8 *mem;
+	if (w <= 0 || h <= 0 || w * fb * h > 4096 || !room(&v, &count[op == OP_MASKD])) return;
+	mem = ri->Memory + W16(r->d[3]) * bpr + W16(r->d[2]) * fb;
+	rect_io(keep, mem, bpr, w * fb, h, 1);
+	for (k = 0; k < 10; k++) {
+		copy_regs(&v, r);
+		if (k < 3) v.d[6] = (v.d[6] & 0xFFFF0000u) | m6[k];
+		else { v.d[0] = (v.d[0] & 0xFFFF0000u) | (u16)(r->d[0] + dx[k - 3]); if ((u16)v.d[0] & 7) chk_off++; }
+		check(op, op == OP_MASK ? mask_copy8_ : mask_copyd_, mc_tramp[op == OP_MASKD], &v, ri, W16(v.d[2]), W16(v.d[3]), w, h);
+	}
+	rect_io(keep, mem, bpr, w * fb, h, 0);
+}
+
+int mask_copy8(struct regs *r)
+{
+	mask_extra(r, OP_MASK);
+	return check(OP_MASK, mask_copy8_, mc_tramp[0], r, r->a[1], W16(r->d[2]), W16(r->d[3]), W16(r->d[4]), W16(r->d[5]));
+}
+
+int mask_copyd(struct regs *r)
+{
+	mask_extra(r, OP_MASKD);
+	return check(OP_MASKD, mask_copyd_, mc_tramp[1], r, r->a[1], W16(r->d[2]), W16(r->d[3]), W16(r->d[4]), W16(r->d[5]));
 }
 #endif

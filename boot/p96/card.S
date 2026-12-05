@@ -154,6 +154,25 @@ cb_CalcBPR:				/* a0 bi, d0.w width, d7 format -> d0.w bytes per row */
 	DRAW	cb_BlitTemplate, blit_template, BI_BlitTemplateDefault
 	DRAW	cb_BlitPattern, blit_pattern, BI_BlitPatternDefault
 	DRAW	cb_BlitPlanar2Direct, blit_p2d, BI_BlitPlanar2DirectDefault
+/* rtg.library's masked copies, hunk 1 + $ED1A and + $EEA8 (card.c patch_mask_copy): card.c gets the
+ * caller's registers as one block and returns -1 for a case it leaves to rtg.library's routine, which
+ * then runs with the registers unchanged through its trampoline (mc_tramp). All registers are kept. */
+	.globl	cb_MaskCopy8, cb_MaskCopyD
+	.macro	MASKC name, func, tramp
+\name:
+	movem.l	%d0-%d7/%a0-%a6, -(%sp)
+	move.l	%sp, -(%sp)
+	jbsr	\func
+	addq.l	#4, %sp
+	tst.l	%d0
+	movem.l	(%sp)+, %d0-%d7/%a0-%a6	/* movem keeps the condition codes */
+	bmi.s	1f
+	rts
+1:	move.l	\tramp, -(%sp)
+	rts
+	.endm
+	MASKC	cb_MaskCopy8, mask_copy8, mc_tramp
+	MASKC	cb_MaskCopyD, mask_copyd, mc_tramp+4
 #ifdef CHECK
 	.globl	call_regs
 call_regs:				/* void call_regs(void *fn, struct regs *r): test build (card.c) */
@@ -279,5 +298,12 @@ exec_permit:
 	move.l	%a6, -(%sp)
 	move.l	4.w, %a6
 	jsr	-138(%a6)
+	move.l	(%sp)+, %a6
+	rts
+	.globl	exec_cacheclear
+exec_cacheclear:			/* CacheClearU (exec 37) */
+	move.l	%a6, -(%sp)
+	move.l	4.w, %a6
+	jsr	-636(%a6)
 	move.l	(%sp)+, %a6
 	rts
