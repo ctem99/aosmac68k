@@ -114,61 +114,67 @@ static void esp_init(void)
 /* Blind transfer: the data phase of a block command through the 53C96's pseudo-DMA port, 512 bytes
  * at a time (Linux drivers/scsi/mac_esp.c mac_esp_send_pdma_cmd: Quadra 800 class, MAC_SCSI_QUADRA,
  * port at the chip's base + $100; qemu hw/m68k/q800.c ESP_PDMA): long moves into a long-aligned buffer,
- * as the Quadra 800 ROM's SCSI Manager makes them (PDMAL), word moves otherwise. Transfer Information
- * with the DMA bit and the transfer counter set; before each 512-byte block the FIFO shows the target's
- * data (data in: 2 bytes or more) or has been emptied (data out), the same wait at every block boundary
- * as the Mac's SCSIRBlind/SCSIWBlind with one scInc per block (macdrv/macdrv.S); inside a block the
- * port's handshake paces the moves. An interrupt before the counter runs out (phase change, error)
- * ends the blind part: the bytes the chip took or received are counted from the transfer counter and
- * the FIFO, and the command goes on in the polled phase loop. Returns 0 (*st, *ir: the interrupt that
- * ended the transfer; *moved: bytes moved to or from p) or -1 (no interrupt: bus timeout). */
-#define PDMA (*(volatile u16 *)0x50F10100)
-#define PDMAL (*(volatile u32 *)0x50F10100)   /* the port read and written a long at a time, as the Quadra 800
-                                               * ROM's SCSI Manager does ($408D1FB6 "move.l (a1),(a2)+",
-                                               * $408D20CA "move.l (a2)+,(a1)", a1 = the chip's base + $100) */
+ * as the Quadra 800 ROM's SCSI Manager makes them ($408D1FB6 "move.l (a1),(a2)+", $408D20CA
+ * "move.l (a2)+,(a1)", a1 = the chip's base + $100), word moves otherwise (cart.S pdma_in_l, pdma_in_w,
+ * pdma_out_l, pdma_out_w). Transfer Information with the DMA bit and the transfer counter set; before each
+ * 512-byte block the FIFO shows the target's data (data in: a move's worth, 4 or 2 bytes) or has been
+ * emptied (data out), the same wait at every block boundary as the Mac's SCSIRBlind/SCSIWBlind with one
+ * scInc per block (macdrv/macdrv.S); inside a block the port's handshake paces the moves.
+ * A target that pauses inside a block longer than the port waits makes the move a bus error (analysis/
+ * pitfalls.md H1, 4.2): cart.S fix_tab resumes after the move loop (chip.c fix_fault, counted in fix_tea_c).
+ * The bytes moved are then those before the faulted read (data in: the loop's end address), or what the chip
+ * took by its transfer counter once its FIFO has emptied (data out, as Linux mac_esp.c does after its loop);
+ * the wait for the FIFO follows as at a block boundary, and the block goes on from there (16 bus errors in a
+ * row that move nothing end the transfer as a bus timeout).
+ * An interrupt before the counter runs out (phase change, error) ends the blind part: the bytes the chip
+ * took or received are counted from the transfer counter and the FIFO, and the command goes on in the
+ * polled phase loop. Returns 0 (*st, *ir: the interrupt that ended the transfer; *moved: bytes moved to or
+ * from p) or -1 (no interrupt: bus timeout). */
+extern u8 *pdma_in_l(u8 *p, u32 n), *pdma_in_w(u8 *p, u32 n);
+extern void pdma_out_l(const u8 *p, u32 n), pdma_out_w(const u8 *p, u32 n);
+extern u32 fix_tea_c;
 #define BLIND_MAX 0x8000u            /* bytes per Transfer Information: the 16-bit transfer counter */
+static int esp_wait_fifo(int write, u32 need)
+{
+	u32 t = 4000000, ff;
+	for (;;) {
+		if (ER(STATUS) & 0x80) return 1;
+		ff = ER(FFLAGS) & 0x1f;
+		if (write ? ff == 0 : ff >= need) return 0;
+		if (!--t) return -1;
+	}
+}
 static int esp_blind(int write, u8 *p, u32 n, u32 *moved, u8 *st, u8 *ir)
 {
-	u16 *w = (u16 *)p;
-	u32 blk, nb, tc, ff, k;
+	u32 pos = 0, end, tc, ff, k, c, last = ~0u, same = 0;
+	int r;
 	if (n > BLIND_MAX) n = BLIND_MAX;
-	nb = n >> 9;
 	*moved = 0;
 	if (!write) EW(CMD, C_FLUSH);
 	EW(TCLOW, n); EW(TCMED, n >> 8);
 	EW(CMD, C_TI | 0x80);
-	for (blk = 0; blk < nb; blk++) {
-		u32 t = 4000000;
-		for (;;) {
-			if (ER(STATUS) & 0x80) goto early;
-			ff = ER(FFLAGS) & 0x1f;
-			if (write ? ff == 0 : ff >= 2) break;
-			if (!--t) return -1;
-		}
-		if (!((u32)w & 3)) {                        /* a long-aligned buffer: long moves */
-			u32 *l = (u32 *)w;
-			if (write) for (k = 0; k < 128; k += 8) {
-				PDMAL = l[0]; PDMAL = l[1]; PDMAL = l[2]; PDMAL = l[3];
-				PDMAL = l[4]; PDMAL = l[5]; PDMAL = l[6]; PDMAL = l[7];
-				l += 8;
+	while (pos < n) {
+		/* long moves for a long-aligned buffer, word moves otherwise and for the rest of a block that a
+		 * bus error left at 2 mod 4 (data out: the counter's count) */
+		int lm = !((u32)p & 3) && !(pos & 3);
+		if ((r = esp_wait_fifo(write, lm ? 4 : 2)) < 0) return -1;
+		if (r) goto early;
+		end = (pos + 512) & ~511u;
+		c = fix_tea_c;
+		if (!write) pos = (u32)((lm ? pdma_in_l : pdma_in_w)(p + pos, end - pos) - p);
+		else {
+			(lm ? pdma_out_l : pdma_out_w)(p + pos, end - pos);
+			if (fix_tea_c == c) pos = end;
+			else {
+				if ((r = esp_wait_fifo(1, 0)) < 0) return -1;   /* a bus error: what the chip took */
+				if (r) goto early;
+				pos = n - (ER(TCLOW) | ((u32)ER(TCMED) << 8));
+				if (pos & 1) return -1;                         /* a byte of a word taken: polled from here on */
 			}
-			else for (k = 0; k < 128; k += 8) {
-				l[0] = PDMAL; l[1] = PDMAL; l[2] = PDMAL; l[3] = PDMAL;
-				l[4] = PDMAL; l[5] = PDMAL; l[6] = PDMAL; l[7] = PDMAL;
-				l += 8;
-			}
-			w = (u16 *)l;
 		}
-		else if (write) for (k = 0; k < 256; k += 8) {
-			PDMA = w[0]; PDMA = w[1]; PDMA = w[2]; PDMA = w[3];
-			PDMA = w[4]; PDMA = w[5]; PDMA = w[6]; PDMA = w[7];
-			w += 8;
-		}
-		else for (k = 0; k < 256; k += 8) {
-			w[0] = PDMA; w[1] = PDMA; w[2] = PDMA; w[3] = PDMA;
-			w[4] = PDMA; w[5] = PDMA; w[6] = PDMA; w[7] = PDMA;
-			w += 8;
-		}
+		if (fix_tea_c == c) continue;
+		if (pos != last) { last = pos; same = 0; }
+		else if (++same >= 16) return -1;               /* bus errors with the FIFO ready and nothing moved */
 	}
 	if (esp_wait(st, ir)) return -1;
 	*moved = n;
@@ -182,7 +188,7 @@ early:
 		*moved = k > ff ? k - ff : 0;                /* minus those still in the FIFO */
 		EW(CMD, C_FLUSH);
 	} else {
-		k = blk << 9;                                /* bytes read through the port */
+		k = pos;                                     /* bytes read through the port */
 		while (ff-- && k < n) p[k++] = ER(FIFO);     /* the rest of what the chip received */
 		*moved = k;
 	}

@@ -492,9 +492,10 @@ static void do_wb(u32 a, u32 d, u32 size, int slot1, int custom_only, int skip_c
 	}
 }
 
+/* the frame's write-back slots WB1 (bus controller, oldest), WB2, WB3: status, address, data offsets */
+static const u8 so[3] = { 0x12, 0x10, 0x0E }, ao[3] = { 0x28, 0x20, 0x18 }, dofs[3] = { 0x2C, 0x24, 0x1C };
 static int complete_wbs(u32 frame, int skip_custom)
 {
-	static const u8 so[3] = { 0x12, 0x10, 0x0E }, ao[3] = { 0x28, 0x20, 0x18 }, dofs[3] = { 0x2C, 0x24, 0x1C };
 	int s, n = 0;
 	for (s = 0; s < 3; s++) {                    /* WB1 (bus controller, oldest), WB2, WB3 */
 		u16 st = F16(so[s]);
@@ -589,6 +590,34 @@ static void trace_one(u32 frame)
 	F16(0) |= 0x8700;
 	tracing = 1;
 }
+/* A bus error (TEA: SSW ATC = 0) inside a range of cart.S fix_tab: resumed at the range's resume address. The frame's
+ * PC is set to it and the SSW's continuation bits (CP, CU, CT, CM) cleared, so RTE pops the 60-byte frame and goes
+ * on there (UM 8.4.6.7) instead of restarting the faulted instruction. The pending write-backs are completed first
+ * (UM 8.4.6: the handler must), except
+ * those into the page of the fault address: the device's own writes, which the resume code counts from the device
+ * (scsi.c esp_blind: the transfer counter). A write-back to RAM done twice (erratum 11: a write-back repeated after
+ * a table walk during stacking) writes the same value again. Returns 0 outside the table (the old vector).
+ * fix_tea_c: the bus errors resumed (diag.h D_FIX_TEA). */
+extern const u32 fix_tab[];
+u32 fix_tea_c;
+static int fix_fault(u32 frame)
+{
+	const u32 *f;
+	u32 pc = F32(2), pg = F32(0x14) & 0xFFFFF000u, s;
+	for (f = fix_tab; f[0]; f += 3) {
+		if (pc < f[0] || pc >= f[1]) continue;
+		for (s = 0; s < 3; s++) {
+			u16 st = F16(so[s]);
+			u32 a = F32(ao[s]);
+			if ((st & 0x80) && (a & 0xFFFFF000u) != pg) do_wb(a, F32(dofs[s]), (st >> 5) & 3, s == 0, 0, 0);
+		}
+		fix_tea_c++;
+		F32(2) = f[2];
+		F16(0x0C) &= 0x0FFF;
+		return 1;
+	}
+	return 0;
+}
 int acc_fault_c(u32 frame)
 {
 	u16 fv = F16(6), ssw = F16(0x0C);
@@ -627,7 +656,8 @@ int acc_fault_c(u32 frame)
 		trace_one(frame);
 		return 1;
 	}
-	if (!(ssw & 0x0400) || (ssw & 0x0100)) return 0;     /* only ATC faults on writes */
+	if (!(ssw & 0x0400) || (ssw & 0x0100))              /* only ATC faults on writes; a bus error: fix_tab */
+		return (ssw & 0x0400) ? 0 : fix_fault(frame);
 	if (low_page(fa)) {
 		/* a write into page 0: completed write-backs (real 68040, do_wb), or the instruction let
 		 * through once, traced (qemu, MOVEM); vbr_low_fix keeps the guarded slots */
@@ -984,7 +1014,7 @@ static const struct dx_ent dx_chip[] = {
 	DX_V(D_INTENA, intena, DG_CHIP), DX_V(D_INTREQ, intreq, DG_CHIP), DX_V(D_DMACON, dmacon, DG_CHIP), DX_V(D_ADKCON, adkcon, DG_CHIP),
 	DX_V(D_CHIPSET, chip_set, DG_CHIP), DX_V(D_BLITS, blits_c, DG_CHIP), DX_V(D_BIGBLITS, bigblits_c, DG_CHIP),
 	DX_V(D_WFAULTS, wfaults_c, DG_CHIP), DX_V(D_CMFAULTS, cmfaults_c, DG_CHIP), DX_V(D_TRFAULTS, trfaults_c, DG_CHIP),
-	DX_V(D_LOWFAULTS, lowfaults_c, DG_CHIP),
+	DX_V(D_LOWFAULTS, lowfaults_c, DG_CHIP), DX_V(D_FIX_TEA, fix_tea_c, DG_CHIP),
 	DX_V(D_DIRTY_N, dr_n, DG_CHIP), DX_V(D_PAL_GEN, pal_gen, DG_CHIP), DX_V(D_PTE_CUSTOM, pte_custom, DG_CHIP),
 	DX_V(D_MMU_PTR_NEXT, mt.p, DG_CHIP), DX_V(D_MMU_PT_NEXT, mt.next, DG_CHIP),
 #ifndef RELEASE

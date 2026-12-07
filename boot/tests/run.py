@@ -1177,6 +1177,33 @@ def t_release(args, d):
     return 'trace scan clean, no serial output, ' + note
 
 
+def pdma_iso(d):
+    """a CD-ROM image of 2048-byte blocks for HWProbe PDMA UNIT=3: 3 MB of random bytes"""
+    tree, iso = os.path.join(d, 'cdtree'), os.path.join(d, 'pdma.iso')
+    shutil.rmtree(tree, ignore_errors=True); os.makedirs(tree)
+    with open(os.path.join(tree, 'random.dat'), 'wb') as f: f.write(random.Random(4).randbytes(3 << 20))
+    if os.path.exists(iso): os.remove(iso)
+    sh(['hdiutil', 'makehybrid', '-quiet', '-iso', '-iso-volume-name', 'PDMA', '-o', iso, tree])
+    return iso
+
+
+def check_pdma(pd, cdr):
+    """HWProbe PDMA SIZE=256 WRITE (pd) and PDMA UNIT=3 SIZE=1024 (cdr): blind reads (long and word moves) equal to
+    the polled ones, the write compare, a READ past the end; returns pd's KB/s per kind"""
+    rates = dict((m.group(1), int(m.group(2))) for m in re.finditer(r'^(Blind read, long moves|Blind read, word moves|Polled read|Blind write, long moves|Blind write, word moves): \d+ KB in \d+ commands, \d+ ms = (\d+) KB/s; longest command \d+ us; errors 0$', pd, re.M))
+    check(len(rates) == 5 and pd.count('Bytes different from the polled read: 0 in 0 commands') == 2 and
+          pd.count('0 bytes different in 0 commands (errors 0); ') == 2 and pd.count('0 bytes different in 0 commands (errors 0)\n') == 2,
+          'Not matched: PDMA read and write compare (%s)' % [l for l in pd.splitlines() if 'Error' in l or 'different' in l][:4])
+    check(re.search(r'READ\(10\) of 16 blocks at block \d+ \(past the end\): io_Error 45, status 2, status \$02, sense key 5, ASC \$21', pd) and
+          pd.count('TEST UNIT READY after it: io_Error 0, status 0') == 2 and pd.count('by blind transfer after it: 0 bytes different') == 2,
+          'Not matched: PDMA commands past the end (%s)' % [l for l in pd.splitlines() if 'past the end' in l or 'after it' in l])
+    check(re.search(r'ID 3: .*type 5, \d+ blocks of 2048 bytes', cdr) and cdr.count('Bytes different from the polled read: 0 in 0 commands') == 2 and
+          len(re.findall(r'^(Blind read, long moves|Blind read, word moves|Polled read): 1024 KB in \d+ commands, .*errors 0$', cdr, re.M)) == 3 and
+          'past the end): io_Error 45, status 2' in cdr and 'by blind transfer after it: 0 bytes different' in cdr,
+          'Not matched: PDMA of the CD-ROM (%s)' % [l for l in cdr.splitlines() if 'ID 3' in l or 'rror' in l or 'different' in l][:4])
+    return rates
+
+
 def t_hwprobe(args, d):
     """bench/hwprobe on the Workbench volume: SYSTEM, CART, TEST, SCSI, DAFB, DISPLAY50, PDMA, EASC, COHERENCY, FPU and
     NMI reports written to S:Probe, every blitter pattern matching its reference, the DAFB set's qemu values (docs/tests.md), the system running on (serial.device answers afterwards)"""
@@ -1184,12 +1211,7 @@ def t_hwprobe(args, d):
                    ['MakeDir S:Probe', 'HWProbe SYSTEM', 'HWProbe CART', 'HWProbe TEST', 'HWProbe SCSI', 'HWProbe DAFB',
                     'HWProbe DISPLAY50 SECS=2', 'HWProbe PDMA SIZE=256 WRITE', 'HWProbe PDMA UNIT=3 SIZE=1024 TO=S:Probe/PDMA_CD.txt',
                     'HWProbe EASC', 'HWProbe COHERENCY', 'HWProbe FPU', 'Echo >SER: nmi window', 'HWProbe NMI SECS=6', 'Echo >SER: done'])
-    tree, iso = os.path.join(d, 'cdtree'), os.path.join(d, 'pdma.iso')     # a CD-ROM of 2048-byte blocks for PDMA UNIT=3
-    shutil.rmtree(tree, ignore_errors=True); os.makedirs(tree)
-    with open(os.path.join(tree, 'random.dat'), 'wb') as f: f.write(random.Random(4).randbytes(3 << 20))
-    if os.path.exists(iso): os.remove(iso)
-    sh(['hdiutil', 'makehybrid', '-quiet', '-iso', '-iso-volume-name', 'PDMA', '-o', iso, tree])
-    sargs = scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False) + cdrom(3, iso)
+    sargs = scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False) + cdrom(3, pdma_iso(d))
     with Q.Qemu('hwprobe', d, sargs) as q:
         check(q.wait_log(r'nmi window', 600, ch='A'), 'Not reached: HWProbe NMI (no "nmi window" on serial.device unit 0)')
         time.sleep(2.5)
@@ -1223,20 +1245,7 @@ def t_hwprobe(args, d):
     check(passes == 10 and ' fail' not in reps['Test'], 'Not matched: blitter patterns (%d of 10 pass)' % passes)
     check('Tasks (' in reps['System'] and 'MMU translation' in reps['Extension'] and 'SCSI ID 0' in reps['SCSI'],
           'Not complete: a report misses a section')
-    # PDMA: blind reads (long and word moves) equal to the polled ones, the write compare, a READ past the end
-    pd = reps['PDMA']
-    rates = dict((m.group(1), int(m.group(2))) for m in re.finditer(r'^(Blind read, long moves|Blind read, word moves|Polled read|Blind write, long moves|Blind write, word moves): \d+ KB in \d+ commands, \d+ ms = (\d+) KB/s; longest command \d+ us; errors 0$', pd, re.M))
-    check(len(rates) == 5 and pd.count('Bytes different from the polled read: 0 in 0 commands') == 2 and
-          pd.count('0 bytes different in 0 commands (errors 0); ') == 2 and pd.count('0 bytes different in 0 commands (errors 0)\n') == 2,
-          'Not matched: PDMA read and write compare (%s)' % [l for l in pd.splitlines() if 'Error' in l or 'different' in l][:4])
-    check(re.search(r'READ\(10\) of 16 blocks at block \d+ \(past the end\): io_Error 45, status 2, status \$02, sense key 5, ASC \$21', pd) and
-          pd.count('TEST UNIT READY after it: io_Error 0, status 0') == 2 and pd.count('by blind transfer after it: 0 bytes different') == 2,
-          'Not matched: PDMA commands past the end (%s)' % [l for l in pd.splitlines() if 'past the end' in l or 'after it' in l])
-    cdr = reps['PDMA_CD']
-    check(re.search(r'ID 3: .*type 5, \d+ blocks of 2048 bytes', cdr) and cdr.count('Bytes different from the polled read: 0 in 0 commands') == 2 and
-          len(re.findall(r'^(Blind read, long moves|Blind read, word moves|Polled read): 1024 KB in \d+ commands, .*errors 0$', cdr, re.M)) == 3 and
-          'past the end): io_Error 45, status 2' in cdr and 'by blind transfer after it: 0 bytes different' in cdr,
-          'Not matched: PDMA of the CD-ROM (%s)' % [l for l in cdr.splitlines() if 'ID 3' in l or 'rror' in l or 'different' in l][:4])
+    rates = check_pdma(reps['PDMA'], reps['PDMA_CD'])
     # EASC: qemu takes 22257 bytes a second whatever the increment, the pointers stay, the registers read back
     ea = reps['EASC']
     hz = [int(x) for x in re.findall(r'FIFO B refilled \d+ times by 256 bytes: (\d+) bytes a second', ea)]
@@ -1277,6 +1286,38 @@ def t_hwprobe(args, d):
         passes, per.group(1), vh.group(1), rates['Blind read, long moves'], rates['Blind read, word moves'], rates['Polled read'],
         rates['Blind write, long moves'], rates['Blind write, word moves'], hz[0], w1.group(1), hold.group(1)) + '; COHERENCY as written, FPU 0 of 12 trapped'
 
+
+PDMA_STALL = 5000      # bytes of pseudo-DMA data between the 2 ms stalls of test pdmafault (not a multiple of 512)
+
+
+def t_pdmafault(args, d):
+    """macscsi.device's blind transfers through bus errors in the pseudo-DMA loops (analysis/gap-plan.md P2): qemu's
+    53C96 stops filling or emptying its FIFO for 2 ms after every PDMA_STALL bytes, and a move the FIFO cannot serve
+    ends in a bus error (tests/qemu-esp-pdma-stall.patch, -global sysbus-esp.pdma-stall); the boot and HWProbe PDMA
+    on the Workbench disk (with the write compare) and on a CD-ROM run through them (their output on serial.device unit
+    0, in A.log): every compare clean, no drive
+    turned to polled transfers, the bus errors the fix-up table resumed counted in both reports"""
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
+                   ['MakeDir S:Probe', 'HWProbe >SER: PDMA SIZE=256 WRITE', 'HWProbe >SER: PDMA UNIT=3 SIZE=1024 TO=S:Probe/PDMA_CD.txt',
+                    'Echo >SER: pdmafault done'])
+    sargs = (scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False) + cdrom(3, pdma_iso(d)) +
+             ['-global', 'sysbus-esp.pdma-stall=%d' % PDMA_STALL])
+    with Q.Qemu('pdmafault', d, sargs) as q:
+        check(q.wait_log(r'pdmafault done', 600, ch='A'), 'Not finished: HWProbe PDMA (no "pdmafault done" on serial.device unit 0; the sets print there)')
+        no_bad(q)
+        log = q.log()
+    check('polled from now on' not in log, 'Not kept: blind transfers (%s)' % [l for l in log.splitlines() if 'polled from now on' in l][:2])
+    reps = {}
+    for n in ('PDMA', 'PDMA_CD'):
+        p = os.path.join(d, n + '.txt')
+        if os.path.exists(p): os.remove(p)
+        subprocess.run([XDF, hdf, 'read', 's/Probe/%s.txt' % n, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        check(os.path.exists(p), 'Not written: S:Probe/%s.txt' % n)
+        reps[n] = open(p, encoding='latin-1').read()
+    check_pdma(reps['PDMA'], reps['PDMA_CD'])
+    tea = [re.search(r'resumed by the fix-up table \(cart.S fix_tab\): (\d+)', reps[n]) for n in ('PDMA', 'PDMA_CD')]
+    check(all(t and int(t.group(1)) > 0 for t in tea), 'Not counted: bus errors resumed (%s)' % [t.group(0) if t else None for t in tea])
+    return 'bus errors resumed: disk set %s, CD-ROM set %s; every compare clean, blind transfers kept' % (tea[0].group(1), tea[1].group(1))
 
 def reports(img, *opt):
     """reports.py (the machine reports on the HFS partition of a boot image) on img"""
@@ -2188,7 +2229,7 @@ def t_speed(args, d):
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
          ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites), ('shres', 'bench', t_shres),
-         ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
+         ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('pdmafault', 'rom', t_pdmafault), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
          ('profiles', 'rom', t_profiles), ('paula', 'rom', t_paula),
