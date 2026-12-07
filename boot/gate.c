@@ -3,8 +3,11 @@
  * memory, the ROM and Gestalt only, writes RAM and the frame buffer the ROM set up.
  *  - Supported family (Gestalt machine type of a Quadra 800, Centris/Quadra 610 or 650; 68040 CPU and
  *    MMU; the ROM matches its checksum): returns 0 and the loader goes on (stage2_main). In 24-bit mode
- *    it first sets 32-bit addressing in PRAM ($8A |= 5) and restarts the Mac through ROMBase+$90, the
- *    entry EMILE first/32bitmode.i uses.
+ *    it first sets 32-bit addressing in PRAM ($8A |= 5) and restarts the Mac through ROMBase+$0A, the
+ *    ReStart entry ShutDownMgr.a ShutRestart uses (mactrap.inc mac_restart). EMILE first/32bitmode.i
+ *    jumps to ROMBase+$90, which on the $067C ROMs skips StartBoot's MOVE #$2700,SR (analysis/machines.md
+ *    section 8): the ROM's startup then runs at the boot blocks' interrupt level, open to the interrupts of
+ *    the devices its first start set up.
  *  - Any other machine or emulator: a short message on the screen, the Mac profile when P is held or the
  *    report table asks for it (s2prof.c), then returns 1 and the boot blocks return to the ROM. ROMs
  *    $0075-$067C then boot the same volume with the boot-block header, find no System file on it, eject
@@ -31,7 +34,7 @@ extern long trap_impl(u32 trap);
 extern u32 mac_stripaddr(u32 a);
 extern long mac_readxpram(u32 cnt_start, void *buf);
 extern long mac_writexpram(u32 cnt_start, void *buf);
-extern void mac_restart32(void) __attribute__((noreturn));
+extern void mac_restart(void) __attribute__((noreturn));
 extern u32 mac_swapmmu(u32 mode);
 extern u32 mac_spl7(void);
 extern void mac_setsr(u32 sr);
@@ -330,7 +333,7 @@ int gate(u32 base, u32 scsi_id, u32 partial, u32 s1err)
 			mac_readxpram(0x0001008A, &b);
 			b |= 5;
 			mac_writexpram(0x0001008A, &b);
-			mac_restart32();
+			mac_restart();
 		}
 		status(2);
 		return 0;

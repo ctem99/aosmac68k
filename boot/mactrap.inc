@@ -165,10 +165,6 @@ mac_spl7:		/* u32 mac_spl7(void): interrupt mask 7, the previous SR (boot blocks
 mac_setsr:		/* void mac_setsr(u32 sr) */
 	move.w	6(%sp), %sr
 	rts
-	.globl	mac_restart32
-mac_restart32:		/* restart after the PRAM switch to 32-bit addressing: ROMBase+$90 (EMILE first/32bitmode.i) */
-	move.l	0x2AE, %a0
-	jmp	0x90(%a0)
 	.globl	mac_hidecursor
 mac_hidecursor:
 	movem.l	%d2/%a2, -(%sp)
@@ -178,7 +174,11 @@ mac_hidecursor:
 	.globl	mac_restart
 mac_restart:		/* the end of ShutDownMgr.a ShutRestart: JMP ROMHeader.ReStart ($0A, StartBoot)
 			 * of ROMBase ($2AE). ShutRestart's CallRoutines/BlankDesktop need the
-			 * Toolbox, which boot blocks run before: _ShutDown ends in a bus error there. */
+			 * Toolbox, which boot blocks run before: _ShutDown ends in a bus error there.
+			 * On the $067C ROMs $0A is JMP $8C: MOVE #$2700,SR, then $90 (caches and MMU
+			 * off, RESET), so the ROM's startup runs at interrupt level 7 as after a reset
+			 * exception. Used by the Display Mode restart (stage2.c) and the gate's switch
+			 * to 32-bit addressing (gate.c). */
 	ori.w	#0x0700, %sr
 	move.l	0x2AE.w, %a0
 	jmp	0x0A(%a0)
