@@ -2047,6 +2047,14 @@ def t_speed(args, d):
     -icount SPEED_ICOUNT. Each value of S:Probe/Speed.txt against tests/ref/speed.txt: a cost more than
     SPEED_MARGIN (15 %) above its reference, or a rate that far below, fails; out/tests/speed/compare.txt
     holds both columns"""
+    qemu_now = PIN.qemu_build_id()
+    if not args.update_refs:                    # the reference's provenance, before the qemu run
+        check(os.path.exists(SPEED_REF), 'Not compared: no reference %s (--update-refs)' % SPEED_REF)
+        rtext = open(SPEED_REF, encoding='latin-1').read()
+        head = dict(re.findall(r'^# (commit|qemu): (.*)$', rtext, re.M))
+        check('qemu' in head, 'Not compared: %s names no qemu build (--update-refs)' % SPEED_REF)
+        check(head['qemu'] == qemu_now, 'Not comparable: %s from qemu %s, this run qemu %s (--update-refs)'
+              % (SPEED_REF, head['qemu'], qemu_now))
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
                    ['MakeDir S:Probe', 'Run >NIL: HWProbe SPEED WRITE UNIT=2 ICON=52,72'])
     scratch = os.path.join(d, 'scratch.hda')
@@ -2068,7 +2076,6 @@ def t_speed(args, d):
     text = open(p, encoding='latin-1').read()
     got = speed_values(text)
     check(got, 'Not found: values in S:Probe/Speed.txt')
-    qemu_now = PIN.qemu_build_id()
     if args.update_refs:
         os.makedirs(REF, exist_ok=True)
         head = '# commit: %s\n# qemu: %s\n' % (PIN.commit(), qemu_now)     # before the file is rewritten
@@ -2076,11 +2083,6 @@ def t_speed(args, d):
             f.write(head)
             f.write(''.join('%s: %d %s\n' % (k, v, u) for k, (v, u) in got.items()))
         return 'reference stored (%d values, qemu %s)' % (len(got), qemu_now)
-    check(os.path.exists(SPEED_REF), 'Not compared: no reference %s (--update-refs)' % SPEED_REF)
-    rtext = open(SPEED_REF, encoding='latin-1').read()
-    head = dict(re.findall(r'^# (commit|qemu): (.*)$', rtext, re.M))
-    check('qemu' in head, 'Not compared: %s names no qemu build (--update-refs)' % SPEED_REF)
-    check(head['qemu'] == qemu_now, 'Not comparable: %s from qemu %s, this run qemu %s (--update-refs)' % (SPEED_REF, head['qemu'], qemu_now))
     ref = speed_values(rtext)
     slow, rows = [], []
     for k, (rv, unit) in ref.items():
