@@ -10,6 +10,8 @@ SECTIONS {
   blog_buf = ALIGN(cart_copy + (cart_data_end - cart_data), 16);
   crash_buf = ALIGN(blog_buf + 32768, 16);   /* link.ld */
   cia_none_page = ALIGN(crash_buf + 16448, 4096);   /* link.ld */
+  vbr_tab = cia_none_page + 4096;   /* link.ld */
+  ASSERT(vbr_tab + 4096 <= 0x00F4DC00, "no room for the page at $BFF000 and vbr_tab")
   . = 0x00F80000;
   .rom : { ks.o(.data) }
   /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }

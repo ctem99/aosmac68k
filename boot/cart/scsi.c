@@ -990,7 +990,7 @@ static void caps_scsi(void)
 	c[CAPS_SCSI] = CAPS_SCSI_FILLED | ids; c[CAPS_SCSITYPES] = types; c[CAPS_SCSINET] = net;
 }
 
-void scsi_init(void)
+COLD void scsi_init(void)
 {
 	u32 base, i;
 	int ndh = 0, pass;

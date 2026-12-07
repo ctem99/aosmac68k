@@ -424,7 +424,7 @@ u32 macaudio_abort(u32 base, struct ioa *io)
 
 extern const u32 macaudio_vectors[];
 extern const char aud_name[], aud_id[];
-u32 macaudio_init(void)
+COLD u32 macaudio_init(void)
 {
 	u32 base;
 	dev_core_init();
