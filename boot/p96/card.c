@@ -51,6 +51,7 @@ extern void *exec_openlib(const char *name, u32 version);
 extern void exec_cacheclear(void);       /* card.S: CacheClearU */
 extern void cb_MaskCopy8(void), cb_MaskCopyD(void);   /* card.S: mask_copy8, mask_copyd; every register kept */
 static void patch_mask_copy(struct BoardInfo *bi);
+static void patch_ps(u8 *h0, u8 *h1);
 extern void abm_wrap(void);              /* card.S: AllocBitMap wrapper for the V40 picture.datatype */
 extern u32 abm_orig;
 static void *gfx;
@@ -196,7 +197,7 @@ int init_card(struct BoardInfo *bi)
 	bi->blit[BLIT_BlitPattern] = cb_BlitPattern;
 	bi->blit[BLIT_BlitPlanar2Chunky] = cb_BlitPlanar2Chunky;
 	bi->blit[BLIT_BlitPlanar2Direct] = cb_BlitPlanar2Direct;
-	patch_mask_copy(bi);                 /* the soft sprite's masked copy */
+	patch_mask_copy(bi);                 /* the soft sprite's masked copy and its move */
 	/* video RAM alone: board memory chunks on 32-byte steps for the DAFB video base (card.S) */
 	if (!shadow && bi->AllocCardMem && !acm_orig) { acm_orig = bi->AllocCardMem; bi->AllocCardMem = cb_AllocCardMem; }
 
@@ -959,6 +960,163 @@ static void patch_mask_copy(struct BoardInfo *bi)
 		exec_permit();
 		dbg("[Mac.card] rtg.library masked copy at "); dbgx((u32)f); dbg(" patched\n");
 	}
+	patch_ps(h0, h1);
+}
+
+/* ---- pointer move: rtg.library 40.3945's MoveSprite patch (hunk 4 + $3C38) moves the soft sprite in steps,
+ * each a routine of hunk 4: the old background put back (+ $3446, called at + $4038), the new rectangle
+ * computed (+ $37E4), the new background saved (+ $334C) and the pointer drawn (+ $35EC). Between the
+ * first and the last step the frame buffer holds no pointer, and a frame the DAFB scans then shows none
+ * (docs/p96.md "Pointer"). InitCard writes a JMP to card.S cb_PsMove over + $401C (BTST #5,$2C(A2), six
+ * bytes: the start of the steps) when the routine is the expected one (FNV-1a hash over + $3C38..+ $4127
+ * with its 16 relocated longwords as 0, each of those checked against its target). ps_move runs the steps
+ * so that the frame buffer holds a pointer at every moment:
+ * - old and new rectangle overlapping: the screen area of both goes into a buffer in RAM, the old
+ *   background from the save buffer and the new one into it are copied there (the copies + $3446 and
+ *   + $334C make for a bitmap in the card's format with BIF_HASSPRITEBUFFER clear: MouseSaveBuffer with
+ *   128 bytes a row, + $3362), + $35EC draws the pointer into it (the bitmap's RenderInfo pointed at the
+ *   buffer, under Forbid), and the area goes back to the screen row by row: each pixel goes from the old
+ *   picture to the new one in one write;
+ * - apart: the new background is saved into a second save buffer, the pointer drawn, the old background
+ *   put back, and the second buffer copied into rtg.library's.
+ * Frame of the MoveSprite patch (A7 at + $401C): + $36 and + $38 old MouseX and MouseY, + $64 the old
+ * MouseRect, + $6C the bounds given to + $37E4; A2 the BitMapExtra, A5 the BoardInfo. + $37E4 limits the
+ * rectangle to 32 x 48 pixels, so two overlapping ones fit 64 x 96. */
+#define PS_W 64
+#define PS_H 96
+#define PS_SAVE (128 * 48)
+_Static_assert(__builtin_offsetof(struct BoardInfo, Flags) == 0xBA, "BoardInfo Flags");
+_Static_assert(__builtin_offsetof(struct BoardInfo, MouseX) == 0x566, "BoardInfo MouseX");
+_Static_assert(__builtin_offsetof(struct BoardInfo, MouseRect) == 0x576, "BoardInfo MouseRect");
+_Static_assert(__builtin_offsetof(struct BoardInfo, MouseSaveBuffer) == 0x586, "BoardInfo MouseSaveBuffer");
+struct prect { s16 x0, y0, x1, y1; };
+extern u32 call_regs(void *fn, struct regs *r);   /* card.S: fn with the registers of r, its d0 */
+extern void cb_PsMove(void);
+void *ps_back;                           /* card.S: hunk 4 + $4106, the end of the soft sprite steps */
+static void *ps_hide, *ps_rect, *ps_save, *ps_show;
+static u8 *ps_buf, *ps_sbuf;
+
+/* card.S: h rows of n bytes (n up to 259), the first row's destination brought to a longword boundary
+ * by up to 3 bytes, the rest of each row as longwords and up to 3 bytes */
+extern void ps_copy(u8 *d, s32 dbpr, const u8 *s, s32 sbpr, u32 n, s32 h);
+
+static u32 ps_call(void *fn, struct regs *c, void *a0, void *a1, void *a2, s32 d0, s32 d1)
+{
+	c->a[0] = a0; c->a[1] = a1; c->a[2] = a2; c->d[0] = (u32)d0; c->d[1] = (u32)d1;
+	return call_regs(fn, c);
+}
+
+/* r: the registers at + $401C (card.S cb_PsMove), the frame above them */
+void ps_move(struct regs *r)
+{
+	struct BoardInfo *bi = r->a[5];
+	u8 *bmx = r->a[2], *fr = (u8 *)(r + 1);
+	volatile u16 *fl = (volatile u16 *)(bmx + 0x2C);          /* BitMapExtra flags */
+	struct RenderInfo *ri = (struct RenderInfo *)(bmx + 0x1C);
+	struct prect *o = (struct prect *)(fr + 0x64), *n = (struct prect *)bi->MouseRect;
+	s32 ox = *(s16 *)(fr + 0x36), oy = *(s16 *)(fr + 0x38), mx, my, pb = (s32)px_size(ri->RGBFormat);
+	s32 ux0, uy0, uw, uh, rows, k, sbpr;
+	struct regs *c = r;                  /* the calls' registers: + $4106 sets A0 and A6 and takes the others from its stack */
+	u8 *save0, *scr, *buf, *vb, *mem;
+	s16 bpr;
+
+	if (!(*fl & BMEF_SPRITESAVED) || !pb || pb > (s32)bpp || !ps_buf || (bi->Flags & BIF_HASSPRITEBUFFER)) {
+		/* rtg.library's order, as + $401C..+ $40A0 */
+		if (*fl & BMEF_SPRITESAVED) { ps_call(ps_hide, c, bi, bmx, o, ox, oy); *fl &= 0x9FFF; }
+		if (!(u16)ps_call(ps_rect, c, bmx, fr + 0x6C, bmx, 0, 0)) return;
+		if (ri->RGBFormat || (*(u8 **)(bmx + 0x10))[5] > 2) *fl |= 0x4000;
+		ps_call(ps_save, c, bi, bmx, n, bi->MouseX, bi->MouseY);
+		ps_call(ps_show, c, bi, bmx, bmx, 0, 0);
+		*fl |= BMEF_SPRITESAVED;
+		return;
+	}
+	exec_forbid();
+	if (!(u16)ps_call(ps_rect, c, bmx, fr + 0x6C, bmx, 0, 0)) {   /* new position off the bitmap */
+		ps_call(ps_hide, c, bi, bmx, o, ox, oy);
+		*fl &= 0x9FFF;
+		exec_permit();
+		return;
+	}
+	mx = bi->MouseX; my = bi->MouseY;
+	ux0 = o->x0 < n->x0 ? o->x0 : n->x0; uy0 = o->y0 < n->y0 ? o->y0 : n->y0;
+	uw = (o->x1 > n->x1 ? o->x1 : n->x1) - ux0 + 1; uh = (o->y1 > n->y1 ? o->y1 : n->y1) - uy0 + 1;
+	rows = n->y1 - my + 1;
+	if (o->x0 <= n->x1 && n->x0 <= o->x1 && o->y0 <= n->y1 && n->y0 <= o->y1 && uw <= PS_W && uh <= PS_H) {
+		/* the buffer gets the screen area of both rectangles; the old background goes from the save
+		 * buffer into it and the new one from it into the save buffer (the copies of + $3446 and
+		 * + $334C: pixel (x, y) of a rectangle at (y - MouseY) * 128 + (x - MouseX) * pb there), + $35EC
+		 * draws the pointer into it, and the area goes back to the screen row by row */
+		bpr = ri->BytesPerRow;
+		sbpr = PS_W * pb;
+		save0 = bi->MouseSaveBuffer;
+		scr = ri->Memory + uy0 * bpr + ux0 * pb;
+		buf = ps_buf + ((u32)scr & 3);
+		vb = buf - uy0 * sbpr - ux0 * pb;
+		ps_copy(buf, sbpr, scr, bpr, (u32)(uw * pb), uh);
+		ps_copy(vb + o->y0 * sbpr + o->x0 * pb, sbpr, save0 + (o->y0 - oy) * 128 + (o->x0 - ox) * pb, 128,
+			(u32)((o->x1 - o->x0 + 1) * pb), o->y1 - o->y0 + 1);
+		ps_copy(save0 + (n->y0 - my) * 128 + (n->x0 - mx) * pb, 128, vb + n->y0 * sbpr + n->x0 * pb, sbpr,
+			(u32)((n->x1 - n->x0 + 1) * pb), n->y1 - n->y0 + 1);
+		mem = ri->Memory;
+		ri->Memory = vb;
+		ri->BytesPerRow = (s16)sbpr;
+		ps_call(ps_show, c, bi, bmx, bmx, 0, 0);
+		ri->Memory = mem;
+		ri->BytesPerRow = bpr;
+		ps_copy(scr, bpr, buf, sbpr, (u32)(uw * pb), uh);
+	} else if (rows > 0 && rows * 128 <= PS_SAVE) {
+		/* the save buffer: pixel (x, y) of the rectangle at (y - MouseY) * 128 + (x - MouseX) * pb */
+		save0 = bi->MouseSaveBuffer;
+		bi->MouseSaveBuffer = ps_sbuf;
+		ps_call(ps_save, c, bi, bmx, n, mx, my);
+		ps_call(ps_show, c, bi, bmx, bmx, 0, 0);
+		bi->MouseSaveBuffer = save0;
+		ps_call(ps_hide, c, bi, bmx, o, ox, oy);
+		k = (n->y0 - my) * 128 + (n->x0 - mx) * pb;
+		ps_copy(save0 + k, 128, ps_sbuf + k, 128, (u32)((n->x1 - n->x0 + 1) * pb), n->y1 - n->y0 + 1);
+	} else {
+		ps_call(ps_hide, c, bi, bmx, o, ox, oy);
+		ps_call(ps_save, c, bi, bmx, n, mx, my);
+		ps_call(ps_show, c, bi, bmx, bmx, 0, 0);
+	}
+	*fl |= 0x4000 | BMEF_SPRITESAVED;
+	exec_permit();
+}
+
+static void patch_ps(u8 *h0, u8 *h1)
+{
+	/* the relocated longwords of hunk 4 + $3C38..+ $4127: place, hunk, target */
+	static const u32 rel[16][3] = {
+		{ 0x3C46, 0, 0x900 }, { 0x3C9C, 1, 0x16904 }, { 0x3CEE, 0, 0x904 }, { 0x3D58, 0, 0x914 },
+		{ 0x3D8C, 0, 0x914 }, { 0x3DA8, 0, 0x914 }, { 0x3DF2, 1, 0x157F4 }, { 0x3E08, 2, 0x12E },
+		{ 0x4004, 1, 0x15F5C }, { 0x4012, 1, 0x1606A }, { 0x403A, 4, 0x3446 }, { 0x404E, 4, 0x37E4 },
+		{ 0x408A, 4, 0x334C }, { 0x4096, 4, 0x35EC }, { 0x410C, 0, 0x904 }, { 0x411A, 1, 0x16A12 } };
+	u8 *h[5], *f;
+	u32 k, i, hash = 0x811C9DC5u, ok = 1;
+	h[0] = h0; h[1] = h1;
+	for (k = 2; k < 5; k++) h[k] = (u8 *)((*(u32 *)(h[k - 1] - 4) << 2) + 4);
+	for (k = 0; k < 16; k++)
+		if (*(u32 *)(h[4] + rel[k][0]) != (u32)(h[rel[k][1]] + rel[k][2])) ok = 0;
+	for (i = 0x3C38, k = 0; i < 0x4128; i++) {     /* FNV-1a as fnv(), the relocated longwords as 0 */
+		if (k < 16 && i >= rel[k][0] + 4) k++;
+		hash = (hash ^ (k < 16 && i >= rel[k][0] ? 0 : h[4][i])) * 0x01000193u;
+	}
+	f = h[4] + 0x401C;
+	if (!ok || hash != 0x8936BC4Fu) {
+		dbg("[Mac.card] Not patched: rtg.library pointer move at "); dbgx((u32)f); dbg(" (other code)\n"); return;
+	}
+	ps_hide = h[4] + 0x3446; ps_rect = h[4] + 0x37E4; ps_save = h[4] + 0x334C; ps_show = h[4] + 0x35EC;
+	ps_back = h[4] + 0x4106;
+	if (!(ps_buf = exec_alloc(PS_W * PS_H * bpp + 4)) || !(ps_sbuf = exec_alloc(PS_SAVE))) {
+		ps_buf = 0;
+		dbg("[Mac.card] Not patched: rtg.library pointer move (no memory)\n"); return;
+	}
+	exec_forbid();
+	*(u16 *)f = 0x4EF9;
+	*(u32 *)(f + 2) = (u32)cb_PsMove;
+	exec_cacheclear();
+	exec_permit();
+	dbg("[Mac.card] rtg.library pointer move at "); dbgx((u32)f); dbg(" patched\n");
 }
 
 #ifdef CHECK
@@ -979,7 +1137,6 @@ static void patch_mask_copy(struct BoardInfo *bi)
 #undef blit_p2d
 #undef mask_copy8
 #undef mask_copyd
-extern void call_regs(void *fn, struct regs *r);   /* card.S: fn with the registers of r */
 #define CHK_SIZE (2u << 20)
 enum { OP_FILL, OP_COPY, OP_P2C, OP_INV, OP_TPL, OP_PAT, OP_P2D, OP_MASK, OP_MASKD, OPS };
 static u8 *chk0, *chk1;
