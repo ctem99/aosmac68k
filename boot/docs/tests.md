@@ -25,6 +25,30 @@ Built in a scratch folder <d> (DESIGN.md D6; xdftool and python from /Volumes/os
 
 Check: `wb31_hdf_install.py verify` gives 572 files, 92 directories, 3335024 bytes. A worktree also needs
 boot/cart/ks.rom copied from the main checkout (not in git).
+
+### Pinned versions
+
+tests/run.py checks these at every start, before the build: one line each ("pin ok" or "pin BAD" with the
+difference), also first in out/tests/summary.txt and in out/tests/pins.txt. A difference stops the run
+(exit 2); --unpinned runs anyway, and --update-refs never stores references from such a run. The pins
+are in tests/pins.py; a pin is changed there in the same commit as the references it moves.
+
+| Item | Pinned | Checked |
+|---|---|---|
+| qemu | 11.1.2 with the 7 patches of tests/build_qemu.sh | the binary tests/qemu.py runs is /Volumes/osport/common/qemu-aos/bin/qemu-system-m68k (QEMU set to another: BAD); its version line; BUILD.txt beside it names the script's tarball sha256, its patch list in order with the sha256 of each patch file of this checkout, and the binary's sha256 |
+| gcc | m68k-elf-gcc 16.2.0 | `m68k-elf-gcc --version` |
+| Kickstart | boot/cart/ks.rom: 40.63 (ROM header), CRC32 FC24AE0D | sha256 and the ROM checksum (sum with carry $FFFFFFFF) |
+| Mac ROM | F1ACAD13, the 1 MB ROM tests/qemu.py starts (MAC_ROM) | stored checksum, the sum of the words from offset 4 |
+| 68040.library | 68040 37.30 (18.1.93), from the Workbench 3.1 install | sha256 of LIBS:68040.library on the volume |
+| Picasso96 | 2.0: rtg.library 40.3945, emulation.library 40.389, fastlayers.library 40.48, Picasso96API.library 2.300 | sha256 of each on the volume (the files of the archive's Picasso96Install/Libs) |
+| WHDLoad | 20.1 (13.10.2026): C/WHDLoad of /Volumes/osport/resources/soft/amigaos/m68k/WHDLoad/WHDLoad_20.1_usr.lha | sha256 of C:WHDLoad when the volume has one (the test volume above has none; the WHDLoad loop's volumes have it) |
+
+tests/ref/speed.txt begins with "# commit:" (the commit it was taken on, "with uncommitted changes" when
+tracked files differed) and "# qemu:" (version, patch count, build id: the first 12 hex digits of a
+sha256 over the version, the tarball's sha256 and each patch's name and sha256). The speed test compares
+only against a reference of the same qemu build; another build is "Not comparable" until --update-refs.
+A qemu patch changed in place (patched into the build tree by hand) fails the BUILD.txt check: rebuild
+with `sh tests/build_qemu.sh`.
 tests/run.py builds everything (make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest shrtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test; the release test also
 make RELEASE=1), runs the tests in qemu without a window (QEMU_DISPLAY=cocoa: with one) and with the sound to a WAV file or to none (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure (START
@@ -71,7 +95,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | macvol | -kernel | an HFS+ volume made by hdiutil (Apple partition map) read with names, CRC-32 and the resource fork equal to the host's tree; an HFS volume (hfsutils) with the WRITE option: StartNotify on a file and on its directory (bench/fstest NOTIFY), Copy SYS:C ALL CLONE to it and back equal in content, dates and protection bits, Protect, Filenote (a comment; "TEXT/ttxt" sets type and creator, seen by hfsutils), Rename, a resource fork written as "Sort.rsrc", Relabel, then 600 random operations (bench/fstest STRESS) without a mismatch; on the host fsck_hfs finds the volume clean and macfs/host/fstool reads the manifest's objects back equal |
 | windows | -kernel | bench/wintest: a 5-line hires bar whose DIWHIGH window ends at line $23, then a lores view in a second window (lines $2A-$121): the view fills the screen (green at the centre and the sides); past line 255: WAIT $FF07 then WAIT $FE,$DF (passed at once) and colour 1 blue, WAIT $FF,$DF then WAIT $10,$07 (line $110) and colour 1 magenta, both at the bottom of the screen; no [alert]/[exc] |
 | vbr0 | -kernel | bench/vbrtest installed as C:WHDLoad: after a write into page 0 above the vectors, its MOVEC to VBR is rerouted (control register $FFF), MOVEC 0 to VBR then VBR read back gives 0 with the CPU on the cartridge's table, a TRAP #0 with its handler at $80 and the supervisor stack at $600 is taken, VBR set back; Workbench, no [alert]/[exc] |
-| speed | -kernel | qemu -icount shift=5,sleep=off (SPEED_ICOUNT; empty: the host clock): `HWProbe SPEED WRITE UNIT=2 ICON=52,72` from S:User-Startup; each value of S:Probe/Speed.txt (docs/diagnostics.md "Speed set") within 15 % (SPEED_MARGIN) of tests/ref/speed.txt: a cost above, a rate below fails; out/tests/speed/compare.txt holds both columns |
+| speed | -kernel | qemu -icount shift=5,sleep=off (SPEED_ICOUNT; empty: the host clock): `HWProbe SPEED WRITE UNIT=2 ICON=52,72` from S:User-Startup; each value of S:Probe/Speed.txt (docs/diagnostics.md "Speed set") within 15 % (SPEED_MARGIN) of tests/ref/speed.txt: a cost above, a rate below fails; a reference of another qemu build is not compared ("Pinned versions"); out/tests/speed/compare.txt holds both columns and both commits |
 | fullcheck | Mac ROM | Early Startup Control ▸ Full Check..., Restart: the Mac restarts, stage 2 runs the Mac part, AmigaOS starts and S:User-Startup's `HWProbe VALIDATE PENDING` the AmigaOS part; both parts' items in Full check.txt (reports.py --summary, 14 Mac and 38 AmigaOS items with their expected status), the one-shot flag cleared |
 | validate | Mac ROM | F held: the Mac part; `HWProbe VALIDATE PENDING KEYS=20 WRITE POWEROFF` with F11 and Shift sent: F11, key-up loss and the scratch write test pass, left-only 440 Hz and right-only 880 Hz on qemu's WAV output (±10 %), qemu ends (soft power off) |
 | hwtest | Mac ROM | D held: the hardware test; Hardware test.txt with 32 items passing, the tones per channel on the WAV output, a key restarts the Mac (a second stage 2 start) |
@@ -98,7 +122,8 @@ exit status counts both (the release test prints nothing on the serial port and 
 start begins in 24-bit mode (PRAM $8A is 0), so the gate restarts the Mac once into 32-bit addressing,
 through ReStart ($0A) at interrupt level 7; through ROMBase+$90 at level 0, 13 of 560 starts stop at the
 happy Mac (analysis/machines.md section 8).
---update-refs stores new reference screens.
+--update-refs stores new reference screens and the speed values (with the commit and qemu build), only
+from a run with every pin matching.
 
 Layout test: `make layouttest TEST_HDF=<hdf>` (= python3 -I tests/layout.py) runs tests of the suite (--only,
 serial by default) on cartridges with perturbed memory layouts: base, N bytes of code in cart/vecs.c, and an

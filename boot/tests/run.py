@@ -2,16 +2,21 @@
 """run.py: build everything and run the standard checks in qemu (visible windows), each against its
 expected result; summary table; exit status 1 on any failure (START results included).
 
-usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--keep] [--update-refs]
+usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--keep] [--update-refs] [--unpinned]
   --hdf          Workbench 3.1 volume image with Picasso96 2.0 (env TEST_HDF); copied, never modified
   -j N           qemu runs at the same time (default 3)
   --only         comma-separated test names (see --list)
-  --update-refs  store this run's screenshots as the references (tests/ref/*.ppm.gz)
+  --update-refs  store this run's screenshots as the references (tests/ref/*.ppm.gz) and the speed values
+                 with this checkout's commit and qemu build (tests/ref/speed.txt); only with every pin matching
+  --unpinned     run although a pinned version differs (the start check of tests/pins.py: qemu build and
+                 patches, gcc, Kickstart and Mac ROM checksums, 68040.library, Picasso96, WHDLoad); without
+                 it such a run stops before the build (exit 2)
   --retries N    runs of a failed test repeated (default 1); the detail column names the run and
                  the first failure. A failed rom test whose serial log has no stage 2 line is reported
                  as START (the Mac ROM did not start the boot image; release builds print nothing and
                  stay FAIL), counted apart from the failures and in the exit status
-Output: out/tests/<test>/ (A.log, B.log, screenshots, cmdline.txt, qemu.txt), out/tests/summary.txt.
+Output: out/tests/<test>/ (A.log, B.log, screenshots, cmdline.txt, qemu.txt), out/tests/summary.txt (the
+pinned items first, also in out/tests/pins.txt).
 
 Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.elf):
   wb_rom     rom, single image: Workbench with Mac.card (SetSwitch on), no Alert or exception, screen
@@ -114,12 +119,13 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              macscsi.device, Paula mixer per level, Workbench drag and drawer, reads on VBR 0); every
              value within 15 % of tests/ref/speed.txt (--update-refs stores this run's)
 """
-import argparse, random, unicodedata, zlib, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
+import argparse, random, re, unicodedata, zlib, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import qemu as Q
+import pins as PIN
 
 OUT = os.path.join(BOOT, 'out')
 TOUT = os.path.join(OUT, 'tests')
@@ -2017,6 +2023,7 @@ def speed_values(text):
     import re
     out = {}
     for l in text.split('\n'):
+        if l.startswith('#'): continue
         m = re.match(r'^(\S.*?): (\d+) ([A-Za-z/ ]+)$', l.rstrip())
         if m: out[m.group(1)] = (int(m.group(2)), m.group(3))
     return out
@@ -2040,6 +2047,14 @@ def t_speed(args, d):
     -icount SPEED_ICOUNT. Each value of S:Probe/Speed.txt against tests/ref/speed.txt: a cost more than
     SPEED_MARGIN (15 %) above its reference, or a rate that far below, fails; out/tests/speed/compare.txt
     holds both columns"""
+    qemu_now = PIN.qemu_build_id()
+    if not args.update_refs:                    # the reference's provenance, before the qemu run
+        check(os.path.exists(SPEED_REF), 'Not compared: no reference %s (--update-refs)' % SPEED_REF)
+        rtext = open(SPEED_REF, encoding='latin-1').read()
+        head = dict(re.findall(r'^# (commit|qemu): (.*)$', rtext, re.M))
+        check('qemu' in head, 'Not compared: %s names no qemu build (--update-refs)' % SPEED_REF)
+        check(head['qemu'] == qemu_now, 'Not comparable: %s from qemu %s, this run qemu %s (--update-refs)'
+              % (SPEED_REF, head['qemu'], qemu_now))
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
                    ['MakeDir S:Probe', 'Run >NIL: HWProbe SPEED WRITE UNIT=2 ICON=52,72'])
     scratch = os.path.join(d, 'scratch.hda')
@@ -2063,10 +2078,12 @@ def t_speed(args, d):
     check(got, 'Not found: values in S:Probe/Speed.txt')
     if args.update_refs:
         os.makedirs(REF, exist_ok=True)
-        with open(SPEED_REF, 'w') as f: f.write(''.join('%s: %d %s\n' % (k, v, u) for k, (v, u) in got.items()))
-        return 'reference stored (%d values)' % len(got)
-    check(os.path.exists(SPEED_REF), 'Not compared: no reference %s (--update-refs)' % SPEED_REF)
-    ref = speed_values(open(SPEED_REF, encoding='latin-1').read())
+        head = '# commit: %s\n# qemu: %s\n' % (PIN.commit(), qemu_now)     # before the file is rewritten
+        with open(SPEED_REF, 'w') as f:
+            f.write(head)
+            f.write(''.join('%s: %d %s\n' % (k, v, u) for k, (v, u) in got.items()))
+        return 'reference stored (%d values, qemu %s)' % (len(got), qemu_now)
+    ref = speed_values(rtext)
     slow, rows = [], []
     for k, (rv, unit) in ref.items():
         v = got.get(k, (None,))[0]
@@ -2074,6 +2091,7 @@ def t_speed(args, d):
         rows.append('%-60s %10d %10s  %s%s' % (k, rv, '-' if v is None else v, unit, '  <-' if bad else ''))
         if bad: slow.append('%s %s (reference %d %s)' % (k, 'not measured' if v is None else v, rv, unit))
     with open(os.path.join(d, 'compare.txt'), 'w') as f:
+        f.write('reference: commit %s, qemu %s\nthis run:  commit %s, qemu %s\n\n' % (head.get('commit', '?'), head['qemu'], PIN.commit(), qemu_now))
         f.write('%-60s %10s %10s\n' % ('item', 'reference', 'this run') + '\n'.join(rows) + '\n')
     check(not slow, 'Slower or missing: %d of %d value(s) beyond %d %%: %s' % (len(slow), len(ref), round(SPEED_MARGIN * 100), '; '.join(slow[:3])))
     return '%d values within %d %% of tests/ref/speed.txt' % (len(ref), round(SPEED_MARGIN * 100))
@@ -2107,6 +2125,7 @@ def main():
     ap.add_argument('--update-refs', action='store_true')
     ap.add_argument('--mem', type=int, help='RAM of every qemu run in MB (default 64)')
     ap.add_argument('--retries', type=int, default=1)
+    ap.add_argument('--unpinned', action='store_true')
     args = ap.parse_args()
     if args.mem: Q.MEM = args.mem
     if args.list:
@@ -2115,6 +2134,16 @@ def main():
     if not args.hdf or not os.path.exists(args.hdf):
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
+    pinned = PIN.check_all(args.hdf, XDF, Q.QEMU, Q.AOS_QEMU, Q.MAC_ROM)
+    pin_lines = ['pin %-4s %s%s' % ('BAD' if bad else 'ok', what, ': ' + '; '.join(bad) if bad else '') for what, bad in pinned]
+    print('\n'.join(pin_lines), flush=True)
+    os.makedirs(TOUT, exist_ok=True)
+    with open(os.path.join(TOUT, 'pins.txt'), 'w') as f: f.write('\n'.join(pin_lines) + '\n')
+    nbad = sum(1 for _, bad in pinned if bad)
+    if nbad and (args.update_refs or not args.unpinned):
+        print('Not started: %d pinned item(s) differ (tests/pins.py, docs/tests.md "Pinned versions")%s'
+              % (nbad, '; references are stored only from a pinned run' if args.update_refs else '; --unpinned runs anyway'))
+        return 2
     if not args.no_build:
         print('build: make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest shrtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test')
         r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'macfs', 'macfs-host', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'shrtest', 'paulatest', 'traptest', 'cputest', 'shutdown', 'installer', 'wintest', 'vbrtest', 'chkautoinc-test'],
@@ -2166,7 +2195,7 @@ def main():
         t.start()
         time.sleep(3)                          # staggered qemu starts
     for t in th: t.join()
-    lines = ['%-10s %-6s %-5s %6s  %s' % ('test', 'path', 'result', 'time', 'detail')]
+    lines = pin_lines + ['', '%-10s %-6s %-5s %6s  %s' % ('test', 'path', 'result', 'time', 'detail')]
     for n, _, _ in tests:
         p, r, s, det = results[n]
         lines.append('%-10s %-6s %-5s %5.0fs  %s' % (n, p, r, s, det))

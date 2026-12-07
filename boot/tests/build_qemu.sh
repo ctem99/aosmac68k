@@ -11,7 +11,8 @@
 #   qemu-macfb-dafb-base.patch    the display starts at the DAFB video base registers (Mac.card SetPanning)
 #   qemu-coreaudio-volume.patch   sound output at QEMU_AUDIO_VOLUME per cent (default 0: silent; sound is checked from WAV captures)
 # The source tarball is fetched once into PREFIX/src and checked against SHA below. Build tree:
-# PREFIX/build; the record of the build (version, patches with their sha256): PREFIX/BUILD.txt.
+# PREFIX/build; the record of the build (version, tarball, patches with their sha256, the binary's sha256):
+# PREFIX/BUILD.txt, which tests/pins.py checks at every start of tests/run.py.
 # Needs: Xcode command line tools, glib, pixman, pkg-config, ninja (Homebrew), python3.
 set -eu
 VER=11.1.2
@@ -54,5 +55,6 @@ make install
 	echo "tarball sha256 $SHA"
 	for p in $PATCHES; do echo "$p sha256 $(shasum -a 256 "$HERE/$p" | cut -d' ' -f1)"; done
 	"$PREFIX/bin/qemu-system-m68k" --version | head -1
+	echo "binary sha256 $(shasum -a 256 "$PREFIX/bin/qemu-system-m68k" | cut -d' ' -f1)"
 } > "$PREFIX/BUILD.txt"
 echo "built: $PREFIX/bin/qemu-system-m68k"
