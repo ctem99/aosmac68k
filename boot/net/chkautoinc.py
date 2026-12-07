@@ -86,12 +86,13 @@ def functions(elf):
     return sorted(fns)
 
 
-def check(elf):
+def decoded(elf):
+    """(functions, instructions): the STT_FUNC symbols with a size (functions()) and [(address, text, function
+    name)] of every instruction decoded inside them, each address once, switch tables left out (module
+    docstring). chkops.py checks the same instructions for opcodes."""
     fns = functions(elf)
-    if not fns:
-        return ['Not checked: %s (no function symbols with a size)' % elf], 0
+    if not fns: return fns, []
     starts = [a for a, _, _ in fns]
-    bad = []
     lines = objdump(elf)
     skip, after = [], []                  # tables to the next table or the function's end; the code after each
     # tables and branch targets depend on each other (instructions read inside a table give no targets):
@@ -119,16 +120,23 @@ def check(elf):
         for r in branch_targets(t, []) | main_targets:
             for te, stop in after:
                 if te <= r < stop and (r, stop) not in done: todo.append((r, stop))
-    seen = set()
+    seen, out = set(), []
     for text, main in texts:
         for pc, _, ins in insns(text):
-            if not PAT.search(ins) or pc in seen: continue
+            if pc in seen: continue
             if main and any(s <= pc < e for s, e in skip): continue
             k = bisect.bisect_right(starts, pc) - 1
             if k >= 0 and pc < fns[k][1]:
                 seen.add(pc)
-                bad.append('%x: %s (%s)' % (pc, ins, fns[k][2]))
-    return bad, len(fns)
+                out.append((pc, ins, fns[k][2]))
+    return fns, out
+
+
+def check(elf):
+    fns, ins = decoded(elf)
+    if not fns:
+        return ['Not checked: %s (no function symbols with a size)' % elf], 0
+    return ['%x: %s (%s)' % (pc, t, name) for pc, t, name in ins if PAT.search(t)], len(fns)
 
 
 def main():

@@ -118,12 +118,17 @@ out/models/summary.md, out/models/sheet.png and out/models/<run>/; --db writes t
 analysis/machines-db/ as emulated data. MAME ROM sets: MAME_ROMPATH (the non-merged sets of the Mac
 drivers, device ROMs included).
 
-Build checks: net/chkautoinc.py checks every compiled binary (cartridge, stage 2, Mac.card, the net and bench
-programs) for the m68k-elf-gcc 16.2 -O2 auto-increment miscompile, in the functions of its symbol table only.
-Switch tables (after gcc's dispatch "jmp (2,pc,Xn.w)") are not read as code: a table ends at the nearest
-address a branch or one of its entries reaches, and the code after it is decoded from there. Self test:
-`make chkautoinc-test` (part of the suite's build): a table word $2060 ("movea.l -(a0),a0") is not reported,
-the same pattern in real code is.
+Build checks: net/chkops.py checks every compiled binary (cartridge, stage 2, Mac.card, macfs, the net and
+bench programs), in the functions of its symbol table only, for the m68k-elf-gcc 16.2 -O2 auto-increment
+miscompile (net/chkautoinc.py) and for MOVE16, TAS, CAS, CAS2, ILLEGAL and gcc's TRAP #7; the cartridge
+also for FPU instructions (--fpu). A test program's deliberate instruction is accepted in its function only
+(--allow: crashtest child_illegal ILLEGAL, the hardware test t_cpu CAS). Switch tables (after gcc's dispatch
+"jmp (2,pc,Xn.w)") are not read as code: a table ends at the nearest address a branch or one of its entries
+reaches, and the code after it is decoded from there. Self tests: `make chkautoinc-test` (part of the
+suite's build): a table word $2060 ("movea.l -(a0),a0") is not reported, the same pattern in real code is;
+net/test_chkops.py: one function per rule is reported, a RomTag word $4AFC in data is not. The cartridge
+build prints its room (cart/link.ld cart_room): the bytes the end of the crash record can still move before
+the pages at $BFF000 and vbr_tab reach $F4DC00.
 
 ## Bench
 

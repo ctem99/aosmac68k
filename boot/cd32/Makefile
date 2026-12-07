@@ -2,7 +2,7 @@
 # Output: ../out/cd32/
 CC     = m68k-elf-gcc
 LD     = m68k-elf-ld
-CFLAGS = -mcpu=68020 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fomit-frame-pointer -nostdlib -Wall -Wno-array-bounds -fno-auto-inc-dec
+CFLAGS = -mcpu=68020 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fno-delete-null-pointer-checks -fomit-frame-pointer -nostdlib -Wall -Wno-array-bounds -fno-auto-inc-dec
 O     ?= ../out/cd32
 H2E    = python3 -I ../p96/elf2hunk.py
 # make CDDEBUG=1 O=../out/cd32dbg: cd.device with every command on the serial console (test builds)
@@ -22,5 +22,5 @@ $(O)/cd.device: cdd.S cdd.c cd32.ld | $(O)
 	$(CC) $(CFLAGS) -c cdd.S -o $(O)/cdds.o
 	$(CC) $(CFLAGS) -c cdd.c -o $(O)/cddc.o
 	$(LD) -q -T cd32.ld -o $(O)/cdd.elf $(O)/cdds.o $(O)/cddc.o $$($(CC) -mcpu=68020 -print-libgcc-file-name)
-	python3 -I ../net/chkautoinc.py $(O)/cdd.elf
+	python3 -I ../net/chkops.py $(O)/cdd.elf
 	$(H2E) $(O)/cdd.elf $@

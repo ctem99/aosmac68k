@@ -7,7 +7,7 @@ O      ?= ../out/macfs
 OS31SRC ?= /Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1
 # -fno-auto-inc-dec: the m68k-elf-gcc 16.2 -O2 auto-increment miscompile (net/chkautoinc.py)
 CFLAGS  = -mcpu=68040 -O2 -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fno-auto-inc-dec \
-          -fomit-frame-pointer -nostdlib -Wall -Wno-array-bounds -Ilibc -I. $(if $(filter 1,$(RELEASE)),-DRELEASE)
+          -fno-delete-null-pointer-checks -fomit-frame-pointer -nostdlib -Wall -Wno-array-bounds -Ilibc -I. $(if $(filter 1,$(RELEASE)),-DRELEASE)
 NDK     = -I$(OS31SRC)/v40/include -Wno-int-conversion -Wno-pointer-sign -Wno-incompatible-pointer-types
 # the ported libraries are built as they come: their warnings are not this project's
 LHFS    = block btree data file hfs low medium node record volume version
@@ -39,7 +39,7 @@ $(O)/hp_%.o: hfsplus/%.c hfsplus/libhfs.h Makefile | $(O)
 
 $(O)/MacFileSystem: $(OBJ) macfs.ld ../p96/elf2hunk.py
 	$(LD) -q -T macfs.ld -o $(O)/macfs.elf $(OBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
-	python3 -I ../net/chkautoinc.py $(O)/macfs.elf
+	python3 -I ../net/chkops.py $(O)/macfs.elf
 	python3 -I ../p96/elf2hunk.py $(O)/macfs.elf $@ > /dev/null
 
 # host tool: cc of the host, its own C library

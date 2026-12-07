@@ -21,5 +21,8 @@ SECTIONS {
    * page above, so one alignment serves both; vbr.c fills it at each cold start */
   vbr_tab = cia_none_page + 4096;
   ASSERT(vbr_tab + 4096 <= 0x00F4DC00, "no room for the page at $BFF000 and vbr_tab")
+  /* room left: how far the end of the crash record (image, data copy, RAM log and record, in 16-byte
+   * steps) can still move before the two pages above reach $F4DC00; the build prints it (Makefile) */
+  cart_room = ((0x00F4DC00 - 8192) & ~0xFFF) - (crash_buf + 16448);
   /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }
 }

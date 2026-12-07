@@ -417,12 +417,13 @@ int vfs_parent(struct vol *v, struct node *from, const char *path, struct node *
 	return walk(v, from, path, dir, leaf);
 }
 
+/* "volume:dir/.../name" of node n (never 0: a directory vfs_parent found or a node's parent) into buf */
 int vfs_path(struct node *n, char *buf, int len)
 {
 	char tmp[256];
 	int pos = sizeof tmp - 1, l;
 	tmp[pos] = 0;
-	for (; n && n->parent; n = n->parent) {
+	for (; n->parent; n = n->parent) {
 		l = (int)strlen(n->name);
 		if (pos - l - 1 < 0) return E_TOOLARGE;
 		pos -= l; memcpy(tmp + pos, n->name, (u32)l);
