@@ -1917,11 +1917,13 @@ def channel_tones(path):
         long_ = [r for r in runs if r[1] - r[0] >= rate * 2 // 5]
         best = long_[0] if long_ else max(runs, key=lambda r: r[1] - r[0])   # the first of 0.4 s or more
         z = x[best[0]:best[1]]
-        thr, c, low = max(abs(v) for v in z) // 4, 0, False
-        for v in z:                            # rising crossings with hysteresis (filter ringing near 0)
+        thr, ups, low = max(abs(v) for v in z) // 4, [], False
+        for k, v in enumerate(z):              # rising crossings with hysteresis (filter ringing near 0)
             if v < -thr: low = True
-            elif v > thr and low: c += 1; low = False
-        return c / (len(z) / rate)
+            elif v > thr and low: ups.append(k); low = False
+        # periods from the first rising crossing to the last: the stretch's 50 ms windows take in up to
+        # 50 ms of silence before the tone starts, which a count over the whole stretch reads as a lower pitch
+        return (len(ups) - 1) * rate / (ups[-1] - ups[0]) if len(ups) > 1 else 0
     return side(L, R), side(R, L)
 
 

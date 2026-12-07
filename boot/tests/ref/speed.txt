@@ -6,46 +6,46 @@ BLTAFWM word write: 15672 ns per write
 BLTAFWM long write: 18471 ns per write
 BLTAFWM MOVEM write: 18586 ns per write
 CIA-A DDRB write: 9695 ns per write
-Renderer, lores 32 colours, unchanged: 3911 us per render
-Renderer, lores 32 colours, redrawn row: 110341 ns per row
+Renderer, lores 32 colours, unchanged: 4026 us per render
+Renderer, lores 32 colours, redrawn row: 109764 ns per row
 Renderer, lores 32 colours, full frame: 20811 us per render
-Renderer, hires 16 colours, unchanged: 4001 us per render
-Renderer, hires 16 colours, redrawn row: 87804 ns per row
+Renderer, hires 16 colours, unchanged: 4124 us per render
+Renderer, hires 16 colours, redrawn row: 87586 ns per row
 Renderer, hires 16 colours, full frame: 21327 us per render
-Renderer, hires interlace 16 colours, unchanged: 4649 us per render
-Renderer, hires interlace 16 colours, redrawn row: 166875 ns per row
+Renderer, hires interlace 16 colours, unchanged: 4762 us per render
+Renderer, hires interlace 16 colours, redrawn row: 166913 ns per row
 Renderer, hires interlace 16 colours, full frame: 33444 us per render
-Renderer, super-hires 4 colours, unchanged: 5164 us per render
-Renderer, super-hires 4 colours, redrawn row: 178418 ns per row
+Renderer, super-hires 4 colours, unchanged: 5288 us per render
+Renderer, super-hires 4 colours, redrawn row: 178835 ns per row
 Renderer, super-hires 4 colours, full frame: 34764 us per render
-Renderer, lores 256 colours, unchanged: 5729 us per render
-Renderer, lores 256 colours, redrawn row: 114685 ns per row
+Renderer, lores 256 colours, unchanged: 5810 us per render
+Renderer, lores 256 colours, redrawn row: 114828 ns per row
 Renderer, lores 256 colours, full frame: 28385 us per render
-Renderer, lores HAM6, unchanged: 5500 us per render
-Renderer, lores HAM6, redrawn row: 295745 ns per row
+Renderer, lores HAM6, unchanged: 5598 us per render
+Renderer, lores HAM6, redrawn row: 295893 ns per row
 Renderer, lores HAM6, full frame: 54489 us per render
-Renderer, hires HAM8, unchanged: 7724 us per render
-Renderer, hires HAM8, redrawn row: 485322 ns per row
+Renderer, hires HAM8, unchanged: 7838 us per render
+Renderer, hires HAM8, redrawn row: 483790 ns per row
 Renderer, hires HAM8, full frame: 91115 us per render
-Renderer, lores EHB, unchanged: 4042 us per render
-Renderer, lores EHB, redrawn row: 110042 ns per row
+Renderer, lores EHB, unchanged: 4167 us per render
+Renderer, lores EHB, redrawn row: 110992 ns per row
 Renderer, lores EHB, full frame: 24074 us per render
 Mac.card fill 256 x 256: 920 us per operation
 Mac.card copy 256 x 256: 864 us per operation
-Mac.card screen scroll: 2802 us per operation
-Mac.card planar 256 x 256: 23925 us per operation
+Mac.card screen scroll: 2805 us per operation
+Mac.card planar 256 x 256: 23923 us per operation
 Mac.card text 64 characters: 638 us per operation
 Mac.card pixel: 5065 ns per operation
-SCSI read 64 KB: 61742 KB/s
-SCSI write 64 KB: 67025 KB/s
-SCSI read 512 bytes: 15618 commands per second
+SCSI read 64 KB: 61818 KB/s
+SCSI write 64 KB: 67115 KB/s
+SCSI read 512 bytes: 15540 commands per second
 Paula mixer, Disabled: 820 ns per sample
-Paula mixer, Minimum: 3086 ns per sample
-Paula mixer, Standard: 5280 ns per sample
-Paula mixer, Maximum: 6720 ns per sample
-Workbench window drag: 594 us per step
-Workbench pointer move: 211 us per move
-Workbench drawer opened, first opening: 59166 us
-Workbench drawer opened, later openings: 55842 us
-CIA-A PRA read: 6230 ns per read
-VHPOSR read: 7673 ns per read
+Paula mixer, Minimum: 3098 ns per sample
+Paula mixer, Standard: 5351 ns per sample
+Paula mixer, Maximum: 6763 ns per sample
+Workbench window drag: 600 us per step
+Workbench pointer move: 217 us per move
+Workbench drawer opened, first opening: 59155 us
+Workbench drawer opened, later openings: 55920 us
+CIA-A PRA read: 6301 ns per read
+VHPOSR read: 7724 ns per read
