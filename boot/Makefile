@@ -311,7 +311,7 @@ out/hwp/%.S.o: bench/hwprobe/%.S
 	$(CC) $(CFLAGS) -c $< -o $@
 out/hwp/HWProbe: $(HWP_OBJ) bench/hwprobe/hwprobe.ld p96/elf2hunk.py
 	$(LD) -q -T bench/hwprobe/hwprobe.ld -o out/hwp/hwprobe.elf $(HWP_OBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
-	$(CHKBIN) --allow fm_do:MOVE16,fm_do:TAS out/hwp/hwprobe.elf
+	$(CHKBIN) --allow fm_do:MOVE16,fm_do:TAS,m16_line:MOVE16,m16_run:MOVE16 out/hwp/hwprobe.elf
 	$(PY) p96/elf2hunk.py out/hwp/hwprobe.elf $@
 .PHONY: hwprobe
 

@@ -47,7 +47,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              bench/check_shrtest.py
   release    rom: make RELEASE=1 (binaries and the single image pass the trace scan, tests/scan.py), the
              image boots to Workbench (screen against tests/ref/release) with no serial output
-  hwprobe    rom: bench/hwprobe SYSTEM, CART, TEST and SCSI reports in S:Probe
+  hwprobe    rom: bench/hwprobe SYSTEM, CART, TEST, SCSI, DAFB and DISPLAY50 reports in S:Probe
   profile    rom: P held during the stage 2 countdown: Mac profile.txt/.bin on the HFS partition
   crash      rom: bench/crashtest: three crash report entries (at once, after 10 s, at the next start)
   diag       rom: Early Startup Control, Hardware Diagnostic...: Diagnostics.txt/.bin on the HFS partition
@@ -1178,26 +1178,43 @@ def t_release(args, d):
 
 
 def t_hwprobe(args, d):
-    """bench/hwprobe on the Workbench volume: SYSTEM, CART, TEST and SCSI reports written to S:Probe, every
-    blitter pattern matching its reference, the system running on (serial.device answers afterwards)"""
+    """bench/hwprobe on the Workbench volume: SYSTEM, CART, TEST, SCSI, DAFB and DISPLAY50 reports written to
+    S:Probe, every blitter pattern matching its reference, the DAFB set's qemu values (docs/tests.md), the system running on (serial.device answers afterwards)"""
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
-                   ['MakeDir S:Probe', 'HWProbe SYSTEM', 'HWProbe CART', 'HWProbe TEST', 'HWProbe SCSI', 'Echo >SER: done'])
+                   ['MakeDir S:Probe', 'HWProbe SYSTEM', 'HWProbe CART', 'HWProbe TEST', 'HWProbe SCSI', 'HWProbe DAFB',
+                    'HWProbe DISPLAY50 SECS=2', 'Echo >SER: done'])
     sargs = scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False)
     with Q.Qemu('hwprobe', d, sargs) as q:
         check(q.wait_log(r'done', 600, ch='A'), 'Not finished: HWProbe runs (no "done" on serial.device unit 0)')
         no_bad(q)
     reps = {}
-    for n in ('System', 'Extension', 'Test', 'SCSI'):
+    for n in ('System', 'Extension', 'Test', 'SCSI', 'DAFB', 'Display50'):
         p = os.path.join(d, n + '.txt')
         if os.path.exists(p): os.remove(p)
         subprocess.run([XDF, hdf, 'read', 's/Probe/%s.txt' % n, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         check(os.path.exists(p), 'Not written: S:Probe/%s.txt' % n)
         reps[n] = open(p, encoding='latin-1').read()
+    dafb, d50 = reps['DAFB'], reps['Display50']
+    want = ['Mac ROM checksum: $F1ACAD13', 'the frame buffer base: yes', '(a field, specification figure 61): yes',
+            'Bit 2 (cursor line): asserted', 'cleared by a write to +$10C', 'Block write: none', 'read back $41424344',
+            'Long writes in sequence, page mode off:', 'MOVE16 VRAM to RAM, page mode on:', 'the reads equal',
+            'without NOP between the bytes (as Mac.card writes): 0 of 768', 'Put back: mask $4, cursor line 515']
+    miss = [w for w in want if w not in dafb]
+    check(not miss and 'access fault' not in dafb, 'Not in S:Probe/DAFB.txt: %s' % (miss or 'an access fault'))
+    per = re.search(r'Frame period (\d+) us \(([0-9.]+) Hz, bit 2\)', dafb)
+    check(per and abs(int(per.group(1)) - 16626) < 300, 'Not matched: frame period %s (qemu macfb 16626 us)' % (per.group(0) if per else 'none'))
+    # qemu takes no Swatch timing: DISPLAY50 puts the registers back at once
+    f = re.search(r'Vertical registers as found: (.*)', d50)
+    n = re.search(r'Vertical registers now: (.*)', d50)
+    vh = re.search(r'Set: VHLINE (\d+)', d50)
+    check(f and n and f.group(1) == n.group(1) and 'Previous timing back at once' in d50,
+          'Not put back: DISPLAY50 (%s)' % d50.strip().splitlines()[-1:])
+    check(vh and 1240 <= int(vh.group(1)) <= 1290, 'Not matched: DISPLAY50 VHLINE %s (1050 x 60 / 50 = 1260)' % (vh.group(1) if vh else 'none'))
     passes = reps['Test'].count(' pass')
     check(passes == 10 and ' fail' not in reps['Test'], 'Not matched: blitter patterns (%d of 10 pass)' % passes)
     check('Tasks (' in reps['System'] and 'MMU translation' in reps['Extension'] and 'SCSI ID 0' in reps['SCSI'],
           'Not complete: a report misses a section')
-    return '%d blitter patterns, 4 reports' % passes
+    return '%d blitter patterns, 6 reports; DAFB frame %s us, DISPLAY50 VHLINE %s, put back' % (passes, per.group(1), vh.group(1))
 
 
 def reports(img, *opt):

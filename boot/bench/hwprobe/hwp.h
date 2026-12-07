@@ -128,6 +128,7 @@ void set_adb(void); void set_scsi(void); void set_dayna(void); void set_cache(vo
 void set_cart(void); void set_system(void); void set_test(void); void set_regs(const char *which); void set_cpu(void);
 void set_bootlog(void);
 void set_speed(void);                               /* speed.c */
+void set_dafb(void); void set_display50(void);      /* dafb.c: DAFB set, 50 Hz display trial */
 void trap_sites(void);                              /* cart.c: trapped writes by register and site */
 void set_software(void); void set_snapshot(void); void set_reports(void);   /* snap.c: machine reports */
 void snap_to_hfs(const char *path);

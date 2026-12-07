@@ -57,7 +57,9 @@ Probe sets:
 | `PROFILE [ALWAYS\|KEY] [WRITE]` | when stage 2 collects the Mac profile: at every Mac startup or with P held | `WRITE`: the report table's flag |
 | `VALIDATE [WRITE] [KEYS=n] [POWEROFF] [PENDING]` | the Full Check's AmigaOS part ("Full check"): one PASS / FAIL / CHECK line per item with the measured value and the expected range, into S:Probe/Validate.txt and slot 1 of Full check.txt; the Mac part appended as recorded | `WRITE`: the scratch area; `POWEROFF`: switches the Mac off |
 | `SPEED [TICK] [WRITES] [RENDER] [MACCARD] [SCSI] [PAULA] [WORKBENCH] [VBR0] [FORMS] [BLITTER] [CPU] [UNIT=id] [ICON=x,y] [WRITE] [FORCE]` | the costs of the extension's chip set emulation and of the Mac drivers, the write forms, the blitter, exceptions, flushes and VIA accesses ("Speed set"), into S:Probe/Speed.txt | screens and windows opened and closed; Paula level set per measurement and restored; caches off for some measurements and restored; the write forms' cells and page 0's vectors 252-255 written and restored; `WRITE`: SCSI writes to unit `UNIT=`; `FORCE`: the write forms a 68040 does not survive before P1a; VBR 0 last |
-| `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, SERIAL, ADB, SCSI, DAYNA, FLOPPY, CACHE, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
+| `DAFB` | the DAFB and Swatch registers as found, decoded; the current line; the three Swatch interrupts (assertion, clear address, period); colour registers, page mode and the block write map on a saved VRAM area; VRAM timing with page mode off and on; the CLUT read, compared and written back without NOP ("DAFB set") | at IPL 7, each part put back: VRAM test area, colour registers, page mode, block write, interrupt mask, cursor and animation lines; CLUT rewritten with the values read, only when they are the palette in use |
+| `DISPLAY50 [SECS=n]` | the opt-in 50 Hz trial: 512 active lines at 50 Hz with the running line timing, into S:Probe/Display50.txt ("DAFB set"); not part of ALL | Swatch VHLINE, VSYNC, VFP, VFPEQ; put back at once when the frame period does not become 20 ms, else after n seconds (10) unless Return confirms; a confirmed timing stays until the next restart |
+| `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, SERIAL, ADB, SCSI, DAYNA, FLOPPY, CACHE, DAFB, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
 
 Switches: `WRITE` (monitor writes, Toolbox settings, file write test, PROFILE), `FORCE` (Toolbox commands
 without page `$31`), `TO=<file>`, `QUIET`, `UNIT=<id>`, `SIZE=<KB>`, `SECS=<n>`, `CYL=<n>`, `HEAD=<n>`, `MODE=<n>`, `TRACKS`;
@@ -103,6 +105,53 @@ cells only, the labels are in the probe's string table. ADB requests go through 
 one-shot request byte; the replies come from its transaction log (cart/adb.c), so the probe never
 drives the VIA1 shift register itself. Reports hold numbers as read: under qemu the floppy status lines,
 the SCC loopback rate, the cache timings and the sound chip status bits do not show Quadra 800 behaviour.
+
+### DAFB set
+
+`HWProbe DAFB` (bench/hwprobe/dafb.c; analysis/gap-plan.md H2) answers the DAFB and Swatch questions of
+analysis/possibilities.md section 5 (1, 2, 3, 10) and pitfalls.md R8 and H11 on the real Quadra; in qemu it
+checks the function only. Sources: Apple's DAFB II specification 343S0128-A (bitsavers DAFBII_ACDC.pdf,
+"[DAFB2]"), HardwarePrivateEqu.a, DAFBDriver.a and DepVideoEqu.a of System 7.1. The report:
+
+- the Mac ROM checksum, the video RAM size (RTGINFO[10] or HWINFO[43]) and the frame buffer (RTGINFO);
+- DAFB registers +$00-$2C and Swatch registers +$100-$16C as found (bits 11-0 and the long as read; the clear
+  addresses +$10C, +$110, +$114 are not read, an access clears), the video base against the frame buffer
+  base, the Configuration register decoded ([DAFB2] 6.6.1: bit 0 word interleave, 1 row interleave, 2
+  interlace, 3 convolution, 4 video refresh, 7-5 refresh cycles minus 1, 8-11 the added clocks of CAS width,
+  RAS width, RAS precharge and page mode writes), and the vertical registers as a field ([DAFB2] 6.6.2.3:
+  half-lines from a zero point inside sync; VBPEQ < VBP < VAL < VFP < VFPEQ < VSYNC < VHLINE);
+- the current line (+$16C) read for 25 ms: range, changes, lines a second;
+- the Swatch interrupts by bit ([DAFB2] 6.6.2.1: bit 0 VBL, cleared by an access to +$114; bit 1 animation
+  line, +$110; bit 2 cursor line, +$10C): the status 25 ms after a clear with every bit masked, then per bit
+  with the cursor line at VAL / 2 + 100 and the animation line at VAL / 2 + 200: the time to the first
+  assertion and the current line then, which clear address clears it, the period to the next one; mask and
+  lines put back. The Mac OS driver's slot interrupt is the cursor line interrupt (DAFBDriver.a: CrsrLine =
+  VFP / 2 + 1, mask `$4`, cleared through +$10C), and that is the bit qemu models (a 16.6258 ms timer); the
+  DAFB's interrupt reaches no CPU level here (VIA2's IER is cleared), so every test polls the status;
+- colour registers (+$30-$3C: written, read back, put back), page mode enable (written to the other value and
+  read back, unless word interleave is on: DAFBDriver.a keeps page mode off then) and the block write map:
+  32 longs, one data bit set each, written to 16-byte blocks of `$A5` with block write enabled; the result is
+  "as the specification" (data bit 8n+m, m 0-3, writes colour register byte n into byte n of longword m;
+  [DAFB2] 6.5.5), "none" (plain writes) or the changed bytes per bit; also which bytes a MOVE16 line of
+  enable masks changes;
+- VRAM timing on the 8 KB test area (the end of the video RAM, else below the picture), page mode off and on:
+  long writes and reads in sequence, long writes each in another 1 KB row (a page miss each, [DAFB2] 6.5.4),
+  MOVE16 lines RAM to VRAM and VRAM to RAM, and with block write the 16-byte block writes and MOVE16 lines of
+  them; ns per access and MB/s ([DAFB2] Table 12 gives the DAFB II's clocks);
+- the CLUT (AC842, index +$200, data +$213) read twice from index 0, against a linear ramp and the front RTG
+  screen's colours (GetRGB32); when the read is the palette in use, written back as read without NOP between
+  the bytes, as Mac.card writes it, and read again (on a difference, once more with a NOP).
+
+Everything that writes VRAM or a DAFB register runs at IPL 7, below 60 ms a span, and puts back what it
+found. Mac.card has one mode, the depth of Display Mode (Hardware Options), so the palette and video base
+of every depth come from one run per depth.
+
+`HWProbe DISPLAY50 [SECS=n]` reads the vertical registers (a consistent, non-interlaced field) and the frame
+period (bit 0, else bit 2), sets VHLINE to the even value nearest VHLINE x 20 ms / period, VFP to VAL + 1024
+(512 lines), VFPEQ and VSYNC at their distances, and measures the period again: not 20 ms within 2 %, the
+registers go back at once; else the Shell asks for Return within n seconds (10) and puts them back without
+it. The 50 Hz timing of analysis/possibilities.md BN3 route 2 at VGA's 31.47 kHz is VHLINE 1258-1260; in qemu,
+which takes no Swatch timing, the registers go back at once.
 
 ## Machine reports
 
