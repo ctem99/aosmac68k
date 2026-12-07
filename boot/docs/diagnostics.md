@@ -47,7 +47,7 @@ Probe sets:
 | `SCSI UNIT=id DEBUGLOG=0|1 NEXTCD=n WRITE` | Toolbox debug flag (`$D6`) and next CD image (`$D8`) of that ID | BlueSCSI settings |
 | `DAYNA [SCAN]` | DaynaPORT by INQUIRY (Dayna or AmigaNET, type 3): MAC address and counters (`$09`), current Wi-Fi network, BSSID, RSSI, channel (`$1C`/04), scan state and results (`$1C`/02, 03); `SCAN`: a new scan (`$1C`/01); SANA-II view through daynaport.device (device query, station address, global and type statistics, online state) | `SCAN`: Wi-Fi scan; opening daynaport.device |
 | `CACHE` | ALU loop, reads, writes and a copy timed on VIA1 T2: caches as found, data cache off, both off, the test buffer write-through and copyback | CACR and the buffer's page descriptors, restored |
-| `CART` | handoff page, boot settings, INTENA/INTREQ/DMACON/ADKCON, custom register cells, both copper lists decoded, CIA cells, the extension's counters and state per part (blitter, renderer, MMU, CIAs, Paula, audio.device, serial.device, ADB, joystick layer, SCSI), the trapped custom-register writes by register and site (development builds), RAM chunks and reserved ranges, MMU translation ranges; the RAM log to S:Probe/RAMLog.txt | none |
+| `CART` | handoff page, boot settings, INTENA/INTREQ/DMACON/ADKCON, custom register cells, both copper lists decoded, CIA cells, the extension's counters and state per part (blitter, renderer, MMU, CIAs, Paula, audio.device, serial.device, ADB, joystick layer, SCSI), the trapped custom-register writes by register and site (development builds), the interrupts per Mac level that no source of the extension claimed ("Unexpected interrupts by level": [0] the spurious interrupt, [1] and [6] VIA1 without its shift register or timer 1 flag, [2] and [3] every one, [4] the SCC without serial.device, [5] the sound chip without a status bit, [7] the level 7 autovector, passed on to the Amiga table), RAM chunks and reserved ranges, MMU translation ranges; the RAM log to S:Probe/RAMLog.txt | none |
 | `RAMLOG` | the RAM log ring to S:Probe/RAMLog.txt | none |
 | `SYSTEM` | exec (tasks with stack use, libraries, devices, resources, interrupt vectors and servers, memory), DOS list, screens, ChipRevBits0, display database, Picasso96 boards and modes | none |
 | `TEST [SIZE=KB]` | blitter patterns against a reference (copy, descending copy, minterm, fills, five lines), copper COPER timing (native display only), CIA timers against VIA1 T2, audio.device tone, Paula DMA tone with its interrupt rate, channel A loopback, free fast RAM test, SCSI read verify (two reads, READ(10) against CMD_READ) | tones; COP2LC restored; serial as SERIAL |
@@ -56,7 +56,7 @@ Probe sets:
 | `SNAPSHOT` | levels 1 and 2 as recorded on the boot disk, then SYSTEM, SOFTWARE, CART, CPU, REGS ALL, TIMERS, ADB, SCSI, DAYNA and FLOPPY (no motor); also written to Snapshot.txt on the HFS partition ("Machine reports") | Snapshot.txt on the boot disk |
 | `PROFILE [ALWAYS\|KEY] [WRITE]` | when stage 2 collects the Mac profile: at every Mac startup or with P held | `WRITE`: the report table's flag |
 | `VALIDATE [WRITE] [KEYS=n] [POWEROFF] [PENDING]` | the Full Check's AmigaOS part ("Full check"): one PASS / FAIL / CHECK line per item with the measured value and the expected range, into S:Probe/Validate.txt and slot 1 of Full check.txt; the Mac part appended as recorded | `WRITE`: the scratch area; `POWEROFF`: switches the Mac off |
-| `SPEED [TICK] [WRITES] [RENDER] [MACCARD] [SCSI] [PAULA] [WORKBENCH] [VBR0] [UNIT=id] [ICON=x,y] [WRITE]` | the costs of the extension's chip set emulation and of the Mac drivers ("Speed set"), into S:Probe/Speed.txt | screens and windows opened and closed; Paula level set per measurement and restored; `WRITE`: SCSI writes to unit `UNIT=`; VBR 0 last |
+| `SPEED [TICK] [WRITES] [RENDER] [MACCARD] [SCSI] [PAULA] [WORKBENCH] [VBR0] [FORMS] [BLITTER] [CPU] [UNIT=id] [ICON=x,y] [WRITE] [FORCE]` | the costs of the extension's chip set emulation and of the Mac drivers, the write forms, the blitter, exceptions, flushes and VIA accesses ("Speed set"), into S:Probe/Speed.txt | screens and windows opened and closed; Paula level set per measurement and restored; caches off for some measurements and restored; the write forms' cells and page 0's vectors 252-255 written and restored; `WRITE`: SCSI writes to unit `UNIT=`; `FORCE`: the write forms a 68040 does not survive before P1a; VBR 0 last |
 | `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, SERIAL, ADB, SCSI, DAYNA, FLOPPY, CACHE, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
 
 Switches: `WRITE` (monitor writes, Toolbox settings, file write test, PROFILE), `FORCE` (Toolbox commands
@@ -69,15 +69,23 @@ S:User-Startup).
 
 `HWProbe SPEED` writes one line per value, `<item>: <value> <unit>`, timed on VIA1 timer 2 and the extension's
 tick count (bench/hwprobe/speed.c, its header lists the method per part). Parts named on the command line run alone;
-none named: all, VBR 0 last (the Amiga vector table stays at page 0 afterwards). Values: the tick's cost and share,
-one trapped custom-register and CIA write, a BLTAFWM write through the cells' writable alias $DFE000 (no trap), the
+none named: all, VBR 0 last (the Amiga vector table stays at page 0 afterwards). Values: the tick's cost and share (the cost also with both caches off),
+one trapped custom-register and CIA write, a BLTAFWM write through the cells' writable alias $DFE000 (no trap; timed at
+IPL 7), the CPU time per word of an emulated blit (A to D copy, A, B and C to D cookie-cut), at IPL 7 an A-line
+exception with RTE through a private vector table, PFLUSHA and PFLUSH (An) each with the table walk after it, CPUSHA BC
+with clean caches and after 4 KB written, a VIA1 register read and write, the
 renderer per display mode (an unchanged frame with its copper run and signatures, its rolling band and the band's
-rows; a redrawn row, a full frame), on the lores screen the frames until a change the CPU draws into a bitplane
-shows on the Mac screen, Mac.card
+rows; a redrawn row, a full frame; on the lores screen an unchanged and a full frame with both caches off), on the
+lores screen the frames until a change the CPU draws into a bitplane shows on the Mac screen, Mac.card
 fill, copy, scroll, planar blit, text and pixel, macscsi.device CMD_READ and CMD_WRITE of 64 KB and 512 bytes, the
 Paula mixer per level, a Workbench window drag, 64 pointer moves and a drawer opening (`ICON=x,y`: the volume icon;
 the first opening, then the later ones), the trapped custom-register writes per second on the idle Workbench and in
-a window drag, CIA-A PRA and VHPOSR reads on VBR 0. Last, the section "Trapped custom-register writes" of a
+a window drag; the write forms: one byte, word, long, long at an odd address and MOVEM.L write into the custom page
+($DFF040-$DFF04F) and into page 0 (vectors 252-255), each "right" or "wrong" against the bytes expected, with the
+extension's fault count (`FORCE`: also a long across the custom page's start, MOVE16 and TAS, which the extension does
+not complete on a 68040 with write-back slots before analysis/gap-plan.md P1a: it hangs or crashes there, so on the
+Quadra they run only after P1a); CIA-A PRA and VHPOSR reads on VBR 0. The real-machine figures of these values answer
+analysis/gap-plan.md H1 (Q6, R2, R5); the reference holds qemu's. Last, the section "Trapped custom-register writes" of a
 development build: the writes since the extension's start per register, and its most frequent writing sites
 from one write in 7 (PC, samples, form, register, the five words at the PC when the report is written;
 cart/chip.c trap_note). In qemu the PC is the

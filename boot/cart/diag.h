@@ -87,6 +87,9 @@ enum dx_id {
 	/* vecs.c: the renderer's parts (VIA clocks: copper run and signatures, line loop; rows the rolling band
 	 * alone drew and their clocks; lines gone through for sprites alone) */
 	D_RND_COPCLK, D_RND_LINECLK, D_RND_BANDROWS, D_RND_BANDCLK, D_RND_SPRLINES,
+	/* chip.c: trapped writes into page 0; vecs.c: interrupts per Mac level that no source of the extension claimed
+	 * (index 0: the spurious interrupt, vector 24; 7: the level 7 autovector, passed on to the Amiga table) */
+	D_LOWFAULTS, D_IRQ_UNEXP,
 	D_COUNT
 };
 

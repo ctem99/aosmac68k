@@ -6,7 +6,8 @@
  * - Tick: passes of a counting loop at IPL 7 (no interrupt), under Disable() (the VIA1 tick only)
  *   and under Forbid() (every interrupt); the share lost, and per tick.
  * - Trapped writes: loops of custom-register and CIA writes against the same loop writing RAM; BLTAFWM also
- *   through the cells' writable alias $DFE000 (no trap: the mechanism of analysis/gap-plan.md G4).
+ *   through the cells' writable alias $DFE000 (no trap: the mechanism of analysis/gap-plan.md G4), that one and its
+ *   RAM loop at IPL 7.
  * - Renderer: a screen per display mode, 12 frames unchanged, then 24 frames of each of three kinds
  *   (moved down by one line each frame, then back up; a 64 x 64 rectangle drawn each frame; the pointer moved each
  *   frame); from the extension's render counters (diag.h D_RND_CLK, D_RENDERS, D_RND_ROWS) the cost
@@ -15,7 +16,24 @@
  *   parts (D_RND_COPCLK, D_RND_BANDCLK, D_RND_BANDROWS): the copper run and the signatures, and the rolling
  *   band (every 64th line redrawn each frame) with its rows. On the lores screen last: the frames until a change
  *   drawn by the CPU into a bitplane shows on the Mac screen (cpu_shown).
- * Parts by name (TICK WRITES RENDER MACCARD SCSI PAULA WORKBENCH VBR0); none named: all.
+ *   Also on the lores screen: an unchanged and a full frame with both caches off (exec CacheControl), the cost a
+ *   program that turns them off has ([PIT] C6: WHDLoad with NoMMU and a noncachable region).
+ * - Tick: also its cost with both caches off.
+ * - Write forms (FORMS): one write of each form into the custom page (BLTCON0-BLTBPTL cells, $DFF040-$DFF04F) and
+ *   into page 0 (vectors 252-255, $3F0-$3FF), with every other interrupt held (Disable): the bytes against the
+ *   ones expected, and the extension's fault count (diag.h D_WFAULTS, D_LOWFAULTS). Byte, word, long, long at an odd
+ *   address, MOVEM.L, and with FORCE also the forms the extension does not complete on a 68040 with write-back
+ *   slots before analysis/gap-plan.md P1a ([PIT] X1-X3): a long across the custom page's start (from the cells'
+ *   alias), MOVE16 and TAS.
+ * - Blitter: CPU time per word of a blit (the extension emulates it inside the trapped BLTSIZE write, cart/chip.c
+ *   blit_copy): a 32 x 256 word blit against a 32 x 1 one, A to D copy and A, B, C to D cookie-cut.
+ * - CPU: at IPL 7 in supervisor mode, loops of 1000 (CPUSHA: 200, the 4 KB write: 32) against the same loop without
+ *   the operation: an A-line exception with RTE through a private vector table (the handler steps the PC; the
+ *   bare cost of analysis/gap-plan.md G5's dispatcher), PFLUSHA and PFLUSH (An) (DFC 5) each followed by a read of
+ *   the flushed page (its table walk), CPUSHA BC with clean caches and after 4 KB written (copyback lines pushed),
+ *   a VIA1 register read (IER) and write (DDRA, its own value). M68040 UM: PFLUSH, CPUSH in section 9 and 7.
+ * Parts by name (TICK WRITES RENDER MACCARD SCSI PAULA WORKBENCH VBR0 FORMS BLITTER CPU); none named: all, in the order
+ * TICK WRITES BLITTER CPU RENDER MACCARD SCSI PAULA WORKBENCH FORMS VBR0.
  * - Mac.card: graphics.library calls on a screen in the Workbench's display mode (Picasso96 board
  *   functions FillRect, BlitRect, BlitPlanar2Chunky, BlitTemplate, or its CPU paths).
  * - SCSI: CMD_READ and CMD_WRITE (exec/io.h: io_Command +28, io_Length +36, io_Data +40, io_Offset
@@ -107,29 +125,50 @@ static void tof(void) { if (GfxBase) GFX(-270); }
  * frames holds the same number of vertical blanks wherever it starts. Three frames (59.7 ms) stay below the
  * tick's catch-up limit of 60000 clocks (vecs.c). */
 #define FRAME 15600u
+/* both caches off (exec CacheControl, CACRF_EnableI 1, CACRF_EnableD $100); the CACR as found, for cache_on.
+ * 1 in *on: they stayed on (CPU Options may hold CacheControl), so nothing is measured */
+static u32 cacr_now(void) { u32 r[16]; sv(cpu_regs, (u32)r); return r[0]; }
+static u32 cache_off(int *on)
+{
+	u32 c0 = CacheControl(0, 0);
+	CacheControl(0, 0x101);
+	*on = (cacr_now() & 0x80008000u) != 0;          /* CACR DE bit 31, IE bit 15 (M68040 UM 7.2) */
+	return c0;
+}
+static void cache_on(u32 c0) { CacheControl(c0, 0xFFFFFFFF); }
+static int tick_run(u32 *cost, u32 *tpm, u32 *ipm)
+{
+	u32 n7, nd, nf, t0, ticks;
+	u16 keep = sv_set;
+	tof();
+	Forbid();
+	sv_set = 0x2700; n7 = sv(spin_sv, 3 * FRAME); sv_set = keep;
+	Disable(); t0 = *tick_p; nd = spin(3 * FRAME); ticks = *tick_p - t0; Enable();
+	nf = spin(3 * FRAME);
+	Permit();
+	if (!n7 || !ticks) return 0;
+	if (nd > n7) nd = n7;
+	if (nf > n7) nf = n7;
+	*cost = c2ns((u32)(((u64)3 * FRAME * (n7 - nd)) / n7), ticks);
+	*tpm = (u32)(((u64)1000 * (n7 - nd)) / n7);
+	*ipm = (u32)(((u64)1000 * (n7 - nf)) / n7);
+	return 1;
+}
 static void sp_tick(void)
 {
-	u32 cost[REPS], tpm[REPS], ipm[REPS], k;
-	u16 keep = sv_set;
+	u32 cost[REPS], tpm[REPS], ipm[REPS], k, c0;
+	int on;
 	head(S_SP_H_TICK);
-	for (k = 0; k < REPS; k++) {
-		u32 n7, nd, nf, t0, ticks;
-		tof();
-		Forbid();
-		sv_set = 0x2700; n7 = sv(spin_sv, 3 * FRAME); sv_set = keep;
-		Disable(); t0 = *tick_p; nd = spin(3 * FRAME); ticks = *tick_p - t0; Enable();
-		nf = spin(3 * FRAME);
-		Permit();
-		if (!n7 || !ticks) { notdone(S_NOT_MEASURED, S_SPI_TICK, T(S_R_NODIAG)); return; }
-		if (nd > n7) nd = n7;
-		if (nf > n7) nf = n7;
-		cost[k] = c2ns((u32)(((u64)3 * FRAME * (n7 - nd)) / n7), ticks);
-		tpm[k] = (u32)(((u64)1000 * (n7 - nd)) / n7);
-		ipm[k] = (u32)(((u64)1000 * (n7 - nf)) / n7);
-	}
+	for (k = 0; k < REPS; k++)
+		if (!tick_run(&cost[k], &tpm[k], &ipm[k])) { notdone(S_NOT_MEASURED, S_SPI_TICK, T(S_R_NODIAG)); return; }
 	val(S_SPI_TICK, median(cost, REPS), S_SPU_NS_TICK);
 	val(S_SPI_TICKPM, median(tpm, REPS), S_SPU_PM);
 	val(S_SPI_INTPM, median(ipm, REPS), S_SPU_PM);
+	c0 = cache_off(&on);
+	for (k = 0; k < REPS && !on; k++) if (!tick_run(&cost[k], &tpm[k], &ipm[k])) break;
+	cache_on(c0);
+	if (on) notdone(S_NOT_MEASURED, S_SPI_TICK_NC, T(S_SP_R_CACHEON));
+	else if (k == REPS) val(S_SPI_TICK_NC, median(cost, REPS), S_SPU_NS_TICK);
 }
 
 /* ---- trapped writes ---- */
@@ -154,25 +193,40 @@ static void wloop(u32 n, int kind, u32 v, u32 v2)
 	case 6: while (n--) { __asm__ volatile("move.w %0,0xDFE044" :: "d"(v) : "memory"); v ^= 1; } break;
 	}
 }
+/* the RAM loop and the alias loop again at IPL 7 (sv), neither of them trapped: a window of 1000 alias writes (about
+ * 100 us in qemu) holds a tick, an Amiga interrupt's work or none, by where it falls, and the alias value is the
+ * small difference of two such windows (measured in qemu: 0, 14 or 164 ns per write by the phase of the set) */
+static u32 wal_t[2], wal_v;
+static u32 wal_run(u32 n)
+{
+	struct clk c;
+	u32 k;
+	for (k = 0; k < 2; k++) { clk_start(&c); wloop(n, k ? 6 : 0, wal_v, 0); wal_t[k] = clk_poll(&c); }
+	return 0;
+}
 static void sp_writes(void)
 {
 	static const u16 item[7] = { 0, S_SPI_W_INTENA, S_SPI_W_WORD, S_SPI_W_LONG, S_SPI_W_MOVEM, S_SPI_W_CIA, S_SPI_W_ALIAS };
 	static const u8 per[7] = { 1, 2, 1, 1, 1, 1, 1 };
 	u32 afwm = R32(0xDFF044), cpt = R32(0xDFF048), ddrb = R8(0xBFE301), t[7][REPS], k, r, n = 1000;
+	u16 keep = sv_set;
 	struct tw w;
 	head(S_SP_H_TRAP);
 	for (r = 0; r < REPS; r++) {
 		tof();
 		Forbid();
-		for (k = 0; k < 7; k++) {
-			u32 v = k == 5 ? ddrb : k == 2 || k == 6 ? afwm >> 16 : afwm;
+		for (k = 0; k < 6; k++) {
+			u32 v = k == 5 ? ddrb : k == 2 ? afwm >> 16 : afwm;
 			tw_start(&w);
 			wloop(n, (int)k, v, cpt);
 			t[k][r] = tw_clk(&w);
 		}
+		wal_v = afwm >> 16;
+		sv_set = 0x2700; sv(wal_run, n); sv_set = keep;
+		t[6][r] = wal_t[1] > wal_t[0] ? wal_t[1] - wal_t[0] : 0;
 		R32(0xDFF044) = afwm; R32(0xDFF048) = cpt;
 		Permit();
-		for (k = 1; k < 7; k++) t[k][r] = t[k][r] > t[0][r] ? t[k][r] - t[0][r] : 0;      /* above the RAM loop of the same pass */
+		for (k = 1; k < 6; k++) t[k][r] = t[k][r] > t[0][r] ? t[k][r] - t[0][r] : 0;      /* above the RAM loop of the same pass */
 	}
 	for (k = 1; k < 7; k++) val(item[k], c2ns(median(t[k], REPS), n * per[k]), S_SPU_NS_W);
 }
@@ -265,6 +319,34 @@ static u32 cpu_shown(u32 scr, u32 rp, u32 h)
 	}
 	return 0;
 }
+/* the unchanged and the full (moved) frame with both caches off, as in sp_render: three groups, the median group */
+static void rnd_nocache(u32 scr, int nm)
+{
+	u32 c0, g, i, gv[3], fv[3], ng = 0, nf = 0;
+	struct rc a, b;
+	int on;
+	c0 = cache_off(&on);
+	if (on) { cache_on(c0); notdone(S_NOT_MEASURED, S_FMT_S, T(S_SP_R_CACHEON), T(S_SPK_STILL_NC)); return; }
+	for (i = 0; i < 2; i++) GFX(-270);
+	for (g = 0; g < 3; g++) {
+		rc_get(&a);
+		for (i = 0; i < 4; i++) GFX(-270);
+		rc_get(&b);
+		if (b.n != a.n) gv[ng++] = (b.clk - a.clk) / (b.n - a.n);
+	}
+	for (g = 0; g < 3; g++) {
+		rc_get(&a);
+		for (i = 0; i < 8; i++) {
+			INTU(-162, [XA0] = scr, [XD0] = 0, [XD1] = g * 8 + i < 12 ? 1 : (u32)-1);     /* MoveScreen */
+			GFX(-270);
+		}
+		rc_get(&b);
+		if (b.n != a.n) fv[nf++] = (b.clk - a.clk) / (b.n - a.n);
+	}
+	cache_on(c0);
+	if (ng) P(S_SP_RND, T(nm), T(S_SPK_STILL_NC), c2us(median(gv, ng)), T(S_SPU_US_R));
+	if (nf) P(S_SP_RND, T(nm), T(S_SPK_FULL_NC), c2us(median(fv, nf)), T(S_SPU_US_R));
+}
 static void sp_render(void)
 {
 	static const u32 id[8] = { 0x00000000, 0x00008000, 0x00008004, 0x00008020, 0x00000000, 0x00000800, 0x00008800, 0x00000080 };
@@ -340,7 +422,9 @@ static void sp_render(void)
 		if (have_row) P(S_SP_RND, T(name[m]), T(S_SPK_ROW), row, T(S_SPU_NS_ROW));
 		if (fullf) P(S_SP_RND, T(name[m]), T(S_SPK_FULL), c2us(fullf), T(S_SPU_US_R));
 		if (!m) {
-			u32 f = cpu_shown(scr, rp, h);
+			u32 f;
+			rnd_nocache(scr, name[m]);                /* before cpu_shown clears the screen */
+			f = cpu_shown(scr, rp, h);
 			if (f) P(S_SP_RND, T(name[m]), T(S_SPK_CPU), f, T(S_SPU_FRAMES));
 			else notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_TIMEOUT), T(S_SPK_CPU));
 		}
@@ -689,11 +773,185 @@ static void sp_vbr0(void)
 	val(S_SPI_V_CUS, c2ns(median(cus, REPS), n), S_SPU_NS_R);
 }
 
+/* ---- write forms ---- */
+#define F_N 8
+/* MOVE16's source line: 16-byte aligned at run time (a hunk is loaded on an 8-byte boundary) */
+static u8 m16buf[32];
+#define M16SRC ((u8 *)(((u32)m16buf + 15) & ~15u))
+/* MOVE16 and TAS on purpose (net/chkops.py --allow fm_do in the Makefile) */
+static void __attribute__((noinline, noclone)) fm_do(int f, u32 a, u32 v1, u32 v2)
+{
+	switch (f) {
+	case 0: __asm__ volatile("move.b %0,(%1)" :: "d"(v1), "a"(a) : "memory"); break;
+	case 1: __asm__ volatile("move.w %0,(%1)" :: "d"(v1), "a"(a) : "memory"); break;
+	case 2: case 3: case 4: __asm__ volatile("move.l %0,(%1)" :: "d"(v1), "a"(a) : "memory"); break;
+	case 5: {
+		register u32 r1 __asm__("d1") = v1, r2 __asm__("d2") = v2;
+		__asm__ volatile("movem.l %%d1-%%d2,(%0)" :: "a"(a), "d"(r1), "d"(r2) : "memory");
+		break;
+	}
+	case 6: {
+		u32 s = (u32)M16SRC;
+		__asm__ volatile("move16 (%0)+,(%1)+" : "+a"(s), "+a"(a) :: "memory");
+		break;
+	}
+	case 7: __asm__ volatile("tas (%0)" :: "a"(a) : "memory", "cc"); break;
+	}
+}
+/* One write of form f into target t (0 the custom page, 1 page 0): the 16 bytes from r0 before and after against the
+ * bytes expected; r0 in the custom page is read as the cells, written back through their alias (plain registers:
+ * the cell is the whole state, cart/chip.c); page 0 is written back with plain writes (trapped). */
+static void fm_cell(int t, int f)
+{
+	static const u16 fname[F_N] = { S_SPF_F0, S_SPF_F1, S_SPF_F2, S_SPF_F3, S_SPF_F4, S_SPF_F5, S_SPF_F6, S_SPF_F7 };
+	static const u8 aoff[F_N] = { 5, 4, 4, 5, 0, 4, 0, 4 };      /* the write's address: r0 + aoff (f 4: r0 + 2) */
+	u32 r0, rn, a, i, w0, l0, d, v1 = 0xA1B2C3D4u, v2 = 0x5A6B7C8Du;
+	u8 old[16], exp[16], got[16];
+	int nb = f == 0 ? 1 : f == 1 ? 2 : f == 5 ? 8 : f == 6 ? 16 : f == 7 ? 1 : 4;
+	if (t && f == 4) return;                                 /* nothing below page 0 */
+	if (f >= 4 && !O.force) { notdone(S_NOT_RUN, S_SPF_OBJ, T(S_SPF_R_FORCE), T(fname[f]), T(t ? S_SPF_LOW : S_SPF_CUS)); return; }
+	/* across: cells $FFC-$FFF (the alias page) and BLTDDAT $000, not VPOSR, which the tick moves */
+	r0 = t ? 0x3F0 : f == 4 ? 0xDFEFFC : 0xDFF040;
+	rn = f == 4 ? 6 : 16;
+	a = f == 4 ? r0 + 2 : r0 + aoff[f];
+	for (i = 0; i < 16; i++) M16SRC[i] = (u8)(0x11 * (i + 1));
+	Forbid(); Disable();
+	for (i = 0; i < rn; i++) old[i] = exp[i] = R8(r0 + i);
+	if (f == 6) for (i = 0; i < 16; i++) exp[a - r0 + i] = M16SRC[i];
+	else if (f == 7) exp[a - r0] |= 0x80;
+	else for (i = 0; i < (u32)nb; i++) exp[a - r0 + i] = (u8)((i < 4 ? v1 >> (8 * (3 - (i & 3))) : v2 >> (8 * (3 - (i & 3)))));
+	if (f == 7) { R8(a) = 0x12; exp[a - r0] = 0x92; }          /* TAS: bit 7 clear before it (trapped, not counted) */
+	w0 = dx_get(D_WFAULTS, 0); l0 = dx_get(D_LOWFAULTS, 0);
+	fm_do(f, a, f == 0 ? v1 >> 24 : f == 1 ? v1 >> 16 : v1, v2);
+	d = dx_get(D_WFAULTS, 0) - w0 + dx_get(D_LOWFAULTS, 0) - l0;
+	for (i = 0; i < rn; i++) got[i] = R8(r0 + i);
+	if (t) for (i = 0; i < rn; i += 4) R32(r0 + i) = be32(old + i);
+	else for (i = 0; i < rn; i += 2) R16(0xDFE000 + ((r0 + i) & 0xFFF)) = be16(old + i);
+	Enable(); Permit();
+	for (i = 0; i < rn && got[i] == exp[i]; i++) ;
+	if (i == rn) P(S_SPF_OK, T(fname[f]), T(t ? S_SPF_LOW : S_SPF_CUS), d, plural(d, S_SPU_FAULT, S_SPU_FAULTS));
+	else P(S_SPF_BAD, T(fname[f]), T(t ? S_SPF_LOW : S_SPF_CUS), r0 + i, got[i], exp[i], d, plural(d, S_SPU_FAULT, S_SPU_FAULTS));
+}
+static void sp_forms(void)
+{
+	int t, f;
+	head(S_SP_H_FORMS);
+	if (!dx_find(D_WFAULTS) || !dx_find(D_LOWFAULTS)) { notdone(S_NOT_MEASURED, S_SP_H_FORMS, T(S_R_NODIAG)); return; }
+	for (t = 0; t < 2; t++) for (f = 0; f < F_N; f++) fm_cell(t, f);
+}
+
+/* ---- blitter ---- */
+#define BW 32
+#define BH 256
+static void sp_blit(void)
+{
+	static const u16 item[2] = { S_SPI_B_COPY, S_SPI_B_COOKIE };
+	static const u16 con0[2] = { 0x09F0, 0x0FCA };          /* USEA|USED, D = A; USEA-D, D = AB + !AC */
+	u32 sz = BW * 2 * BH, buf, k, r, j, i, t[2][REPS], c[2];
+	struct tw w;
+	head(S_SP_H_BLIT);
+	if (!GfxBase) { notdone(S_NOT_MEASURED, S_SP_H_BLIT, T(S_R_NODIAG)); return; }
+	buf = AllocMem(3 * sz, MEMF_CHIP | MEMF_CLEAR);
+	if (!buf) { notdone(S_NOT_MEASURED, S_SP_H_BLIT, T(S_R_NOMEM)); return; }
+	for (i = 0; i < sz; i += 4) { R32(buf + i) = 0x12345678u ^ i; R32(buf + sz + i) = 0x0FF00FF0u; }
+	for (r = 0; r < REPS; r++) {
+		tof();
+		Forbid();
+		lc(GfxBase, -456, (u32[9]){ 0 });                    /* OwnBlitter */
+		lc(GfxBase, -228, (u32[9]){ 0 });                    /* WaitBlit */
+		for (k = 0; k < 2; k++) {
+			for (j = 0; j < 2; j++) {
+				R16(0xDFF040) = con0[k]; R16(0xDFF042) = 0; R32(0xDFF044) = 0xFFFFFFFFu;
+				R32(0xDFF050) = buf; R32(0xDFF04C) = buf + sz; R32(0xDFF048) = buf + 2 * sz; R32(0xDFF054) = buf + 2 * sz;
+				R32(0xDFF060) = 0; R32(0xDFF064) = 0;            /* C, B, A, D modulos */
+				tw_start(&w);
+				R16(0xDFF058) = (u16)((j ? BH : 1) << 6 | BW);   /* BLTSIZE: the blit runs inside its trap */
+				c[j] = tw_clk(&w);
+				lc(GfxBase, -228, (u32[9]){ 0 });
+			}
+			t[k][r] = c[1] > c[0] ? c[1] - c[0] : 0;
+		}
+		lc(GfxBase, -462, (u32[9]){ 0 });                    /* DisownBlitter */
+		Permit();
+	}
+	for (k = 0; k < 2; k++) val(item[k], c2ns(median(t[k], REPS), BW * BH - BW), S_SPU_NS_WORD);
+	FreeMem(buf, 3 * sz);
+}
+
+/* ---- CPU, MMU, VIA ---- */
+extern void aline_h(void);
+__asm__(".text\n\t.globl aline_h\naline_h:\n\taddq.l #2,2(%sp)\n\trte\n");
+static u32 al_tab[256];
+static u32 fl_cell;
+static u8 wbuf[4096] __attribute__((aligned(16)));
+#define C_OPS 10
+static const u16 c_n[C_OPS] = { 1000, 1000, 1000, 1000, 200, 32, 32, 1000, 1000, 1000 };
+static u32 cres;
+/* one loop at IPL 7 (sv): 0 a read; 1 PFLUSHA, a read; 2 PFLUSH (An), a read; 3 NOP; 4 NOP, CPUSHA BC; 5 4 KB
+ * written, NOP, CPUSHA BC; 6 4 KB written, NOP; 7 NOP, VIA1 IER read; 8 NOP, VIA1 DDRA write; 9 NOP, A-line */
+static u32 cpu_run(u32 k)
+{
+	struct clk c;
+	u32 n = c_n[k], x, vbr = 0, dfc = 0;
+	volatile u32 *p = &fl_cell;
+	u8 ddra = R8(VIA1 + 0x600);
+	if (k == 2) { __asm__ volatile("movec %%dfc,%0" : "=d"(dfc)); x = 5; __asm__ volatile("movec %0,%%dfc" :: "d"(x)); }
+	if (k == 9) {
+		__asm__ volatile("movec %%vbr,%0" : "=d"(vbr));
+		for (x = 0; x < 256; x++) al_tab[x] = R32(vbr + 4 * x);
+		al_tab[10] = (u32)aline_h;
+		__asm__ volatile("movec %0,%%vbr" :: "d"((u32)al_tab) : "memory");
+	}
+	clk_start(&c);
+	switch (k) {
+	case 0: __asm__ volatile("1:\tmove.l (%1),%%d1\n\tsubq.l #1,%0\n\tbne.s 1b" : "+d"(n) : "a"(p) : "d1", "memory"); break;
+	case 1: __asm__ volatile("1:\tpflusha\n\tmove.l (%1),%%d1\n\tsubq.l #1,%0\n\tbne.s 1b" : "+d"(n) : "a"(p) : "d1", "memory"); break;
+	case 2: __asm__ volatile("1:\tpflush (%1)\n\tmove.l (%1),%%d1\n\tsubq.l #1,%0\n\tbne.s 1b" : "+d"(n) : "a"(p) : "d1", "memory"); break;
+	case 3: __asm__ volatile("1:\tnop\n\tsubq.l #1,%0\n\tbne.s 1b" : "+d"(n) :: "memory"); break;
+	case 4: __asm__ volatile("1:\tnop\n\tcpusha %%bc\n\tsubq.l #1,%0\n\tbne.s 1b" : "+d"(n) :: "memory"); break;
+	case 5: case 6: {
+		u32 b = (u32)wbuf, push = k == 5;
+		__asm__ volatile("1:\tmove.l %1,%%a0\n\tmove.w #1023,%%d1\n2:\tmove.l %%d1,(%%a0)+\n\tdbf %%d1,2b\n\tnop\n\ttst.l %2\n\tbeq.s 3f\n\tcpusha %%bc\n"
+		                 "3:\tsubq.l #1,%0\n\tbne.s 1b" : "+d"(n) : "d"(b), "d"(push) : "d1", "a0", "memory");
+		break;
+	}
+	case 7: __asm__ volatile("1:\tnop\n\tmove.b 0x50F01C00,%%d1\n\tsubq.l #1,%0\n\tbne.s 1b" : "+d"(n) :: "d1", "memory"); break;
+	case 8: __asm__ volatile("1:\tnop\n\tmove.b %1,0x50F00600\n\tsubq.l #1,%0\n\tbne.s 1b" : "+d"(n) : "d"(ddra) : "memory"); break;
+	case 9: __asm__ volatile("1:\tnop\n\t.short 0xA000\n\tsubq.l #1,%0\n\tbne.s 1b" : "+d"(n) :: "memory"); break;
+	}
+	cres = clk_poll(&c);
+	if (k == 2) __asm__ volatile("movec %0,%%dfc" :: "d"(dfc));
+	if (k == 9) __asm__ volatile("movec %0,%%vbr" :: "d"(vbr) : "memory");
+	return 0;
+}
+static void sp_cpu(void)
+{
+	/* item, the loop, the loop it is set against */
+	static const u16 item[7] = { S_SPI_C_ALINE, S_SPI_C_PFA, S_SPI_C_PFN, S_SPI_C_PUSH, S_SPI_C_PUSHD, S_SPI_C_VIAR, S_SPI_C_VIAW };
+	static const u16 unit[7] = { S_SPU_NS_EXC, S_SPU_NS_FL, S_SPU_NS_FL, S_SPU_NS_PUSH, S_SPU_NS_PUSH, S_SPU_NS_R, S_SPU_NS_W };
+	static const u8 op[7] = { 9, 1, 2, 4, 5, 7, 8 }, base[7] = { 3, 0, 0, 3, 6, 3, 3 };
+	u32 per[C_OPS][REPS], v[REPS], k, r;
+	u16 keep = sv_set;
+	head(S_SP_H_CPU);
+	for (r = 0; r < REPS; r++)
+		for (k = 0; k < C_OPS; k++) {
+			tof();
+			Forbid();
+			sv_set = 0x2700; sv(cpu_run, k); sv_set = keep;
+			Permit();
+			per[k][r] = c2ns(cres, c_n[k]);                 /* ns per pass */
+		}
+	for (k = 0; k < 7; k++) {
+		for (r = 0; r < REPS; r++) v[r] = per[op[k]][r] > per[base[k]][r] ? per[op[k]][r] - per[base[k]][r] : 0;
+		val(item[k], median(v, REPS), unit[k]);
+	}
+}
+
 static void mark(int id) { if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(T(id)); }
-static int part(int id)         /* the part is to be run (no part named: all); its name on the console */
+static int part(int bit, int id)    /* the part is to be run (no part named: all); its name on the console */
 {
 	char b[64];
-	if (O.speed_parts && !(O.speed_parts & (1u << (id - S_SP_H_TICK)))) return 0;
+	if (O.speed_parts && !(O.speed_parts & (1u << bit))) return 0;
 	sfmt(b, sizeof b, S_SP_CON_PART, T(id));
 	if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(b);
 	return !brk();
@@ -724,14 +982,18 @@ void set_speed(void)
 		EXEC(-300, [RA1] = me, [RD0] = pri);
 	}
 	in_open();
-	if (part(S_SP_H_TICK)) sp_tick();
-	if (part(S_SP_H_TRAP)) sp_writes();
-	if (part(S_SP_H_RND)) sp_render();
-	if (part(S_SP_H_RTG)) sp_rtg();
-	if (part(S_SP_H_SCSI)) sp_scsi();
-	if (part(S_SP_H_PAULA)) sp_paula();
-	if (part(S_SP_H_WB)) sp_wb();
-	if (part(S_SP_H_VBR0)) sp_vbr0();
+	/* bits: main.c's order of the part names */
+	if (part(0, S_SP_H_TICK)) sp_tick();
+	if (part(1, S_SP_H_TRAP)) sp_writes();
+	if (part(9, S_SP_H_BLIT)) sp_blit();
+	if (part(10, S_SP_H_CPU)) sp_cpu();
+	if (part(2, S_SP_H_RND)) sp_render();
+	if (part(3, S_SP_H_RTG)) sp_rtg();
+	if (part(4, S_SP_H_SCSI)) sp_scsi();
+	if (part(5, S_SP_H_PAULA)) sp_paula();
+	if (part(6, S_SP_H_WB)) sp_wb();
+	if (part(8, S_SP_H_FORMS)) sp_forms();          /* after the timed parts: with FORCE, forms a 68040 may not survive */
+	if (part(7, S_SP_H_VBR0)) sp_vbr0();
 	in_close();
 	trap_sites();                                    /* the sites of the writes trapped since the start (cart.c) */
 	mark(S_SP_CON_DONE);

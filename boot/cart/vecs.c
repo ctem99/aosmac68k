@@ -136,9 +136,16 @@ static int rtg_off;                  /* boot settings: P96 Mac.card off (RTGINFO
 volatile u8 asc_irq_st, asc_dead;
 static volatile u32 l5_c, l5_tick;
 static u8 l5_said;
+/* interrupts per Mac level that no source of the extension claimed (diag.h D_IRQ_UNEXP; [PIT] R7, H10: the NuBus
+ * controller's write-buffer error interrupt has no documented level): 0 the spurious interrupt (vector 24), 1 and 6
+ * VIA1 without its shift register or timer 1 flag (cart.S l6_handler), 2 and 3 every one (macirq_report), 4 the SCC
+ * without serial.device, 5 the sound chip with no status bit, 7 the level 7 autovector (passed on) */
+u32 irq_unexp[8];
 void l5_service(void)
 {
-	asc_irq_st |= ASC[0x804];
+	u8 st = ASC[0x804];
+	asc_irq_st |= st;
+	if (!st) irq_unexp[5]++;
 	l5_c++;
 	if (++l5_tick > L5_STORM && !asc_dead) {
 		asc_dead = 1;
@@ -1173,6 +1180,9 @@ u32 exc_report(u32 frame)
 {
 	u16 sr = *(volatile u16 *)frame, fv = *(volatile u16 *)(frame + 6);
 	u32 pc = *(volatile u32 *)(frame + 2), v = (fv & 0xfff) >> 2;
+	/* the level 7 autovector (the interrupt button, or a source without a documented level): counted, passed on */
+	if (v == 31) { irq_unexp[7]++; return m68k_handler(31); }
+	if (v == 24) irq_unexp[0]++;
 	{
 		int c = m68k_compat(frame, v);                 /* 68000 compatibility (m68k.c) */
 		if (c >= 0) return (u32)c;
@@ -1217,6 +1227,7 @@ void macirq_report(u32 fv)
 {
 	u32 lvl = ((fv & 0xfff) - 0x60) >> 2;
 	lvl &= 7;
+	irq_unexp[lvl]++;
 	if (macirq_count[lvl]++ == 0) { puts_("[vecs] Mac interrupt at level "); hex(lvl, 1); puts_(lvl == 3 ? " (first; Ethernet: masked, acknowledged and reset at the SONIC)\n" : " (first)\n"); }
 	if (lvl == 2) { volatile u8 *v2 = (volatile u8 *)HWINFO[10]; v2[0x1C00] = 0x7f; v2[0x1A00] = 0x7f; }
 	if (lvl == 3) sonic_quiet();
@@ -1230,6 +1241,7 @@ int scc_service(int ipl)
 {
 	if (macirq_count[4]++ == 0) puts_("[vecs] Mac interrupt at level 4 (first; SCC)\n");
 	if (macser_irq) return macser_irq(ipl);
+	irq_unexp[4]++;
 	{ volatile u8 *c = (volatile u8 *)(scc + 2); *c = 9; *c = 0; *c = 0; *c = 0x38; }  /* MIE off, reset IUS */
 	return -1;
 }
@@ -1268,7 +1280,7 @@ static void heartbeat(u32 pc, u32 ipl)
  * keeps exec's handlers. */
 static COLD void install_diag(void)
 {
-	static const u8 vecs[] = { 2, 3, 4, 5, 6, 7, 8, 10, 11, 14, 24 };
+	static const u8 vecs[] = { 2, 3, 4, 5, 6, 7, 8, 10, 11, 14, 24, 31 };
 	u32 i, eb = *(volatile u32 *)4;
 	vbr_init();
 	for (i = 0; i < sizeof vecs; i++) vbr_set(vecs[i], (u32)exc_hook);
@@ -2644,6 +2656,7 @@ static const struct dx_ent dx_vecs[] = {
 	DX_V(D_HAVE_HW, have_hw, DG_SYS), DX_V(D_DUAL_SCC, dual_scc, DG_SYS), DX_V(D_CONS_OFF, cons_off, DG_SYS),
 	DX_V(D_SCC_BASE, scc, DG_SYS), DX_V(D_RAM_SIZE, ram_size, DG_SYS), DX_V(D_FAST_LIMIT, fast_limit, DG_SYS),
 	DX_V(D_EXC_COUNT, exc_count, DG_SYS), DX_A(D_MACIRQ, macirq_count, DG_SYS), DX_V(D_L5, l5_c, DG_SYS),
+	DX_A(D_IRQ_UNEXP, irq_unexp, DG_SYS),
 	DX_V(D_ASC_IRQ_ST, asc_irq_st, DG_SYS), DX_V(D_ASC_DEAD, asc_dead, DG_SYS), DX_V(D_DEV_LOCK, dev_lock, DG_SYS),
 	DX_A(D_CK, ck, DG_MEM), DX_V(D_CK_N, ck_n, DG_MEM), DX_A(D_RES_LO, res_lo, DG_MEM), DX_A(D_RES_HI, res_hi, DG_MEM),
 	DX_V(D_RES_N, res_n, DG_MEM),
