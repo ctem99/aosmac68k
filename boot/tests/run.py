@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """run.py: build everything and run the standard checks in qemu (visible windows), each against its
-expected result; summary table; exit status 1 on any failure (START results not counted).
+expected result; summary table; exit status 1 on any failure (START results included).
 
 usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--keep] [--update-refs]
   --hdf          Workbench 3.1 volume image with Picasso96 2.0 (env TEST_HDF); copied, never modified
   -j N           qemu runs at the same time (default 3)
   --only         comma-separated test names (see --list)
   --update-refs  store this run's screenshots as the references (tests/ref/*.ppm.gz)
-  --retries N    runs of a failed test repeated (default 1; the Mac ROM boot on qemu stops at the
-                 happy Mac now and then); the detail column names the run and the first failure.
-                 A failed rom test whose serial log has no stage 2 line is reported as START (the
-                 Mac ROM did not start the boot image; release builds print nothing and stay FAIL),
-                 counted apart from the failures
+  --retries N    runs of a failed test repeated (default 1); the detail column names the run and
+                 the first failure. A failed rom test whose serial log has no stage 2 line is reported
+                 as START (the Mac ROM did not start the boot image; release builds print nothing and
+                 stay FAIL), counted apart from the failures and in the exit status
 Output: out/tests/<test>/ (A.log, B.log, screenshots, cmdline.txt, qemu.txt), out/tests/summary.txt.
 
 Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.elf):
@@ -2176,7 +2175,7 @@ def main():
     print('\n' + '\n'.join(lines))
     os.makedirs(TOUT, exist_ok=True)
     with open(os.path.join(TOUT, 'summary.txt'), 'w') as f: f.write('\n'.join(lines) + '\n')
-    return 1 if nfail else 0
+    return 1 if nfail or nstart else 0
 
 
 if __name__ == '__main__':

@@ -22,7 +22,8 @@ The parts that run after the takeover: cartridge.md "Cartridge".
 - File name: HD00_512.hda = SCSI ID 0, LUN 0, 512-byte sectors (BlueSCSI naming).
 - Leave the floppy drive empty.
 - If the Mac is in 24-bit mode, the gate sets 32-bit addressing in PRAM ($8A |= 5, as EMILE does)
-  and restarts once (ROMBase+$90); only on the supported family.
+  and restarts once (ROMBase+$0A ReStart at interrupt level 7, analysis/machines.md section 8); only on the
+  supported family.
 - Serial: 9600 8N1, the same text on both mini-DIN-8 ports (modem = SCC A, printer = SCC B).
 - Screen: stage 2 paints black bands near the top as it progresses (1: screen found, 2: checks
   passed, 3: takeover; a fourth band below them: Mac profile written, diagnostics.md "Machine reports"). A failed
