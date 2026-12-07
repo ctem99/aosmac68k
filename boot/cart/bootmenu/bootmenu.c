@@ -1022,7 +1022,7 @@ struct NewGadget ng;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
     /* two columns (aosmac68k): Kickstart's entries and the diagnostics on the left, the port's
-     * settings pages on the right; Optimal Settings below. Row 124 is kept free in both columns. */
+     * settings pages on the right; Optimal Settings below. Both columns use the rows 56, 73, 90, 107 and 124. */
     ng.ng_LeftEdge   = 40;
     ng.ng_TopEdge    = 56;
     ng.ng_Width      = 270;
@@ -1030,7 +1030,7 @@ struct NewGadget ng;
     ng.ng_GadgetID   = MAIN_BOOT_ID;
     gd->gd_LastAdded = BMCreateGadget2(gd,BUTTON_KIND);
 
-    ng.ng_TopEdge    = 68;
+    ng.ng_TopEdge    = 73;
     ng.ng_GadgetText = MSG_GFX;
     ng.ng_GadgetID   = MAIN_GFX_ID;
     gd->gd_LastAdded = BMCreateGadget(gd,BUTTON_KIND,
