@@ -257,11 +257,14 @@ static void scc_init(void)
  *  - A timer counts while START (bit 0) is set, and only then: clearing START stops it and the
  *    counter holds its value. (Before, a write was inferred from a changed cell, and a stopped timer
  *    went on counting: a one-shot timer restarted with the count it held was never seen to restart.)
- *  - Underflow sets the pending ICR flag and reloads the counter from the latch; a one-shot timer
- *    then stops (START cleared).
+ *  - The count that reaches 0 sets the pending ICR flag and reloads the counter from the latch; a
+ *    one-shot timer then stops (START cleared). A continuous timer's reload takes one count, so its
+ *    period is latch + 1 counts (WinUAE cia.cpp CIA_update_check: ICR on reaching 0, "period is
+ *    latch + 1"); timer.device's E-clock time counts $10000 per underflow of latch $FFFF.
  *  - ICR writes set or clear mask bits (bit 7 SET/CLR) at once; the cell keeps the read value.
  *  - CIA-A PRA/DDRA writes: the input bits read the pins at once (pra_apply).
- * E-clock 709379 Hz: 927/1024 counts per VIA T2 clock (vecs_service1). */
+ * The timers count the E-clock (709379 Hz) from VIA T2 time, at most CIA_STEP counts at a time
+ * (cia_count). */
 struct ciat { u8 run; u16 last, lat; };
 static struct ciat ta_a = { 0, 0, 0xffff }, tb_a = { 0, 0, 0xffff }, ta_b = { 0, 0, 0xffff }, tb_b = { 0, 0, 0xffff };
 
@@ -276,7 +279,10 @@ static inline __attribute__((always_inline)) void tick_timer(volatile u8 *lo, vo
 		if (v <= dec) {
 			*pend |= flag;
 			if (c & 0x08) { t->run = 0; *cr = (u8)(c & ~1); v = t->lat; }   /* one-shot: reload, stop */
-			else v = (u16)(t->lat - (u32)(dec - v) % ((u32)t->lat + 1));
+			else {                                              /* period lat + 1: lat twice */
+				u32 q = (u32)(dec - v) % ((u32)t->lat + 1);
+				v = q ? (u16)(t->lat + 1 - q) : t->lat;
+			}
 		} else {
 			v = (u16)(v - dec);
 		}
@@ -505,8 +511,10 @@ void beam_live(void)
 }
 
 /* Amiga interrupt levels for the dispatched INTREQ bits (Amiga HRM: PORTS 2, VERTB 3, EXTER 6).
- * EXTER runs at 5 here so the VIA tick (IPL 6) can always nest and keep the virtual CIAs counting. */
+ * EXTER runs at 5 here so the VIA tick (IPL 6) can always nest and keep the virtual CIAs counting;
+ * a program's own level 6 handler on VBR 0 runs at 6 (disp_set). */
 volatile u16 disp_sr;
+static int on0;                     /* the tick found VBR 0 (vecs_service1): custom-page reads trap */
 
 static void heartbeat(u32 pc, u32 ipl);
 static int fv_seen;
@@ -518,15 +526,22 @@ static u16 render_wait;
 static const u8 lev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5 };
 static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
 /* disp_sr, disp_vec, disp_prog for INTREQ bit b: the handler of its level in the Amiga vector table
- * (vbr.c), exec's (IntVects, cart.S) or a program's own (entered as an autovector); b, or -1 */
+ * (vbr.c), exec's (IntVects, cart.S) or a program's own (entered as an autovector); b, or -1.
+ * A program's own level 6 handler on VBR 0 runs at IPL 6, as on an Amiga: at 5 the VIA1 tick
+ * nests, and a tick taken before acc_fault's first instruction stacks its 8-byte frame under the
+ * handler's 60-byte access fault frame (M68040 UM 8.3, 8.4.6: no CPU mode keeps it off the active
+ * stack). Turrican 3's level 6 handler runs on its sound mixer's stack (cart.S ISTACKM), whose 148
+ * bytes then ran out: qemu stopped with "DOUBLE MMU FAULT" (2 of 8 runs). On VBR 0 the custom page
+ * traps reads, so a raster wait in the handler still sees the beam move (beam_live); on vbr_tab its
+ * cells change only in the tick, and the level stays at 5. */
 static int disp_set(int b)
 {
 	u32 slot = 24u + alev[b], h = vbr_get((int)slot);
 	static u32 said[8];
 	static u8 said_n;                          /* a program that switches handlers all the time: 16 lines */
-	disp_sr = (u16)(0x2000 | (lev[b] << 8));
 	disp_vec = (u16)(slot * 4);
 	disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
+	disp_sr = (u16)(0x2000 | ((disp_prog && alev[b] == 6 && on0 ? 6 : lev[b]) << 8));
 	if (h & 1) return -1;                      /* no handler a CPU could enter */
 	if (disp_prog && said[alev[b]] != h) {
 		said[alev[b]] = h;
@@ -545,6 +560,64 @@ int vecs_disp(int ipl, int b)
 	return disp_set(b);
 }
 
+/* The virtual CIAs' timers and TODs, counted by every tick with its elapsed VIA1 T2 clocks d and
+ * PAL lines, and by cia_live between ticks. 709379 / 783360 = 0.9055594 = 59347 / 65536 (+1.3 ppm).
+ * It was 927 / 1024 (0.9052734): the virtual CIAs, and with them timer.device's E-clock based
+ * system time, ran 316 ppm slow, so the Workbench clock fell behind by about 1.1 s an hour (27 s a
+ * day). d <= 60000: d * 59347 + 65535 < 2^32. CIA-B TOD counts HSYNC (the lines), CIA-A TOD 50 Hz
+ * (783360 / 50 = 78336 / 5 VIA clocks).
+ * The timers take at most CIA_STEP counts (11.5 ms of the E-clock) at a time, and none while a
+ * tick interrupts a redraw. On an Amiga a program that polls a timer sees every count; here it
+ * sees the counter only between ticks or reads. graphics.library's TOD test (Kickstart 40.063,
+ * $F8C4B8-$F8C4FA) starts CIA-A timer A one-shot from $FFFF and loops until TAHI reads below $80:
+ * the counter stands in that window for 32768 counts (46 ms). A tick or read that counted more
+ * than that at once (a long redraw with ticks nested in it, console output from the tick, a
+ * stalled host) took the counter past 0, the one-shot timer stopped at $FFFF, and the loop never
+ * ended. The counts not taken stay owed (cia_owed) and later ticks and reads take them, so the
+ * timers lose no time. */
+#define CIA_STEP 0x2000
+static u32 cia_owed;
+static inline __attribute__((always_inline)) void cia_count(u32 d, u32 lines)
+{
+	u32 cdec, n;
+	cia_acc += d * 59347; cia_owed += cia_acc >> 16; cia_acc &= 0xffff;
+	cdec = in_render ? 0 : cia_owed > CIA_STEP ? CIA_STEP : cia_owed;
+	cia_owed -= cdec;
+	tick_timer(&CIAA(4), &CIAA(5), &CIAA(0xE), &ta_a, &pend_a, 0x01, (u16)cdec);
+	tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
+	tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
+	tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
+	tod_count(&tod_b, ciab_p, lines, &pend_b);
+	toda_acc += d * 5; n = toda_acc / 78336; toda_acc -= n * 78336;
+	tod_count(&tod_a, ciaa_p, n, &pend_a);
+}
+/* A CIA-page or custom-page read on VBR 0 by code at IPL 6 or 7 (chip.c acc_fault_c), where no tick
+ * comes: the CIA timers and TODs counted up to now, the ICR cells and INTREQ (PORTS, EXTER) as the
+ * tick would leave them. A program's own level 6 handler runs at IPL 6 (disp_set), and WHDLoad's
+ * kernel at 7; one that polls a timer, ICR or INTREQR for an underflow waited for ever. What it
+ * counts (live_d clocks, live_l lines since the last tick) the next tick leaves out, so the tick's
+ * own path is as it was. Flags a program's ICR read took (cia_icr_read) are dropped first, as the
+ * tick drops them, so a second read does not find them again (8520: ICR is cleared on a read). */
+static u16 live_t2;
+static u32 live_d, live_l, live_frac;
+void cia_live(void)
+{
+	u16 now = t2_now();
+	u32 d = (u16)((live_d ? live_t2 : t2_last) - now), l;
+	live_t2 = now;
+	if (d > 60000) d = 60000;
+	live_frac += d; l = live_frac / 50; live_frac -= l * 50;
+	live_d += d; live_l += l;
+	cia_count(d, l);
+	if (icr_taken_a) { pend_a &= (u8)~icr_taken_a; icr_taken_a = 0; deliv_a = 0; }
+	if (icr_taken_b) { pend_b &= (u8)~icr_taken_b; icr_taken_b = 0; deliv_b = 0; }
+	CIAA(0xD) = lastw_a = (u8)(pend_a ? (0x80 | pend_a) : 0);
+	CIAB(0xD) = lastw_b = (u8)(pend_b ? (0x80 | pend_b) : 0);
+	if (pend_a) intreq |= 0x0008;
+	if (pend_b) intreq |= 0x2000;
+	CW(0x01E) = intreq;
+}
+
 static int vecs_service1(int ipl, u32 pc, u32 fv);
 /* VPOSR LOF (bit 15): Agnus toggles it at each frame while BPLCON0 LACE (bit 2) is set (HRM
  * "Interlaced mode"). A program on VBR 0 with an interlaced display gets the alternating fields; one
@@ -552,7 +625,6 @@ static int vecs_service1(int ipl, u32 pc, u32 fv);
  * of a short frame). The system's views keep LOF 1: graphics then loads the long-field copper list at
  * every frame, and the renderer draws both fields from it (vecs_render, "Interlace"). */
 static u16 lof = 0x8000;
-static int on0;
 int vecs_service(int ipl, u32 pc, u32 fv)
 {
 	int r;
@@ -610,27 +682,18 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	 * pace with the wall clock whatever the tick rate: PAL lines 15625/s (783360/15625 = 50.1 VIA
 	 * clocks per line), CIA E-clock 709379 Hz (= 0.9056 VIA clocks, 59347/65536). */
 	{
-		u32 d = via_elapsed(), lines, cdec, render = 0;
+		u32 d = via_elapsed(), lines, render = 0;
 		/* T2 is 16 bits (83.7 ms): deltas up to 60000 (76 ms) are real time. The old 25 ms clamp
 		 * dropped time whenever a tick was held off longer (e.g. a full redraw in the tick). */
 		if (d > 60000) d = 60000;                 /* clamp catch-up after a long stall */
 		t2_acc += d; lines = t2_acc / 50; t2_acc -= lines * 50;
-		/* 709379 / 783360 = 0.9055594 = 59347 / 65536 (+1.3 ppm). It was 927 / 1024 (0.9052734):
-		 * the virtual CIAs, and with them timer.device's E-clock based system time, ran 316 ppm
-		 * slow, so the Workbench clock fell behind by about 1.1 s an hour (27 s a day).
-		 * d <= 60000: d * 59347 + 65535 < 2^32. */
-		cia_acc += d * 59347; cdec = cia_acc >> 16; cia_acc &= 0xffff;
-		if (cdec > 0xffff) cdec = 0xffff;
-		tick_timer(&CIAA(4), &CIAA(5), &CIAA(0xE), &ta_a, &pend_a, 0x01, (u16)cdec);
-		tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
-		tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
-		tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
-		tod_count(&tod_b, ciab_p, lines, &pend_b);           /* CIA-B TOD counts HSYNC */
-		toda_acc += d * 5;                                   /* 783360 / 50 = 78336 / 5 VIA clocks per tick */
 		{
-			u32 n = toda_acc / 78336;
-			toda_acc -= n * 78336;
-			tod_count(&tod_a, ciaa_p, n, &pend_a);
+			u32 dc = d, lc = lines;
+			if (live_d) {                                    /* cia_live counted part of it already */
+				dc = d > live_d ? d - live_d : 0; lc = lines > live_l ? lines - live_l : 0;
+				live_d = live_l = live_frac = 0;
+			}
+			cia_count(dc, lc);                               /* CIA timers and TODs */
 		}
 		audio_tick(d);                                       /* Paula (paula.c): manual-mode words on the wall clock */
 		if (dev_tick) dev_tick(d);                           /* Mac-native devices (cart/devices/): periodic work, IPL 6 */

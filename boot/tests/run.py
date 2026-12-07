@@ -99,7 +99,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              68040 (qemu with tests/qemu-m68k-fsave.patch)
   traps      rom: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
              the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates; a trapped write
-             puts no more than its 60-byte frame below sp; an ICR read clears CIA-B TB; after a
+             puts no more than its 60-byte frame below sp; an ICR read clears CIA-B TB; a level 6
+             handler written at $78 runs at IPL 6; CIA-B TB polled at IPL 6 (ICR) and 7
+             (INTREQR) underflows; a one-shot polled after a 52 ms gap is
+             seen in its window; after a
              SERPER write the program goes on (no SCC interrupt storm)
   windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen;
              copper WAITs past line 255 (VP at or below the line passed at once)
@@ -981,7 +984,10 @@ def t_traps(args, d):
     then a write into page 0) leaves the IPL it had before (0), not IPL 7 (cart/chip.c trace_one); with
     BPLCON0 LACE, VPOSR LOF takes both values (vecs.c lof); a trapped custom-register write writes no
     more than the access fault frame (60 bytes) below sp (cart.S ISTACKM); a read of CIA-B ICR clears
-    timer B's flag (chip.c, CIA pages on VBR 0); after a SERPER write on the Mac ROM start (console on
+    timer B's flag (chip.c, CIA pages on VBR 0); a level 6 handler written at $78 runs at IPL 6
+    (vecs.c disp_set); at IPL 6 a polled CIA-B timer B underflows and shows in ICR, at IPL 7 in
+    INTREQR (vecs.c cia_live); after 52 ms without a CIA read, a polled one-shot timer is found in its
+    window before it underflows (vecs.c CIA_STEP); after a SERPER write on the Mac ROM start (console on
     SCC channel B) the program goes on (devices/serial.c macser_irq, Tx IP reset by RR0)"""
     import re
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'traptest'), 'c/traptest')], ['traptest'])
@@ -1000,11 +1006,25 @@ def t_traps(args, d):
         check(m, 'Not run: traptest ICR check')
         check(m.group(2) == 'y', 'Not seen: CIA-B timer B flag in ICR on VBR 0')
         check(m.group(1) == 'y', 'Not cleared: CIA-B ICR after a read on VBR 0')
+        m = q.wait_log(r'\[traptest\] level 6 handler: ([0-9A-F]{8}), frame SR ([0-9A-F]{4}), handler SR ([0-9A-F]{4}), vector ([0-9A-F]{4})', 30)
+        check(m, 'Not run: traptest level 6 handler')
+        check(int(m.group(1), 16) >= 1, 'Not entered: the level 6 handler written at $78 on VBR 0')
+        check(int(m.group(3), 16) & 0x0700 == 0x0600, 'Not at IPL 6: the level 6 handler on VBR 0 runs with SR %s' % m.group(3))
+        check(int(m.group(2), 16) & 0x0700 == 0 and int(m.group(4), 16) & 0x0FFF == 0x078, 'Not an autovector frame: frame SR %s, vector %s' % (m.group(2), m.group(4)))
+        m = q.wait_log(r'\[traptest\] CIA-B TB at IPL 6: seen (\w), cleared by a read (\w); INTREQR EXTER at IPL 7: (\w)', 30)
+        check(m, 'Not run: traptest CIA reads at IPL 6-7')
+        check(m.group(1) == 'y', 'Not seen: CIA-B timer B underflow polled in ICR at IPL 6 (the timers count only in the tick)')
+        check(m.group(2) == 'y', 'Not cleared: CIA-B ICR after a read at IPL 6')
+        check(m.group(3) == 'y', 'Not seen: INTREQR EXTER polled at IPL 7 after a CIA-B timer B underflow')
+        m = q.wait_log(r'\[traptest\] CIA-B TB one-shot polled after 52 ms without a read: window seen (\S)', 30)
+        check(m, 'Not run: traptest CIA-B TB poll after a gap')
+        check(m.group(1) != '-', 'Not timed: traptest busy loop (CIA-B TB did not count at IPL 7)')
+        check(m.group(1) == 'y', 'Not seen: CIA-B TB below $3000 after a 52 ms gap (the gap counted in one step past 0)')
         check(q.wait_log(r'SERPER written, 50 frames later', 30), 'Not run on: traptest after its SERPER write (SCC interrupt storm)')
         check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
         time.sleep(3)
         no_bad(q)
-    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read' % below
+    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap' % below
 
 
 def t_windows(args, d):
