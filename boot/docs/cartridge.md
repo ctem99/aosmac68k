@@ -150,7 +150,7 @@ autocfg.h):
   one equipped are ghosted. A CPU below the 68040 changes exec's AttnFlags to that CPU's flags (no FPU
   flags below the 68030; bit 15, exec's private FPU flag, stays). Exec itself still needs the real
   flags (exception frames, CacheControl, FPU context switch): its reads of AttnFlags in its own code
-  (10 places in Kickstart 40.068) are pointed at a copy of the real flags in ExecBase->ex_Reserved2
+  (10 places in Kickstart 40.063) are pointed at a copy of the real flags in ExecBase->ex_Reserved2
   at resident init, and set back before every reset (cart.S goaway; exec's ColdStart calls
   CacheControl before the cartridge's early hook) and at the early hook. Other modules
   (utility.library, mathieeesingbas.library) and programs see the chosen CPU. Not emulated: the
