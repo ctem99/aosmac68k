@@ -212,6 +212,11 @@ l6_disp:
 .Lother:
 	and.b	#0x7f, %d0
 	move.b	%d0, vIFR(%a0)		/* clear any other VIA1 flag (1 bits clear) */
+	move.l	16(%sp), %a1		/* counted as unexpected at its level, 1 or 6 (vecs.c irq_unexp) */
+	move.w	6(%a1), %d1
+	and.w	#0x1c, %d1			/* vector offset $64 or $78: 4 x level */
+	lea	irq_unexp, %a1
+	addq.l	#1, (%a1, %d1.w)
 .Ldone:
 	movem.l	(%sp)+, %d0-%d1/%a0-%a1
 	move.l	(%sp), %sp

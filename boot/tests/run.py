@@ -115,9 +115,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              cputest INFO), then 68040 (Equipped) again (68040 AttnFlags, both caches on)
   cpu        bench: bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a
              format error, vectors written at VBR, a program's own level-4 autovector
-  speed      bench with qemu -icount: HWProbe SPEED (tick, trapped writes, renderer per mode, Mac.card,
-             macscsi.device, Paula mixer per level, Workbench drag and drawer, trapped writes per second,
-             reads on VBR 0); every value within 15 % of tests/ref/speed.txt (--update-refs stores this
+  speed      bench with qemu -icount: HWProbe SPEED (tick, trapped writes, blitter, exceptions, flushes,
+             VIA, renderer per mode, Mac.card, macscsi.device, Paula mixer per level, Workbench drag and
+             drawer, trapped writes per second, write forms (FORCE; all right), reads on VBR 0); every value within 15 % of tests/ref/speed.txt (--update-refs stores this
              run's); out/tests/speed/sites.txt: the trapped writes' sites (tests/sites.py)
 """
 import argparse, random, re, unicodedata, zlib, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
@@ -2045,7 +2045,8 @@ def t_speed(args, d):
     """HWProbe SPEED (bench/hwprobe/speed.c) on the -kernel bench, from S:User-Startup through Run once
     the Workbench is quiet: tick, trapped writes, renderer per display mode, Mac.card, macscsi.device
     on a scratch disk at SCSI ID 2 (reads and writes), Paula mixer per level, Workbench window drag and
-    drawer opening (the volume icon at 52,72 as in tests/ref/wb_bench), reads on VBR 0. qemu runs with
+    drawer opening (the volume icon at 52,72 as in tests/ref/wb_bench), blitter, exceptions, flushes, VIA, the write
+    forms (FORCE: all 15, each "right"), reads on VBR 0. qemu runs with
     -icount SPEED_ICOUNT. Each value of S:Probe/Speed.txt against tests/ref/speed.txt: a cost more than
     SPEED_MARGIN (15 %) above its reference, or a rate that far below, fails; out/tests/speed/compare.txt
     holds both columns"""
@@ -2058,7 +2059,7 @@ def t_speed(args, d):
         check(head['qemu'] == qemu_now, 'Not comparable: %s from qemu %s, this run qemu %s (--update-refs)'
               % (SPEED_REF, head['qemu'], qemu_now))
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
-                   ['MakeDir S:Probe', 'Run >NIL: HWProbe SPEED WRITE UNIT=2 ICON=52,72'])
+                   ['MakeDir S:Probe', 'Run >NIL: HWProbe SPEED WRITE FORCE UNIT=2 ICON=52,72'])
     scratch = os.path.join(d, 'scratch.hda')
     with open(scratch, 'wb') as f: f.truncate(8 << 20)
     wav = os.path.join(d, 'speed.wav')
@@ -2078,6 +2079,10 @@ def t_speed(args, d):
     text = open(p, encoding='latin-1').read()
     got = speed_values(text)
     check(got, 'Not found: values in S:Probe/Speed.txt')
+    # the write forms (FORCE: all 15): each one's bytes as expected
+    forms = [l for l in text.split('\n') if l.startswith('Write form, ')]
+    wrong = [l for l in forms if ': right, ' not in l]
+    check(len(forms) == 15 and not wrong, 'Write forms: %d of 15 right%s' % (len(forms) - len(wrong), ('; ' + wrong[0]) if wrong else ''))
     # the trapped writes' sites since the start (tests/sites.py; a development build writes them)
     sl, nsites = SITES.site_list([text], open(os.path.join(BOOT, 'cart', 'ks.rom'), 'rb').read())
     with open(os.path.join(d, 'sites.txt'), 'w') as f: f.write(sl)
