@@ -2071,8 +2071,9 @@ def t_speed(args, d):
     qemu_now = PIN.qemu_build_id()
     if args.update_refs:
         os.makedirs(REF, exist_ok=True)
+        head = '# commit: %s\n# qemu: %s\n' % (PIN.commit(), qemu_now)     # before the file is rewritten
         with open(SPEED_REF, 'w') as f:
-            f.write('# commit: %s\n# qemu: %s\n' % (PIN.commit(), qemu_now))
+            f.write(head)
             f.write(''.join('%s: %d %s\n' % (k, v, u) for k, (v, u) in got.items()))
         return 'reference stored (%d values, qemu %s)' % (len(got), qemu_now)
     check(os.path.exists(SPEED_REF), 'Not compared: no reference %s (--update-refs)' % SPEED_REF)
