@@ -105,6 +105,7 @@ enum { BLIT_ScrollPlanar, BLIT_UpdatePlanar = 2, BLIT_BlitPlanar2Chunky = 4, BLI
 #define BIF_NOMEMORYMODEMIX   (1u << 1)
 #define BIF_CACHEMODECHANGE   (1u << 3)
 #define BIF_VBLANKINTERRUPT   (1u << 4)
+#define BIF_HASSPRITEBUFFER   (1u << 5)
 #define BIF_VGASCREENSPLIT    (1u << 6)
 #define BIF_INTERNALMODESONLY (1u << 11)
 #define BIF_BLITTER           (1u << 15)
