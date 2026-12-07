@@ -116,8 +116,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   cpu        bench: bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a
              format error, vectors written at VBR, a program's own level-4 autovector
   speed      bench with qemu -icount: HWProbe SPEED (tick, trapped writes, renderer per mode, Mac.card,
-             macscsi.device, Paula mixer per level, Workbench drag and drawer, reads on VBR 0); every
-             value within 15 % of tests/ref/speed.txt (--update-refs stores this run's)
+             macscsi.device, Paula mixer per level, Workbench drag and drawer, trapped writes per second,
+             reads on VBR 0); every value within 15 % of tests/ref/speed.txt (--update-refs stores this
+             run's); out/tests/speed/sites.txt: the trapped writes' sites (tests/sites.py)
 """
 import argparse, random, re, unicodedata, zlib, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -126,6 +127,7 @@ BOOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import qemu as Q
 import pins as PIN
+import sites as SITES
 
 OUT = os.path.join(BOOT, 'out')
 TOUT = os.path.join(OUT, 'tests')
@@ -2076,6 +2078,9 @@ def t_speed(args, d):
     text = open(p, encoding='latin-1').read()
     got = speed_values(text)
     check(got, 'Not found: values in S:Probe/Speed.txt')
+    # the trapped writes' sites since the start (tests/sites.py; a development build writes them)
+    sl, nsites = SITES.site_list([text], open(os.path.join(BOOT, 'cart', 'ks.rom'), 'rb').read())
+    with open(os.path.join(d, 'sites.txt'), 'w') as f: f.write(sl)
     if args.update_refs:
         os.makedirs(REF, exist_ok=True)
         head = '# commit: %s\n# qemu: %s\n' % (PIN.commit(), qemu_now)     # before the file is rewritten
@@ -2094,7 +2099,7 @@ def t_speed(args, d):
         f.write('reference: commit %s, qemu %s\nthis run:  commit %s, qemu %s\n\n' % (head.get('commit', '?'), head['qemu'], PIN.commit(), qemu_now))
         f.write('%-60s %10s %10s\n' % ('item', 'reference', 'this run') + '\n'.join(rows) + '\n')
     check(not slow, 'Slower or missing: %d of %d value(s) beyond %d %%: %s' % (len(slow), len(ref), round(SPEED_MARGIN * 100), '; '.join(slow[:3])))
-    return '%d values within %d %% of tests/ref/speed.txt' % (len(ref), round(SPEED_MARGIN * 100))
+    return '%d values within %d %% of tests/ref/speed.txt; %d trap sites (sites.txt)' % (len(ref), round(SPEED_MARGIN * 100), nsites)
 
 
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),

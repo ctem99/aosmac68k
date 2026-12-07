@@ -47,7 +47,7 @@ Probe sets:
 | `SCSI UNIT=id DEBUGLOG=0|1 NEXTCD=n WRITE` | Toolbox debug flag (`$D6`) and next CD image (`$D8`) of that ID | BlueSCSI settings |
 | `DAYNA [SCAN]` | DaynaPORT by INQUIRY (Dayna or AmigaNET, type 3): MAC address and counters (`$09`), current Wi-Fi network, BSSID, RSSI, channel (`$1C`/04), scan state and results (`$1C`/02, 03); `SCAN`: a new scan (`$1C`/01); SANA-II view through daynaport.device (device query, station address, global and type statistics, online state) | `SCAN`: Wi-Fi scan; opening daynaport.device |
 | `CACHE` | ALU loop, reads, writes and a copy timed on VIA1 T2: caches as found, data cache off, both off, the test buffer write-through and copyback | CACR and the buffer's page descriptors, restored |
-| `CART` | handoff page, boot settings, INTENA/INTREQ/DMACON/ADKCON, custom register cells, both copper lists decoded, CIA cells, the extension's counters and state per part (blitter, renderer, MMU, CIAs, Paula, audio.device, serial.device, ADB, joystick layer, SCSI), RAM chunks and reserved ranges, MMU translation ranges; the RAM log to S:Probe/RAMLog.txt | none |
+| `CART` | handoff page, boot settings, INTENA/INTREQ/DMACON/ADKCON, custom register cells, both copper lists decoded, CIA cells, the extension's counters and state per part (blitter, renderer, MMU, CIAs, Paula, audio.device, serial.device, ADB, joystick layer, SCSI), the trapped custom-register writes by register and site (development builds), RAM chunks and reserved ranges, MMU translation ranges; the RAM log to S:Probe/RAMLog.txt | none |
 | `RAMLOG` | the RAM log ring to S:Probe/RAMLog.txt | none |
 | `SYSTEM` | exec (tasks with stack use, libraries, devices, resources, interrupt vectors and servers, memory), DOS list, screens, ChipRevBits0, display database, Picasso96 boards and modes | none |
 | `TEST [SIZE=KB]` | blitter patterns against a reference (copy, descending copy, minterm, fills, five lines), copper COPER timing (native display only), CIA timers against VIA1 T2, audio.device tone, Paula DMA tone with its interrupt rate, channel A loopback, free fast RAM test, SCSI read verify (two reads, READ(10) against CMD_READ) | tones; COP2LC restored; serial as SERIAL |
@@ -70,10 +70,22 @@ S:User-Startup).
 `HWProbe SPEED` writes one line per value, `<item>: <value> <unit>`, timed on VIA1 timer 2 and the extension's
 tick count (bench/hwprobe/speed.c, its header lists the method per part). Parts named on the command line run alone;
 none named: all, VBR 0 last (the Amiga vector table stays at page 0 afterwards). Values: the tick's cost and share,
-one trapped custom-register and CIA write, the renderer per display mode (an unchanged frame, a redrawn row, a full frame), Mac.card
+one trapped custom-register and CIA write, a BLTAFWM write through the cells' writable alias $DFE000 (no trap), the
+renderer per display mode (an unchanged frame with its copper run and signatures, its rolling band and the band's
+rows; a redrawn row, a full frame), on the lores screen the frames until a change the CPU draws into a bitplane
+shows on the Mac screen, Mac.card
 fill, copy, scroll, planar blit, text and pixel, macscsi.device CMD_READ and CMD_WRITE of 64 KB and 512 bytes, the
 Paula mixer per level, a Workbench window drag, 64 pointer moves and a drawer opening (`ICON=x,y`: the volume icon;
-the first opening, then the later ones), CIA-A PRA and VHPOSR reads on VBR 0. Each value is the median of
+the first opening, then the later ones), the trapped custom-register writes per second on the idle Workbench and in
+a window drag, CIA-A PRA and VHPOSR reads on VBR 0. Last, the section "Trapped custom-register writes" of a
+development build: the writes since the extension's start per register, and its most frequent writing sites
+from one write in 7 (PC, samples, form, register, the five words at the PC when the report is written;
+cart/chip.c trap_note). In qemu the PC is the
+writing instruction's (its 68040 restarts the instruction); a write completed from the frame's write-backs (a
+real 68040) carries "+write-back" and the PC of the instruction executing when the fault was detected, a later
+one (M68040 UM 8.2.1, 8.4.6). `python3 -I tests/sites.py <report>... [--rom cart/ks.rom]` turns the section of
+Speed.txt or Extension.txt (CART) into a site list (Kickstart offset or program address); the speed test writes
+out/tests/speed/sites.txt. Each value is the median of
 repeated measurements started at a vertical blank (five for most; speed.c header); the Workbench values are busy time, without the time the system waits.
 The report text stays in memory until the last measurement, so no file write falls between them. The test speed (docs/tests.md "Test suite") compares them with
 tests/ref/speed.txt.
