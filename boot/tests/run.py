@@ -96,7 +96,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   traps      rom: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
              the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates; a trapped write
              puts no more than its 60-byte frame below sp; an ICR read clears CIA-B TB; a level 6
-             handler written at $78 runs at IPL 6; after a
+             handler written at $78 runs at IPL 6; CIA-B TB polled at IPL 6 (ICR) and 7
+             (INTREQR) underflows; after a
              SERPER write the program goes on (no SCC interrupt storm)
   windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen;
              copper WAITs past line 255 (VP at or below the line passed at once)
@@ -979,7 +980,8 @@ def t_traps(args, d):
     BPLCON0 LACE, VPOSR LOF takes both values (vecs.c lof); a trapped custom-register write writes no
     more than the access fault frame (60 bytes) below sp (cart.S ISTACKM); a read of CIA-B ICR clears
     timer B's flag (chip.c, CIA pages on VBR 0); a level 6 handler written at $78 runs at IPL 6
-    (vecs.c disp_set); after a SERPER write on the Mac ROM start (console on
+    (vecs.c disp_set); at IPL 6 a polled CIA-B timer B underflows and shows in ICR, at IPL 7 in
+    INTREQR (vecs.c cia_live); after a SERPER write on the Mac ROM start (console on
     SCC channel B) the program goes on (devices/serial.c macser_irq, Tx IP reset by RR0)"""
     import re
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'traptest'), 'c/traptest')], ['traptest'])
@@ -1003,11 +1005,16 @@ def t_traps(args, d):
         check(int(m.group(1), 16) >= 1, 'Not entered: the level 6 handler written at $78 on VBR 0')
         check(int(m.group(3), 16) & 0x0700 == 0x0600, 'Not at IPL 6: the level 6 handler on VBR 0 runs with SR %s' % m.group(3))
         check(int(m.group(2), 16) & 0x0700 == 0 and int(m.group(4), 16) & 0x0FFF == 0x078, 'Not an autovector frame: frame SR %s, vector %s' % (m.group(2), m.group(4)))
+        m = q.wait_log(r'\[traptest\] CIA-B TB at IPL 6: seen (\w), cleared by a read (\w); INTREQR EXTER at IPL 7: (\w)', 30)
+        check(m, 'Not run: traptest CIA reads at IPL 6-7')
+        check(m.group(1) == 'y', 'Not seen: CIA-B timer B underflow polled in ICR at IPL 6 (the timers count only in the tick)')
+        check(m.group(2) == 'y', 'Not cleared: CIA-B ICR after a read at IPL 6')
+        check(m.group(3) == 'y', 'Not seen: INTREQR EXTER polled at IPL 7 after a CIA-B timer B underflow')
         check(q.wait_log(r'SERPER written, 50 frames later', 30), 'Not run on: traptest after its SERPER write (SCC interrupt storm)')
         check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
         time.sleep(3)
         no_bad(q)
-    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6' % below
+    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7' % below
 
 
 def t_windows(args, d):
