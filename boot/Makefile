@@ -537,7 +537,7 @@ traptest: out/traptest
 out/traptest: bench/traptest.c bench/mkhunk.py stage2.ld | out
 	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/traptest.c -o out/traptest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/traptest.elf out/traptest.o
-	$(CHKBIN) out/traptest.elf
+	$(CHKBIN) --allow p1a:MOVE16,p1a:TAS out/traptest.elf
 	$(OBJCOPY) -O binary out/traptest.elf out/traptest.bin
 	$(PY) bench/mkhunk.py out/traptest.bin $@
 .PHONY: traptest

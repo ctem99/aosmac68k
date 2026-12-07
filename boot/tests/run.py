@@ -106,7 +106,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              puts no more than its 60-byte frame below sp; an ICR read clears CIA-B TB; a level 6
              handler written at $78 runs at IPL 6; CIA-B TB polled at IPL 6 (ICR) and 7
              (INTREQR) underflows; a one-shot polled after a 52 ms gap is
-             seen in its window; after a
+             seen in its window; MOVE16 and TAS into the custom page and page 0, a long
+             across the custom page's start, TAS there on VBR 0 and MOVEM.W of ICR write
+             and read the bytes expected; after a
              SERPER write the program goes on (no SCC interrupt storm)
   windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen;
              copper WAITs past line 255 (VP at or below the line passed at once)
@@ -994,7 +996,10 @@ def t_traps(args, d):
     timer B's flag (chip.c, CIA pages on VBR 0); a level 6 handler written at $78 runs at IPL 6
     (vecs.c disp_set); at IPL 6 a polled CIA-B timer B underflows and shows in ICR, at IPL 7 in
     INTREQR (vecs.c cia_live); after 52 ms without a CIA read, a polled one-shot timer is found in its
-    window before it underflows (vecs.c CIA_STEP); after a SERPER write on the Mac ROM start (console on
+    window before it underflows (vecs.c CIA_STEP); the fault contract's cases (cart/chip.c acc_fault_c,
+    analysis/gap-plan.md P1a): MOVE16 and TAS into the custom page and page 0, a long write whose second half
+    is in the custom page, TAS on the custom page on VBR 0, MOVEM.W of CIA-B ICR on VBR 0 (TB seen once, cleared),
+    each by its bytes (qemu has no write-back slots, MA or LK); after a SERPER write on the Mac ROM start (console on
     SCC channel B) the program goes on (devices/serial.c macser_irq, Tx IP reset by RR0)"""
     import re
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'traptest'), 'c/traptest')], ['traptest'])
@@ -1027,11 +1032,18 @@ def t_traps(args, d):
         check(m, 'Not run: traptest CIA-B TB poll after a gap')
         check(m.group(1) != '-', 'Not timed: traptest busy loop (CIA-B TB did not count at IPL 7)')
         check(m.group(1) == 'y', 'Not seen: CIA-B TB below $3000 after a 52 ms gap (the gap counted in one step past 0)')
+        m = q.wait_log(r'\[traptest\] MOVE16 into the custom page: (\w), TAS there: (\w); into page 0: (\w), TAS there: (\w); long across into the custom page: (\w); TAS on the custom page on VBR 0: (\w); MOVEM.W of ICR: TB seen (\w), cleared (\w)', 30)
+        check(m, 'Not run: traptest fault contract steps (MOVE16, TAS, misaligned, MOVEM)')
+        p1 = ['MOVE16 into the custom page', 'TAS on the custom page', 'MOVE16 into page 0', 'TAS on page 0',
+              'long write across into the custom page', 'TAS on the custom page on VBR 0', 'CIA-B TB in ICR read by MOVEM.W on VBR 0',
+              'ICR cleared by the MOVEM.W read']
+        bad = [p1[i] for i in range(8) if m.group(i + 1) != 'y']
+        check(not bad, 'Not right: %s' % ', '.join(bad))
         check(q.wait_log(r'SERPER written, 50 frames later', 30), 'Not run on: traptest after its SERPER write (SCC interrupt storm)')
         check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
         time.sleep(3)
         no_bad(q)
-    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap' % below
+    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap; MOVE16, TAS, a long across a page start, MOVEM.W of ICR right' % below
 
 
 def t_windows(args, d):

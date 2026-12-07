@@ -89,9 +89,9 @@ Paula mixer per level, a Workbench window drag, 64 pointer moves and a drawer op
 the first opening, then the later ones), the trapped custom-register writes per second on the idle Workbench and in
 a window drag; the write forms: one byte, word, long, long at an odd address and MOVEM.L write into the custom page
 ($DFF040-$DFF04F) and into page 0 (vectors 252-255), each "right" or "wrong" against the bytes expected, with the
-extension's fault count (`FORCE`: also a long across the custom page's start, MOVE16 and TAS, which the extension does
-not complete on a 68040 with write-back slots before analysis/gap-plan.md P1a: it hangs or crashes there, so on the
-Quadra they run only after P1a); CIA-A PRA and VHPOSR reads on VBR 0. The real-machine figures of these values answer
+extension's fault count (`FORCE`: also a long across the custom page's start, MOVE16 and TAS, which the extension did
+not complete on a 68040 with write-back slots before analysis/gap-plan.md P1a (cart/chip.c acc_fault_c since); until a
+real 68040 has run them, `HWProbe SPEED FORMS FORCE` runs them on their own, so that a hang loses no other value); CIA-A PRA and VHPOSR reads on VBR 0. The real-machine figures of these values answer
 analysis/gap-plan.md H1 (Q6, R2, R5); the reference holds qemu's. Last, the section "Trapped custom-register writes" of a
 development build: the writes since the extension's start per register, and its most frequent writing sites
 from one write in 7 (PC, samples, form, register, the five words at the PC when the report is written;
