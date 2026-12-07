@@ -1673,7 +1673,7 @@ const char *const str_tab[S__COUNT] = {
 	[S_SPF_OK] = "Write form, %s into %s: right, %u %s\n",
 	[S_SPF_BAD] = "Write form, %s into %s: wrong at $%08X ($%02X, expected $%02X), %u %s\n",
 	[S_SPF_OBJ] = "Write form, %s into %s",
-	[S_SPF_R_FORCE] = "FORCE runs it; a 68040 hangs or crashes on it until analysis/gap-plan.md P1a",
+	[S_SPF_R_FORCE] = "FORCE runs it; handled since analysis/gap-plan.md P1a, not yet seen on a real 68040",
 	[S_SPF_CUS] = "the custom page", [S_SPF_LOW] = "page 0",
 	[S_SPF_F0] = "byte", [S_SPF_F1] = "word", [S_SPF_F2] = "long", [S_SPF_F3] = "long at an odd address",
 	[S_SPF_F4] = "long across the page start", [S_SPF_F5] = "MOVEM.L of two longs", [S_SPF_F6] = "MOVE16", [S_SPF_F7] = "TAS",

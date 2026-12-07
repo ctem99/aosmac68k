@@ -22,9 +22,10 @@
  * - Write forms (FORMS): one write of each form into the custom page (BLTCON0-BLTBPTL cells, $DFF040-$DFF04F) and
  *   into page 0 (vectors 252-255, $3F0-$3FF), with every other interrupt held (Disable): the bytes against the
  *   ones expected, and the extension's fault count (diag.h D_WFAULTS, D_LOWFAULTS). Byte, word, long, long at an odd
- *   address, MOVEM.L, and with FORCE also the forms the extension does not complete on a 68040 with write-back
- *   slots before analysis/gap-plan.md P1a ([PIT] X1-X3): a long across the custom page's start (from the cells'
- *   alias), MOVE16 and TAS.
+ *   address, MOVEM.L, and with FORCE also the forms the extension did not complete on a 68040 with write-back
+ *   slots before analysis/gap-plan.md P1a ([PIT] X1-X3; cart/chip.c acc_fault_c since): a long across the custom
+ *   page's start (from the cells' alias), MOVE16 and TAS. FORCE stays until a real 68040 has run them: a hang there
+ *   loses the whole report ("SPEED FORMS FORCE" runs them alone).
  * - Blitter: CPU time per word of a blit (the extension emulates it inside the trapped BLTSIZE write, cart/chip.c
  *   blit_copy): a 32 x 256 word blit against a 32 x 1 one, A to D copy and A, B, C to D cookie-cut.
  * - CPU: at IPL 7 in supervisor mode, loops of 1000 (CPUSHA: 200, the 4 KB write: 32) against the same loop without

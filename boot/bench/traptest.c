@@ -26,7 +26,14 @@
  * 6-7). Then at IPL 7, CIA-B timer B one-shot from $6000, 52 ms without a CIA read (a loop timed
  * against TB first), then TBHI read until it is below $30: the counts of a gap reach the timers in
  * steps of at most CIA_STEP (vecs.c cia_count), so the poll finds the counter in its window, as
- * graphics.library's TOD test (Kickstart 40.063, $F8C4B8) finds TAHI below $80. Last, at task level: SERPER written, then 50 frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
+ * graphics.library's TOD test (Kickstart 40.063, $F8C4B8) finds TAHI below $80. Then p1a, the fault contract's
+ * cases (cart/chip.c acc_fault_c; analysis/gap-plan.md P1a, [PIT] X1-X4), each checked by its bytes (qemu has no
+ * write-back slots, MA or LK, so there they check the data; the real 68040's frames are the Quadra's, HWProbe
+ * SPEED FORMS): at IPL 7, MOVE16 into the custom page (COLOR24-31, sprites 4-7) and TAS on its last cell, MOVE16
+ * into page 0 (vectors 252-255) and TAS there, a long written at $DFEFFE (its first half in the cells' alias page,
+ * the second in the custom page: on a 68040 an MA fault); on VBR 0 TAS on the custom page (invalid there, a locked
+ * read), and at IPL 6 (no level 6 handler reads ICR) MOVEM.W from CIA-B ICR after a timer B one-shot: TB seen, gone
+ * at the next read. Cells and vectors get their values back. Last, at task level: SERPER written, then 50 frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
  * (vecs.c vecs_service1 at VBR 0). Result on the debug console (RTGINFO[8]). Built by "make
  * traptest", position independent, one hunk. */
 typedef unsigned int u32;
@@ -269,6 +276,134 @@ extern volatile u32 l6_c, l6_sr;
 extern volatile unsigned short l6_fv;
 extern volatile unsigned char cl_res[4];
 
+u32 p1a(void);                          /* bit 0 MOVE16 into the custom page right, 1 TAS on it, 2 MOVE16 into page 0,
+                                         * 3 TAS on it, 4 long across into the custom page, 5 TAS on the custom page on
+                                         * VBR 0, 6 MOVEM.W of CIA-B ICR saw TB, 7 TB gone at the next read */
+__asm__(
+"	.globl	p1a\n"
+"p1a:\n"
+"	movem.l	%d2-%d7/%a2-%a6, -(%sp)\n"
+"	move.l	4.w, %a6\n"
+"	lea	1f(%pc), %a5\n"
+"	jsr	-30(%a6)\n"
+"	movem.l	(%sp)+, %d2-%d7/%a2-%a6\n"
+"	rts\n"
+"1:	move.w	%sr, %d3\n"
+"	ori.w	#0x0700, %sr\n"
+"	moveq	#0, %d7\n"
+"	lea	p1_buf+15(%pc), %a0\n"
+"	move.l	%a0, %d0\n"
+"	and.b	#0xF0, %d0\n"
+"	move.l	%d0, %a2\n"				/* 16-byte aligned: the line, the colour cells, page 0's */
+"	lea	p1_pat(%pc), %a0\n"
+"	move.l	(%a0)+, (%a2)\n"
+"	move.l	(%a0)+, 4(%a2)\n"
+"	move.l	(%a0)+, 8(%a2)\n"
+"	move.l	(%a0), 12(%a2)\n"
+"	lea	0xDFF1B0, %a3\n"			/* COLOR24-31: sprites 4-7, not the pointer's */
+"	move.l	(%a3), 16(%a2)\n"
+"	move.l	4(%a3), 20(%a2)\n"
+"	move.l	8(%a3), 24(%a2)\n"
+"	move.l	12(%a3), 28(%a2)\n"
+"	move.l	%a2, %a0\n"
+"	move.l	%a3, %a1\n"
+"	move16	(%a0)+, (%a1)+\n"			/* MOVE16 into the custom page */
+"	bsr	p1_cmp\n"
+"	bne.s	2f\n"
+"	bset	#0, %d7\n"
+"2:	move.w	#0x0055, 14(%a3)\n"
+"	tas	14(%a3)\n"				/* TAS on the custom page: Z (bit 7 was clear), the cell $8055 */
+"	bne.s	3f\n"
+"	cmp.w	#0x8055, 14(%a3)\n"
+"	bne.s	3f\n"
+"	bset	#1, %d7\n"
+"3:	move.l	16(%a2), (%a3)\n"			/* the colours back */
+"	move.l	20(%a2), 4(%a3)\n"
+"	move.l	24(%a2), 8(%a3)\n"
+"	move.l	28(%a2), 12(%a3)\n"
+"	lea	0x3F0.w, %a3\n"			/* page 0: vectors 252-255 */
+"	move.l	(%a3), 32(%a2)\n"
+"	move.l	4(%a3), 36(%a2)\n"
+"	move.l	8(%a3), 40(%a2)\n"
+"	move.l	12(%a3), 44(%a2)\n"
+"	move.l	%a2, %a0\n"
+"	move.l	%a3, %a1\n"
+"	move16	(%a0)+, (%a1)+\n"			/* MOVE16 into page 0 */
+"	bsr	p1_cmp\n"
+"	bne.s	4f\n"
+"	bset	#2, %d7\n"
+"4:	clr.b	(%a3)\n"
+"	tas	(%a3)\n"				/* TAS on page 0 */
+"	bne.s	5f\n"
+"	cmp.b	#0x80, (%a3)\n"
+"	bne.s	5f\n"
+"	bset	#3, %d7\n"
+"5:	move.l	32(%a2), (%a3)\n"
+"	move.l	36(%a2), 4(%a3)\n"
+"	move.l	40(%a2), 8(%a3)\n"
+"	move.l	44(%a2), 12(%a3)\n"
+"	move.l	0xDFEFFE, %d4\n"			/* cells $FFE-$FFF (the alias page) and BLTDDAT ($000) */
+"	move.l	#0x5A5AC3C3, 0xDFEFFE\n"		/* a long whose second half is in the custom page */
+"	cmp.w	#0x5A5A, 0xDFEFFE\n"
+"	bne.s	6f\n"
+"	cmp.w	#0xC3C3, 0xDFF000\n"
+"	bne.s	6f\n"
+"	bset	#4, %d7\n"
+"6:	move.l	%d4, 0xDFEFFE\n"
+"	movec	%vbr, %d2\n"				/* VBR 0: custom and CIA pages invalid after the next tick */
+"	moveq	#0, %d0\n"
+"	movec	%d0, %vbr\n"
+"	move.w	0xDFF006, %d1\n"
+"	move.w	#0x2000, %sr\n"
+"7:	cmp.w	0xDFF006, %d1\n"
+"	beq.s	7b\n"
+"	ori.w	#0x0700, %sr\n"
+"	lea	0xDFF1B0, %a3\n"
+"	move.w	#0x0055, 14(%a3)\n"
+"	tas	14(%a3)\n"				/* TAS on the custom page on VBR 0 (an invalid page) */
+"	bne.s	8f\n"
+"	cmp.w	#0x8055, 14(%a3)\n"
+"	bne.s	8f\n"
+"	bset	#5, %d7\n"
+"8:	move.w	30(%a2), 14(%a3)\n"
+"	move.w	#0x2600, %sr\n"			/* IPL 6: no level 6 handler reads ICR; the timers count on reads */
+"	move.b	0xBFDF00, %d5\n"			/* CIA-B CRB */
+"	move.b	#0x00, 0xBFDF00\n"
+"	move.b	#0x40, 0xBFD600\n"			/* TB latch $0040 */
+"	move.b	#0x00, 0xBFD700\n"
+"	tst.b	0xBFDD00\n"
+"	move.b	#0x19, 0xBFDF00\n"			/* one-shot, load, start */
+"	move.l	#200000, %d1\n"
+"9:	btst	#0, 0xBFDF00\n"			/* START cleared at the underflow */
+"	beq.s	10f\n"
+"	subq.l	#1, %d1\n"
+"	bne.s	9b\n"
+"10:	movem.w	0xBFDD00, %d0-%d1\n"			/* MOVEM.W from ICR: ICR in bits 15-8 of d0 */
+"	btst	#9, %d0\n"
+"	beq.s	11f\n"
+"	bset	#6, %d7\n"
+"11:	move.b	0xBFDD00, %d1\n"			/* read again: cleared by the MOVEM's read */
+"	btst	#1, %d1\n"
+"	bne.s	12f\n"
+"	bset	#7, %d7\n"
+"12:	move.b	%d5, 0xBFDF00\n"
+"	ori.w	#0x0700, %sr\n"
+"	movec	%d2, %vbr\n"
+"	move.w	%d3, %sr\n"
+"	move.l	%d7, %d0\n"
+"	rte\n"
+"p1_cmp:	moveq	#3, %d1\n"				/* Z: the 16 bytes at a3 are the line at a2 */
+"	move.l	%a2, %a0\n"
+"	move.l	%a3, %a1\n"
+"13:	cmpm.l	(%a0)+, (%a1)+\n"
+"	dbne	%d1, 13b\n"
+"	rts\n"
+"	.data\n"
+"	.even\n"
+"p1_pat:	.word	0x0123, 0x0456, 0x0789, 0x0ABC, 0x0DEF, 0x0135, 0x0246, 0x0357\n"
+"p1_buf:	.space	64\n"
+"	.text\n");
+
 static void hx(char *p, u32 v, int n) { while (n--) { p[n] = "0123456789ABCDEF"[v & 15]; v >>= 4; } }
 
 int _start(void) __attribute__((section(".text.entry")));    /* offset 0: the load file's entry (mkhunk.py) */
@@ -303,6 +438,13 @@ int _start(void)
 		static char cg[] = "[traptest] CIA-B TB one-shot polled after 52 ms without a read: window seen ?\n";
 		cg[76] = cl_res[2] == 1 ? 'y' : cl_res[2] == 2 ? '-' : 'n';
 		say(cg);
+	}
+	{
+		static char p1[] = "[traptest] MOVE16 into the custom page: ?, TAS there: ?; into page 0: ?, TAS there: ?; long across into the custom page: ?; TAS on the custom page on VBR 0: ?; MOVEM.W of ICR: TB seen ?, cleared ?\n";
+		char *p;
+		r = p1a();
+		for (p = p1; *p; p++) if (*p == '?') { *p = (r & 1) ? 'y' : 'n'; r >>= 1; }
+		say(p1);
 	}
 	/* Paula's serial port taken by a SERPER write (9600 baud) on the console's channel, whose Tx
 	 * buffer emptied before the Tx interrupt was enabled; the console's next byte on channel B (Mac

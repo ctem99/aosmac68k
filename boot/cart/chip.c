@@ -444,10 +444,13 @@ static void vbr_took(u32 a, u32 n)
 	}
 }
 
-static void do_wb(u32 a, u32 d, u32 size, int slot1, int custom_only, int skip_custom)
+/* bytes of an access of SIZE s (SSW, write-back status): 0 long, 1 byte, 2 word, 3 line (MOVE16) */
+static u32 acc_n(u32 s) { return s == 0 ? 4 : s == 1 ? 1 : s == 2 ? 2 : 16; }
+
+/* one write-back inside one page */
+static void do_wb1(u32 a, u32 d, u32 size, int slot1, int custom_only, int skip_custom)
 {
 	int custom = (a & 0xFFFFF000) == 0x00DFF000, cia = cia_page(a);
-	if (size == 3) return;                       /* line (MOVE16): not expected here */
 	if (void_page(a)) return;                    /* nothing behind it: the write is dropped */
 	if (slot1) d = wb1_align(a, d, size);
 	if (low_page(a)) {
@@ -491,25 +494,61 @@ static void do_wb(u32 a, u32 d, u32 size, int slot1, int custom_only, int skip_c
 		else *(volatile u8 *)a = (u8)d;
 	}
 }
+/* A write-back. One that crosses a page boundary (a misaligned write: UM 8.4.6.2 MA, 8.4.6.4: the slot holds the
+ * whole operand at its first byte) goes out in the pieces the bus would write, a byte at an odd address, then words,
+ * a last byte, so that each page's own rule takes its part: a plain write into the trapped page would fault again
+ * inside this handler ([PIT] X3, X8). A line (SIZE 3, MOVE16) is never written here: complete_wbs leaves it to the
+ * restarted instruction (UM Table 8-6 note d). */
+static void do_wb(u32 a, u32 d, u32 size, int slot1, int custom_only, int skip_custom)
+{
+	u32 e;
+	if (size == 3) return;
+	e = a + acc_n(size);
+	if (((a ^ (e - 1)) & 0xFFFFF000u) == 0) { do_wb1(a, d, size, slot1, custom_only, skip_custom); return; }
+	if (slot1) d = wb1_align(a, d, size);
+	while (a < e) {
+		u32 k = e - a, w = !(a & 1) && k >= 2;
+		do_wb1(a, (d >> (8 * (k - (w ? 2 : 1)))) & (w ? 0xFFFFu : 0xFFu), w ? 2 : 1, 0, custom_only, skip_custom);
+		a += w ? 2 : 1;
+	}
+}
 
 /* the frame's write-back slots WB1 (bus controller, oldest), WB2, WB3: status, address, data offsets */
 static const u8 so[3] = { 0x12, 0x10, 0x0E }, ao[3] = { 0x28, 0x20, 0x18 }, dofs[3] = { 0x2C, 0x24, 0x1C };
+static int wb_line;                 /* complete_wbs found a MOVE16 line pending (TT 01): not written */
 static int complete_wbs(u32 frame, int skip_custom)
 {
 	int s, n = 0;
+	wb_line = 0;
 	for (s = 0; s < 3; s++) {                    /* WB1 (bus controller, oldest), WB2, WB3 */
 		u16 st = F16(so[s]);
 		if (!(st & 0x80)) continue;
+		/* a MOVE16 write (TT 01, only ever in WB2): "do no write-backs and allow the instruction to restart"
+		 * (UM 8.4.6.7 case 5, Table 8-6 "Write Page Fault"; it reads its RAM source again). Written and counted,
+		 * RTE would restart it into the same protected page for ever ([PIT] X1). */
+		if ((st & 0x18) == 0x08) { wb_line = 1; continue; }
 		do_wb(F32(ao[s]), F32(dofs[s]), (st >> 5) & 3, s == 0, 0, skip_custom);
 		F16(so[s]) = (u16)(st & ~0x80);
 		n++;
 	}
 	return n;
 }
+/* The pending write-backs of a write fault into a trapped page (UM 8.4.6.7: the handler completes them, WB1 first).
+ * 1: they held the faulted write, which is done now, and RTE goes on after the instruction. 0: the instruction is
+ * restarted, so the caller lets the page through once (traced): a MOVEM (CM: restarted from its saved effective
+ * address; the slots into trapped pages skipped, the restarted MOVEM writes them), a MOVE16 line (wb_line), a locked
+ * read-modify-write (LK: TAS, CAS, CAS2; its read cycle faulted, so its write is in no slot and the slots written
+ * were earlier writes), or no slot at all (qemu's 68040 restarts every faulted write). */
+static int wbs_done(u32 frame, u16 ssw)
+{
+	if (ssw & 0x1000) { complete_wbs(frame, 1); return 0; }
+	return complete_wbs(frame, 0) && !wb_line && !(ssw & 0x0200);
+}
 
 static u16 snap[256];
 static u8 replay[256];
 static u32 tr_lo, tr_hi;            /* cells [tr_lo, tr_hi) of the traced custom-page write */
+static u32 ex_lo, ex_hi;            /* cells [ex_lo, ex_hi) among them: the faulted access's, written for certain */
 u32 trfaults_c, rdfaults_c, lowfaults_c;
 /* Cells whose write matters even when it leaves the same value: they get a value no program writes
  * (*sent) before the traced instruction; a different value afterwards is a write to replay. The
@@ -574,7 +613,7 @@ static inline void trap_note(u32 frame, u32 fa, u16 ssw, int wb)
 	trap_smp = 0;
 	trap_site(F32(2), o, ssw, wb);
 }
-#define TRAP_NOTE(wb) trap_note(frame, fa, ssw, wb)
+#define TRAP_NOTE(wb) trap_note(frame, lo, ssw, wb)
 #else
 #define TRAP_NOTE(wb) ((void)0)
 #endif
@@ -618,11 +657,35 @@ static int fix_fault(u32 frame)
 	}
 	return 0;
 }
+/* An ATC fault on a write: bytes [*lo, *hi) of the page that faulted (pg), the first *ehi - *lo of them written by
+ * the access for certain. SIZE is the original access's; a line (MOVE16) is the 16 bytes of FA's line. MA: the
+ * part on the next page faulted (FA: the first byte). qemu sets no MA (its fault address is the faulted part's own)
+ * and reports a MOVE16 as its first 8-byte half, SIZE long at the line's start (target/m68k m68k_copy_line): a long
+ * fault on a 16-byte boundary takes the line. An access whose rest lies on the next page faults there on its own. */
+static inline __attribute__((always_inline)) void acc_range(u32 fa, u16 ssw, u32 pg, u32 *lo, u32 *hi, u32 *ehi)
+{
+	u32 x = acc_n((ssw >> 5) & 3), l = x == 16 ? fa & ~15u : fa, e = l + x, h = x == 4 && !(fa & 15) ? l + 16 : e;
+	if (ssw & 0x0800) l = pg;
+	else if ((l ^ (h - 1)) & 0xFFFFF000u) h = e = (l | 0xFFFu) + 1;
+	*lo = l; *hi = h; *ehi = e;
+}
+
+/* The access fault contract (M68040 UM 8.4.6, Table 8-6; [PIT] 4.3): what acc_fault_c takes. Everything else goes to
+ * the old vector (cart.S acc_orig: the program's or Kickstart's handler, else the crash record).
+ * - An ATC fault on a write, or on the read of a locked read-modify-write (LK), into the custom page, a CIA page,
+ *   page 0, the private vector table or a page with nothing behind it: the pending write-backs completed (a
+ *   misaligned one split by page, do_wb), or the instruction restarted with the page let through once and traced
+ *   (trace_c): MOVEM (CM), MOVE16 (a line in WB2, TT 01), TAS/CAS (LK), qemu's restarted writes (wbs_done).
+ * - An ATC fault on a read of the custom page or a CIA page on VBR 0 (rmode): the page readable for the restarted
+ *   instruction, traced.
+ * - A bus error (ATC 0) inside a range of cart.S fix_tab: resumed there (fix_fault).
+ * - Test builds: Akiko's registers.
+ * The page that faulted is FA's, or with MA the next one. */
 int acc_fault_c(u32 frame)
 {
 	u16 fv = F16(6), ssw = F16(0x0C);
-	u32 fa = F32(0x14), i;
-	int cia;
+	u32 fa = F32(0x14), i, lo, hi, ehi, pg, x;
+	int cia, rd;
 	if ((fv >> 12) != 7) return 0;
 #ifdef AKIKO
 	if ((fa & 0xFFFFF000) == 0x00B80000 && akiko_fault(frame, fa, ssw)) {   /* akiko.c, test builds */
@@ -630,39 +693,47 @@ int acc_fault_c(u32 frame)
 		return 1;
 	}
 #endif
-	if ((ssw & 0x0500) == 0x0500 && rmode && (fa & 0xFFFFF000) == 0x00DFF000) {
-		/* a read of the custom page on VBR 0: the beam position as it is now, the page readable
-		 * for the restarted instruction (traced; trace_c makes it invalid again) */
-		rdfaults_c++;
-		if ((F16(0) & 0x0700) >= 0x0600) cia_live();   /* no tick at IPL 6-7: CIA timers, INTREQ (vecs.c) */
-		beam_live();
-		*pte_custom = PTE_CUS_WP;
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
-		rd_tr = 1;
-		trace_one(frame);
-		return 1;
-	}
-	cia = cia_page(fa);
-	if ((ssw & 0x0500) == 0x0500 && rmode && cia && pte_ciaa) {
+	/* LK: the read cycle of a locked read-modify-write (TAS, CAS, CAS2), which the 68040 checks as a write: RW and
+	 * LK both set (UM 8.4.6.7; [PIT] X2). It takes the write paths; as a read it would find the page readable and
+	 * fault again for ever. MA: a misaligned access that faulted on its second page, FA its first byte (UM
+	 * 8.4.6.2, 8.4.6.4; [PIT] X3): the page that faulted is the next one. */
+	rd = (ssw & 0x0300) == 0x0100;
+	pg = (fa & 0xFFFFF000u) + ((ssw & 0x0800) ? 0x1000u : 0);
+	if ((ssw & 0x0400) && rd) {
+		if (!rmode) return 0;
+		if (pg == 0x00DFF000) {
+			/* a read of the custom page on VBR 0: the beam position as it is now, the page readable
+			 * for the restarted instruction (traced; trace_c makes it invalid again) */
+			rdfaults_c++;
+			if ((F16(0) & 0x0700) >= 0x0600) cia_live();   /* no tick at IPL 6-7: CIA timers, INTREQ (vecs.c) */
+			beam_live();
+			*pte_custom = PTE_CUS_WP;
+			__asm__ volatile("nop\n\tpflusha" ::: "memory");
+			rd_tr = 1;
+			trace_one(frame);
+			return 1;
+		}
+		cia = cia_page(pg);
+		if (!cia || !pte_ciaa) return 0;
 		/* a read of a CIA page on VBR 0: readable for the restarted instruction (traced); a read
 		 * that covers ICR (CIA-A $BFED01, CIA-B $BFDD00) clears the flags in trace_c */
-		u32 n = ((ssw >> 5) & 3) == 0 ? 4 : ((ssw >> 5) & 3) == 2 ? 2 : 1, x;
 		ciardfaults_c++;
 		if ((F16(0) & 0x0700) >= 0x0600) cia_live();   /* no tick at IPL 6-7: the timers as they stand (vecs.c) */
-		for (x = fa; x < fa + n; x++) if ((x & 0xFFF) == (cia == 1 ? 0xD01u : 0xD00u)) cia_icr |= cia;
+		x = acc_n((ssw >> 5) & 3);
+		if ((cia == 1 ? 0x00BFED01u : 0x00BFDD00u) - (x == 16 ? fa & ~15u : fa) < x) cia_icr |= cia;
 		*(cia == 1 ? pte_ciaa : pte_ciab) = cia_pte_v[cia - 1];
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		cia_rd |= cia;
 		trace_one(frame);
 		return 1;
 	}
-	if (!(ssw & 0x0400) || (ssw & 0x0100))              /* only ATC faults on writes; a bus error: fix_tab */
-		return (ssw & 0x0400) ? 0 : fix_fault(frame);
-	if (low_page(fa)) {
+	if (!(ssw & 0x0400)) return fix_fault(frame);      /* a bus error: fix_tab */
+	cia = cia_page(pg);
+	if (low_page(pg)) {
 		/* a write into page 0: completed write-backs (real 68040, do_wb), or the instruction let
 		 * through once, traced (qemu, MOVEM); vbr_low_fix keeps the guarded slots */
 		lowfaults_c++;
-		if (!rmode && (fa & 0xFFF) >= 0x400) {
+		if (!rmode && !(ssw & 0x0800) && (fa & 0xFFF) >= 0x400) {
 			/* page 0 as a program's own memory (low_free): writable from here on, the write done */
 			__asm__ volatile("movec %%vbr, %0" : "=d"(i));
 			if (i != 0) {
@@ -677,8 +748,7 @@ int acc_fault_c(u32 frame)
 				return 1;
 			}
 		}
-		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
-		if (ssw & 0x1000) complete_wbs(frame, 1);
+		if (wbs_done(frame, ssw)) return 1;
 		/* the instruction writes page 0 itself: on VBR 0 a guarded cell (the trace vector among
 		 * them) may hold the program's value until trace_c, so the one instruction runs on vbr_tab */
 		__asm__ volatile("movec %%vbr, %0" : "=d"(i));
@@ -689,13 +759,12 @@ int acc_fault_c(u32 frame)
 		trace_one(frame);
 		return 1;
 	}
-	if (vbr_page(fa)) {
+	if (vbr_page(pg)) {
 		/* a write into the private vector table: as for a CIA page, completed write-backs (real
 		 * 68040) or the instruction let through once, traced (qemu, MOVEM); trace_c compares the
 		 * whole table, so a MOVEM is caught too */
 		vbr_fault_c++;
-		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
-		if (ssw & 0x1000) complete_wbs(frame, 1);
+		if (wbs_done(frame, ssw)) return 1;
 		for (i = 0; i < 256; i++) vbr_snap[i] = vbr_w[i];
 		vbr_tr = 1;
 		*pte_vbr &= ~4u;
@@ -706,54 +775,61 @@ int acc_fault_c(u32 frame)
 	if (cia && pte_ciaa) {
 		/* a CIA register write: complete the queued write-backs (real 68040), or let the restarted
 		 * instruction write the page once, traced at IPL 7 (qemu), and give the register its
-		 * meaning in trace_c. SSW SIZE: 0 long, 1 byte, 2 word. */
+		 * meaning in trace_c (the bytes [lo, hi)) */
 		ciafaults_c++;
-		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
-		if (ssw & 0x1000) complete_wbs(frame, 1);
-		cia_tr = cia; cia_tr_a = fa; cia_tr_n = ((ssw >> 5) & 3) == 0 ? 4 : ((ssw >> 5) & 3) == 2 ? 2 : 1;
+		if (wbs_done(frame, ssw)) return 1;
+		acc_range(fa, ssw, pg, &lo, &hi, &ehi);
+		if ((ssw & 0x0200) && rmode) {
+			/* TAS/CAS on VBR 0: its read cycle as the read path takes it (ICR among the bytes cleared) */
+			if ((F16(0) & 0x0700) >= 0x0600) cia_live();
+			for (x = lo; x < hi; x++) if ((x & 0xFFF) == (cia == 1 ? 0xD01u : 0xD00u)) cia_icr |= cia;
+			cia_rd |= cia;
+		}
+		cia_tr = cia; cia_tr_a = lo; cia_tr_n = hi - lo;
 		*(cia == 1 ? pte_ciaa : pte_ciab) = cia_pte_v[cia - 1] & ~4u;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		trace_one(frame);
 		return 1;
 	}
-	if (void_page(fa)) {
+	if (void_page(pg)) {
 		/* a write to a page with nothing behind it: dropped (do_wb), or the instruction let through
 		 * once onto the zeroed scratch page, traced (qemu, MOVEM); trace_c puts the zero page back */
 		voidfaults_c++;
-		if (!(ssw & 0x1000) && complete_wbs(frame, 0)) return 1;
-		if (ssw & 0x1000) complete_wbs(frame, 1);
+		if (wbs_done(frame, ssw)) return 1;
 		for (i = 0; i < 1024; i++) ((volatile u32 *)MM_SCRATCH_PAGE)[i] = 0;
-		void_tr = mm_slot(&mt, fa, 0);
+		void_tr = mm_slot(&mt, pg, 0);
 		*void_tr = scratch_phys | MM_CB;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		trace_one(frame);
 		return 1;
 	}
-	if ((fa & 0xFFFFF000) != 0x00DFF000) return 0;
+	if (pg != 0x00DFF000) return 0;
 	wfaults_c++;
-	if (!(ssw & 0x1000)) {
-		if (complete_wbs(frame, 0)) { TRAP_NOTE(1); return 1; }
-		/* No write-back pending: the write will be retried by RTE (qemu's 68040 restarts the
-		 * instruction instead of queueing the write). Same treatment as MOVEM below. */
-		trfaults_c++;
-	} else {
-		/* MOVEM to the custom page: RTE restarts it from its effective address */
-		cmfaults_c++;
-		complete_wbs(frame, 1);
-	}
+	acc_range(fa, ssw, pg, &lo, &hi, &ehi);
+	if (wbs_done(frame, ssw)) { TRAP_NOTE(1); return 1; }
+	/* No write-back completed the write: RTE restarts the instruction (qemu's 68040 restarts it instead of
+	 * queueing the write; a MOVE16 line; TAS/CAS); MOVEM restarts from its effective address (CM) */
+	if (ssw & 0x1000) cmfaults_c++;
+	else trfaults_c++;
 	TRAP_NOTE(0);
-	/* Let the restarted instruction write the cells directly, traced, with interrupts masked;
-	 * trace_c() then replays what changed through custom_write(). Only the cells the access covers
-	 * (fault address and SSW SIZE: 0 long, 1 byte, 2 word) are snapped and compared; a MOVEM or a
-	 * line access (SIZE 3) takes the whole page. The whole page is about 30000 instructions
-	 * per write on qemu, whose 68040 restarts the instruction (HWProbe SPEED). */
-	sent5a = CR(0x040) & 0x00FF;
-	{
-		u32 o = fa & 0xFFF, sz = (ssw >> 5) & 3;
-		if ((ssw & 0x1000) || sz == 3) { tr_lo = 0; tr_hi = 256; }
-		else { tr_lo = o >> 1; tr_hi = ((o + (sz == 0 ? 4 : sz == 1 ? 1 : 2) - 1) >> 1) + 1; if (tr_hi > 256) tr_hi = 256; }
+	if ((ssw & 0x0200) && rmode) {
+		/* TAS/CAS on VBR 0: its read cycle sees the beam position as it is now (the read path's rule) */
+		if ((F16(0) & 0x0700) >= 0x0600) cia_live();
+		beam_live();
 	}
-	for (i = tr_lo; i < tr_hi; i++) { u16 sent; snap[i] = CR(i * 2); if (strobe(i * 2, &sent)) CW(i * 2) = sent; }
+	/* Let the restarted instruction write the cells directly, traced, with interrupts masked;
+	 * trace_c() then replays them through custom_write(): the cells of the faulted access ([lo, ehi),
+	 * ex_lo-ex_hi) always, since a restarted 68040 instruction writes its whole operand (CAS too: the value
+	 * read is written back when the compare fails, UM 7.4.5), and they keep their values meanwhile for an
+	 * instruction that reads them first (TAS, CAS; on qemu, which restarts them, ADD, OR, BSET...); the other
+	 * cells the instruction may write (a MOVEM: the whole page; the rest of qemu's MOVE16 line) when they
+	 * changed or, for the strobe cells, were written at all. The whole page is about 30000 instructions per
+	 * write on qemu, whose 68040 restarts the instruction (HWProbe SPEED). */
+	sent5a = CR(0x040) & 0x00FF;
+	ex_lo = (lo & 0xFFF) >> 1; ex_hi = (((ehi - 1) & 0xFFF) >> 1) + 1;
+	if (ssw & 0x1000) { tr_lo = 0; tr_hi = 256; }
+	else { tr_lo = ex_lo; tr_hi = (((hi - 1) & 0xFFF) >> 1) + 1; if (tr_hi > 256) tr_hi = 256; }
+	for (i = tr_lo; i < tr_hi; i++) { u16 sent; snap[i] = CR(i * 2); if ((i < ex_lo || i >= ex_hi) && strobe(i * 2, &sent)) CW(i * 2) = sent; }
 	*pte_custom = PTE_CUS_RW;                    /* table page noncachable serialized: in RAM now */
 	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	cus_tr = 1;
@@ -818,7 +894,8 @@ int trace_c(u32 frame)
 	 * write may read other cells (an INTREQ ack reads AUDxDAT, paula.c man_take) */
 	for (i = tr_lo; i < tr_hi; i++) {
 		u16 v = CR(i * 2), off = (u16)(i * 2), sent;
-		if (strobe(off, &sent)) {
+		if (i >= ex_lo && i < ex_hi) { CW(off) = snap[i]; replay[i] = 1; }   /* as complete_wbs: the old value until custom_write */
+		else if (strobe(off, &sent)) {
 			CW(off) = snap[i];
 			replay[i] = v != sent;
 		} else replay[i] = v != snap[i];
