@@ -86,6 +86,8 @@ const char *plural(u32 n, int one, int many);
 void out_flush(void);
 int  rep_open(const char *set, const char *name);   /* report file S:Probe/<set>.txt or TO= */
 void rep_close(void);
+int  rep_hold(const char *set);                     /* the set's text held in memory until rep_release (1: held) */
+void rep_release(void);
 int  brk(void);                                     /* Ctrl-C seen */
 u32  save_file(const char *path, const void *buf, u32 n);   /* 0 = written, else the DOS error */
 void ensure_dir(void);                              /* S:Probe */

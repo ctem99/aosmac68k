@@ -150,7 +150,9 @@ static int run_line(char *line, int depth)
 			if (k == 8) { P(S_BADARG, tok[0], pos[j]); return 5; }
 			O.speed_parts |= 1u << k;
 		}
-		run_set(cmd, set_speed, S_SET_SPEED);
+		/* the text held while the set measures (rt.c rep_hold); without memory for it, written as it comes */
+		if (rep_hold(T(S_SET_SPEED))) { set_speed(); rep_release(); rep_close(); }
+		else run_set(cmd, set_speed, S_SET_SPEED);
 		break;
 	}
 	case K_REPORTS: run_set(cmd, set_reports, S_SET_REPORTS); break;
