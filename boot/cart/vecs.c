@@ -196,7 +196,7 @@ void hex(u32 v, int n) { static const char h[] = "0123456789abcdef"; while (n--)
 #endif
 static u32 be32(const u8 *p) { return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3]; }
 
-static void bootinfo(void)
+static COLD void bootinfo(void)
 {
 	const u8 *p = (const u8 *)MM_BOOTINFO;          /* vecs_early's copy (qemu's at $1000000 is fast RAM now) */
 	int n;
@@ -1067,7 +1067,7 @@ static int patch_ttregs(void)
 	return 0;
 }
 
-void vecs_early(void)
+COLD void vecs_early(void)
 {
 	/* the boot tables (memmap.h) and VBR 0 before anything else: cart_state rewrites the cartridge's
 	 * data, whose private vector table page (vbr.c) is write protected under the full tables. At a
@@ -1250,7 +1250,7 @@ static void heartbeat(u32 pc, u32 ipl)
 
 /* The CPU's vector table becomes vbr_tab (vbr.c) with the cartridge's slots; the Amiga table at 0
  * keeps exec's handlers. */
-static void install_diag(void)
+static COLD void install_diag(void)
 {
 	static const u8 vecs[] = { 2, 3, 4, 5, 6, 7, 8, 10, 11, 14, 24 };
 	u32 i, eb = *(volatile u32 *)4;
@@ -1467,7 +1467,7 @@ static void add_fast_ram(void)
  * bits 16-17 source (0 built-in defaults, 1 saved on the boot disk, 2 chosen in the selector);
  * [18] fast RAM limit in bytes ($FFFFFFFF = all); [19..21] pad keys (raw ADB codes, MSB first:
  * up down left right / red blue green yellow / play forward reverse -; $FF = none). */
-static void boot_settings(void)
+static COLD void boot_settings(void)
 {
 	u32 f = HWINFO[17], i;
 	static const char *const cs_name[4] = { "build default", "OCS", "ECS", "AGA" };
@@ -1499,7 +1499,7 @@ static void boot_settings(void)
 	cpu_settings(f);
 }
 
-void vecs_init(void)
+COLD void vecs_init(void)
 {
 	u32 i;
 	if (have_hw) {

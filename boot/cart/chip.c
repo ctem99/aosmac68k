@@ -758,7 +758,7 @@ int trace_c(u32 frame)
 }
 
 /* ---------------- MMU ---------------- */
-void chip_init(void)
+COLD void chip_init(void)
 {
 	build_filltab();
 }
@@ -825,7 +825,7 @@ static volatile u32 *mmu_pte(u32 a) { return mm_slot(&mt, a, 1); }
  * (writable alias $DFE000), the CIA pages, page 0 and the cartridge's vector table likewise, and
  * switch to them. Returns 0, or 1 when the table room ran out (RAM above 16 MB cut short:
  * mmu_mapped). */
-int mmu_enable(void)
+COLD int mmu_enable(void)
 {
 	const struct mm_rec *r = MREC;
 	u32 i;

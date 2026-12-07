@@ -1,5 +1,8 @@
 /* aosmac68k cartridge: shared declarations */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16; typedef int s32;
+/* code run once per cold start: gcc optimises a cold function for size (GCC manual, "Common Function
+ * Attributes", cold), which keeps the cartridge below $F4DC00 (cart/link.ld) */
+#define COLD __attribute__((cold))
 
 /* read a custom-chip cell: through the write window too, since the custom page itself traps reads
  * while a program runs on VBR 0 (chip.c custom_rmode) */
