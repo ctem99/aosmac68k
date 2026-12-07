@@ -210,6 +210,34 @@ cop_server:
 1:	moveq	#0, %d0
 	rts
 
+/* level 7 autovector handler of HWProbe NMI (nmi.c): counts its entries, keeps the stacked SR and the
+ * format/vector word of the last one, and adds the VIA1 timer 2 clocks (783360 Hz, counting down) between two
+ * entries with no pass of the main loop between them (nmi_mark cleared here, set by the loop) to nmi_span: the
+ * time a held level 7 is taken again after each RTE (M68040 UM 8.2.9: "A level comparison also generates a
+ * level 7 interrupt if the request level and mask level are at 7 and the priority mask is then set to a lower
+ * level"). The cartridge enters slot 31 of the Amiga table with the exception frame unchanged
+ * (docs/cartridge.md "Vector table and interrupts of programs"): SR at 0, PC at 2, format/vector at 6. */
+	.globl	nmi_h, nmi_n, nmi_sr, nmi_fv, nmi_span, nmi_t2, nmi_mark
+nmi_h:
+	addq.l	#1, nmi_n
+	move.w	(%sp), nmi_sr
+	move.w	6(%sp), nmi_fv
+	movem.l	%d0-%d1, -(%sp)
+	moveq	#0, %d0
+	move.b	0x50F01200, %d0		/* T2C-H, then T2C-L (rt.c via_t2) */
+	lsl.w	#8, %d0
+	move.b	0x50F01000, %d0
+	move.w	nmi_t2, %d1
+	move.w	%d0, nmi_t2
+	tst.b	nmi_mark
+	bne.s	1f
+	sub.w	%d0, %d1
+	and.l	#0xFFFF, %d1
+	add.l	%d1, nmi_span
+1:	clr.b	nmi_mark
+	movem.l	(%sp)+, %d0-%d1
+	rte
+
 /* SANA-II buffer management stub (sana2.h S2_CopyToBuff/S2_CopyFromBuff): copies nothing, returns FALSE */
 	.globl	bm_nop
 bm_nop:
@@ -224,4 +252,11 @@ safe_sp:	.long	0
 old_trap:	.long	0
 sv_sr:		.word	0
 sv_set:		.word	0x2700
+	.balign	4
+nmi_n:		.long	0
+nmi_span:	.long	0
+nmi_sr:		.word	0
+nmi_fv:		.word	0
+nmi_t2:		.word	0
+nmi_mark:	.byte	1
 	.balign	4

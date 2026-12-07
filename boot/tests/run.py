@@ -1182,13 +1182,22 @@ def t_hwprobe(args, d):
     S:Probe, every blitter pattern matching its reference, the DAFB set's qemu values (docs/tests.md), the system running on (serial.device answers afterwards)"""
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
                    ['MakeDir S:Probe', 'HWProbe SYSTEM', 'HWProbe CART', 'HWProbe TEST', 'HWProbe SCSI', 'HWProbe DAFB',
-                    'HWProbe DISPLAY50 SECS=2', 'Echo >SER: done'])
-    sargs = scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False)
+                    'HWProbe DISPLAY50 SECS=2', 'HWProbe PDMA SIZE=256 WRITE', 'HWProbe PDMA UNIT=3 SIZE=1024 TO=S:Probe/PDMA_CD.txt',
+                    'HWProbe EASC', 'Echo >SER: nmi window', 'HWProbe NMI SECS=6', 'Echo >SER: done'])
+    tree, iso = os.path.join(d, 'cdtree'), os.path.join(d, 'pdma.iso')     # a CD-ROM of 2048-byte blocks for PDMA UNIT=3
+    shutil.rmtree(tree, ignore_errors=True); os.makedirs(tree)
+    with open(os.path.join(tree, 'random.dat'), 'wb') as f: f.write(random.Random(4).randbytes(3 << 20))
+    if os.path.exists(iso): os.remove(iso)
+    sh(['hdiutil', 'makehybrid', '-quiet', '-iso', '-iso-volume-name', 'PDMA', '-o', iso, tree])
+    sargs = scsi(0, os.path.join(OUT, 'HD00_512.hda')) + scsi(1, hdf, snapshot=False) + cdrom(3, iso)
     with Q.Qemu('hwprobe', d, sargs) as q:
-        check(q.wait_log(r'done', 600, ch='A'), 'Not finished: HWProbe runs (no "done" on serial.device unit 0)')
+        check(q.wait_log(r'nmi window', 600, ch='A'), 'Not reached: HWProbe NMI (no "nmi window" on serial.device unit 0)')
+        time.sleep(2.5)
+        q.mon.cmd('nmi')        # inside window 1 (6 s): qemu holds the NMI 100 ms of its clock, the storm of entries delays the release
+        check(q.wait_log(r'done', 120, ch='A'), 'Not finished: HWProbe runs (no "done" on serial.device unit 0)')
         no_bad(q)
     reps = {}
-    for n in ('System', 'Extension', 'Test', 'SCSI', 'DAFB', 'Display50'):
+    for n in ('System', 'Extension', 'Test', 'SCSI', 'DAFB', 'Display50', 'PDMA', 'PDMA_CD', 'EASC', 'NMI'):
         p = os.path.join(d, n + '.txt')
         if os.path.exists(p): os.remove(p)
         subprocess.run([XDF, hdf, 'read', 's/Probe/%s.txt' % n, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1214,7 +1223,41 @@ def t_hwprobe(args, d):
     check(passes == 10 and ' fail' not in reps['Test'], 'Not matched: blitter patterns (%d of 10 pass)' % passes)
     check('Tasks (' in reps['System'] and 'MMU translation' in reps['Extension'] and 'SCSI ID 0' in reps['SCSI'],
           'Not complete: a report misses a section')
-    return '%d blitter patterns, 6 reports; DAFB frame %s us, DISPLAY50 VHLINE %s, put back' % (passes, per.group(1), vh.group(1))
+    # PDMA: blind reads (long and word moves) equal to the polled ones, the write compare, a READ past the end
+    pd = reps['PDMA']
+    rates = dict((m.group(1), int(m.group(2))) for m in re.finditer(r'^(Blind read, long moves|Blind read, word moves|Polled read|Blind write, long moves|Blind write, word moves): \d+ KB in \d+ commands, \d+ ms = (\d+) KB/s; longest command \d+ us; errors 0$', pd, re.M))
+    check(len(rates) == 5 and pd.count('Bytes different from the polled read: 0 in 0 commands') == 2 and
+          pd.count('0 bytes different in 0 commands (errors 0); ') == 2 and pd.count('0 bytes different in 0 commands (errors 0)\n') == 2,
+          'Not matched: PDMA read and write compare (%s)' % [l for l in pd.splitlines() if 'Error' in l or 'different' in l][:4])
+    check(re.search(r'READ\(10\) of 16 blocks at block \d+ \(past the end\): io_Error 45, status 2, status \$02, sense key 5, ASC \$21', pd) and
+          pd.count('TEST UNIT READY after it: io_Error 0, status 0') == 2 and pd.count('by blind transfer after it: 0 bytes different') == 2,
+          'Not matched: PDMA commands past the end (%s)' % [l for l in pd.splitlines() if 'past the end' in l or 'after it' in l])
+    cdr = reps['PDMA_CD']
+    check(re.search(r'ID 3: .*type 5, \d+ blocks of 2048 bytes', cdr) and cdr.count('Bytes different from the polled read: 0 in 0 commands') == 2 and
+          len(re.findall(r'^(Blind read, long moves|Blind read, word moves|Polled read): 1024 KB in \d+ commands, .*errors 0$', cdr, re.M)) == 3 and
+          'past the end): io_Error 45, status 2' in cdr and 'by blind transfer after it: 0 bytes different' in cdr,
+          'Not matched: PDMA of the CD-ROM (%s)' % [l for l in cdr.splitlines() if 'ID 3' in l or 'rror' in l or 'different' in l][:4])
+    # EASC: qemu takes 22257 bytes a second whatever the increment, the pointers stay, the registers read back
+    ea = reps['EASC']
+    hz = [int(x) for x in re.findall(r'FIFO B refilled \d+ times by 256 bytes: (\d+) bytes a second', ea)]
+    # qemu's consumption follows the host audio timer of the "none" backend: single steps vary by up to 40 %
+    check('version $B0' in ea and len(hz) == 9 and all(15000 < x < 40000 for x in hz) and abs(sorted(hz)[4] - 22257) < 2700,
+          'Not matched: EASC rates %s (qemu 22257 bytes a second, the median within 12 %%; 8 increments and play with record)' % hz)
+    check(ea.count('Read back $') == 6 and ea.count(': equal') == 6 and ea.count('FIFO A write pointer did not move') == 3 and
+          re.search(r'^Put back: .*: as found$', ea, re.M) and 'access fault' not in ea,
+          'Not matched: EASC pan, record or put back (%s)' % ea.strip().splitlines()[-1:])
+    # NMI: the monitor's nmi in window 1; every entry of the handler counted by the extension too
+    nm = reps['NMI']
+    w1 = re.search(r'Window 1: (\d+) entries of the handler; the extension counted (\d+)', nm)
+    w2 = re.search(r'Window 2: (\d+) entries', nm)
+    hold = re.search(r'Burst 1 at [0-9.]+ s: \d+ entries, the level taken again for (\d+)\.\d+ ms', nm)
+    check(w1 and int(w1.group(1)) >= 1 and w1.group(1) == w1.group(2) and w2 and w2.group(1) == '0' and
+          hold and 60 <= int(hold.group(1)) <= 20000 and 'Put back: slot 31' in nm and 'vector offset $07C' in nm,
+          'Not matched: NMI (%s)' % (w1.group(0) if w1 else nm.strip().splitlines()[-3:]))
+    return ('%d blitter patterns, 10 reports; DAFB frame %s us, DISPLAY50 VHLINE %s, put back; PDMA KB/s blind %d/%d polled %d, '
+            'write %d/%d, equal; EASC %d bytes/s; NMI %s entries in window 1, held %s ms') % (
+        passes, per.group(1), vh.group(1), rates['Blind read, long moves'], rates['Blind read, word moves'], rates['Polled read'],
+        rates['Blind write, long moves'], rates['Blind write, word moves'], hz[0], w1.group(1), hold.group(1))
 
 
 def reports(img, *opt):

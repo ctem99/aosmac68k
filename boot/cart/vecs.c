@@ -2656,7 +2656,7 @@ static const struct dx_ent dx_vecs[] = {
 	DX_V(D_HAVE_HW, have_hw, DG_SYS), DX_V(D_DUAL_SCC, dual_scc, DG_SYS), DX_V(D_CONS_OFF, cons_off, DG_SYS),
 	DX_V(D_SCC_BASE, scc, DG_SYS), DX_V(D_RAM_SIZE, ram_size, DG_SYS), DX_V(D_FAST_LIMIT, fast_limit, DG_SYS),
 	DX_V(D_EXC_COUNT, exc_count, DG_SYS), DX_A(D_MACIRQ, macirq_count, DG_SYS), DX_V(D_L5, l5_c, DG_SYS),
-	DX_A(D_IRQ_UNEXP, irq_unexp, DG_SYS),
+	DX_A(D_IRQ_UNEXP, irq_unexp, DG_SYS), DX_V(D_VBR_AMIGA, vbr_amiga, DG_SYS),
 	DX_V(D_ASC_IRQ_ST, asc_irq_st, DG_SYS), DX_V(D_ASC_DEAD, asc_dead, DG_SYS), DX_V(D_DEV_LOCK, dev_lock, DG_SYS),
 	DX_A(D_CK, ck, DG_MEM), DX_V(D_CK_N, ck_n, DG_MEM), DX_A(D_RES_LO, res_lo, DG_MEM), DX_A(D_RES_HI, res_hi, DG_MEM),
 	DX_V(D_RES_N, res_n, DG_MEM),
