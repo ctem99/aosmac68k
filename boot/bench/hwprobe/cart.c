@@ -211,6 +211,45 @@ void set_bootlog(void)
 	else P(S_BL_RES, pos, n, T(S_BL_PATH));
 }
 
+/* trapped custom-register writes by register and site (diag.h struct dx_traps, D_TRAPS; development builds of
+ * the extension): the registers written, then the sites, most writes first, with the words at the PC as they are
+ * now (safe_rd: 0 where nothing answers); tests/sites.py turns the site lines into a site list
+ * (analysis/gap-plan.md G1) */
+static const char *cr_name(u32 off) { const char *s = T(cust_name[(off >> 1) & 255]); return *s ? s : T(S_TS_NONAME); }
+void trap_sites(void)
+{
+	static const u16 sz[4] = { S_TF_LONG, S_TF_BYTE, S_TF_WORD, S_TF_LINE };
+	const struct dx_ent *e = dx_find(D_TRAPS);
+	const struct dx_traps *t;
+	u8 ord[DX_SITES];
+	u32 i, j, sum = 0;
+	head(S_H_TRAPS);
+	if (!e) { notdone(S_NOT_READ, S_H_TRAPS, T(S_R_NODIAG)); return; }
+	t = (const struct dx_traps *)e->addr;
+	for (i = 0; i < 256; i++) sum += t->reg[i];
+	P(S_TS_SUM, sum);
+	for (i = 0; i < 256; i++) if (t->reg[i]) P(S_TS_REG, cr_name(i * 2), i * 2, t->reg[i]);
+	for (i = 0; i < DX_SITES; i++) {                 /* most writes first */
+		u8 k = (u8)i;
+		for (j = i; j && t->site[ord[j - 1]].n < t->site[k].n; j--) ord[j] = ord[j - 1];
+		ord[j] = k;
+	}
+	P(S_TS_SITES, DX_SITE_SMP, t->lost);
+	for (i = 0; i < DX_SITES; i++) {
+		const struct dx_site *s = &t->site[ord[i]];
+		char f[40];
+		u16 w[5];
+		u32 n;
+		if (!s->n) continue;
+		scpy(f, T(sz[s->form & 3]), sizeof f);
+		n = slen(f);
+		if (s->form & 4) { scpy(f + n, T(S_TF_MOVEM), sizeof f - n); n = slen(f); }
+		if (s->form & 8) scpy(f + n, T(S_TF_WB), sizeof f - n);
+		for (j = 0; j < 5; j++) { w[j] = (u16)safe_rd((s->pc & ~1u) + 2 * j, 2); if (safe_fault) w[j] = 0; }
+		P(S_TS_SITE, s->pc, s->n, f, cr_name(s->reg), s->reg, w[0], w[1], w[2], w[3], w[4]);
+	}
+}
+
 void set_cart(void)
 {
 	const struct dx_tab *t = (const struct dx_tab *)RTGINFO[DX_SLOT];
@@ -236,6 +275,7 @@ void set_cart(void)
 		static const u16 g2[10] = { DG_SERIAL, S_G_SERIAL, DG_ADB, S_G_ADB, DG_JOY, S_G_JOY, DG_LOG, S_G_LOG, DG_SCSI, S_G_SCSI };
 		for (i = 0; i < 12; i += 2) group(g[i], g[i + 1]);
 		for (i = 0; i < 10; i += 2) group(g2[i], g2[i + 1]);
+		trap_sites();
 		memranges();
 	}
 	mmu();

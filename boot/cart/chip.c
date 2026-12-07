@@ -32,6 +32,7 @@
  * hardware/custom.i. */
 #include "vecs.h"
 #include "../memmap.h"
+#include "diag.h"
 #define MREC ((const struct mm_rec *)MM_REC_ADDR)
 
 volatile u16 *cw = (volatile u16 *)0x00DFF000;
@@ -537,6 +538,45 @@ u32 ciardfaults_c;
 static int vbr_tr;                  /* tracing a write to the private vector table */
 static volatile u32 *void_tr;       /* tracing a write to a page with nothing behind it: its descriptor */
 static u32 cia_tr_a, cia_tr_n;
+#ifndef RELEASE
+/* Trapped writes by register and by site (diag.h struct dx_traps), for the A4000 gap's measurements
+ * (analysis/gap-plan.md G1). Every write counts for its register; one write in DX_SITE_SMP (a count, odd so
+ * that a loop over two or four sites does not show only one of them) is looked up as a site, in four slots
+ * from a hash of its PC: a hit counts it, a new site takes a free slot, else the one with the fewest samples
+ * among the four loses one and the new site takes it at 0 (Misra-Gries within the four slots: a hot site keeps
+ * its slot against the cold ones; lost = the samples no site holds). The sampling keeps the trap's added cost
+ * at an increment and a count for most writes (a lookup, a few dozen instructions, measured 2.4 to 3.4 us per
+ * write in qemu's speed set when done for every write). The stacked PC is the writing instruction's when qemu
+ * restarts it; after completed write-backs (real 68040) it is the PC of the instruction executing when the
+ * fault was detected, a later one (M68040 UM 8.2.1, 8.4.6). */
+struct dx_traps trap_tab;
+static u32 trap_smp;
+static void __attribute__((noinline)) trap_site(u32 pc, u32 o, u16 ssw, int wb)
+{
+	u32 h = ((pc >> 1) ^ (pc >> 7)) & (DX_SITES - 1), i;
+	struct dx_site *s, *m = &trap_tab.site[h];
+	for (i = 0; i < 4; i++) {
+		s = &trap_tab.site[(h + i) & (DX_SITES - 1)];
+		if (s->pc == pc) { s->n++; return; }
+		if (s->n < m->n) m = s;
+	}
+	if (m->n && --m->n) { trap_tab.lost += 2; return; }
+	if (m->pc) trap_tab.lost++;
+	m->pc = pc; m->n = 1; m->reg = (u16)(o << 1);
+	m->form = (u8)(((ssw >> 5) & 3) | ((ssw & 0x1000) ? 4 : 0) | (wb ? 8 : 0));
+}
+static inline void trap_note(u32 frame, u32 fa, u16 ssw, int wb)
+{
+	u32 o = (fa & 0xFFF) >> 1;
+	trap_tab.reg[o]++;
+	if (++trap_smp < DX_SITE_SMP) return;
+	trap_smp = 0;
+	trap_site(F32(2), o, ssw, wb);
+}
+#define TRAP_NOTE(wb) trap_note(frame, fa, ssw, wb)
+#else
+#define TRAP_NOTE(wb) ((void)0)
+#endif
 /* T1 and IPL 7 for the restarted instruction, once per instruction: a second trapped access of the
  * same instruction (a custom-page read on VBR 0, then its write into page 0, a CIA page or the
  * vector table) finds the frame at IPL 7 already. The IPL trace_c restores is the one of the first
@@ -662,7 +702,7 @@ int acc_fault_c(u32 frame)
 	if ((fa & 0xFFFFF000) != 0x00DFF000) return 0;
 	wfaults_c++;
 	if (!(ssw & 0x1000)) {
-		if (complete_wbs(frame, 0)) return 1;
+		if (complete_wbs(frame, 0)) { TRAP_NOTE(1); return 1; }
 		/* No write-back pending: the write will be retried by RTE (qemu's 68040 restarts the
 		 * instruction instead of queueing the write). Same treatment as MOVEM below. */
 		trfaults_c++;
@@ -671,6 +711,7 @@ int acc_fault_c(u32 frame)
 		cmfaults_c++;
 		complete_wbs(frame, 1);
 	}
+	TRAP_NOTE(0);
 	/* Let the restarted instruction write the cells directly, traced, with interrupts masked;
 	 * trace_c() then replays what changed through custom_write(). Only the cells the access covers
 	 * (fault address and SSW SIZE: 0 long, 1 byte, 2 word) are snapped and compared; a MOVEM or a
@@ -939,12 +980,14 @@ void rtg_shadow(int full)
 }
 
 /* diagnostic table part (diag.h) */
-#include "diag.h"
 static const struct dx_ent dx_chip[] = {
 	DX_V(D_INTENA, intena, DG_CHIP), DX_V(D_INTREQ, intreq, DG_CHIP), DX_V(D_DMACON, dmacon, DG_CHIP), DX_V(D_ADKCON, adkcon, DG_CHIP),
 	DX_V(D_CHIPSET, chip_set, DG_CHIP), DX_V(D_BLITS, blits_c, DG_CHIP), DX_V(D_BIGBLITS, bigblits_c, DG_CHIP),
 	DX_V(D_WFAULTS, wfaults_c, DG_CHIP), DX_V(D_CMFAULTS, cmfaults_c, DG_CHIP), DX_V(D_TRFAULTS, trfaults_c, DG_CHIP),
 	DX_V(D_DIRTY_N, dr_n, DG_CHIP), DX_V(D_PAL_GEN, pal_gen, DG_CHIP), DX_V(D_PTE_CUSTOM, pte_custom, DG_CHIP),
 	DX_V(D_MMU_PTR_NEXT, mt.p, DG_CHIP), DX_V(D_MMU_PT_NEXT, mt.next, DG_CHIP),
+#ifndef RELEASE
+	DX_S(D_TRAPS, trap_tab, DG_CHIP),
+#endif
 };
 const struct dx_part dx_part_chip = { dx_chip, DX_N(dx_chip) };

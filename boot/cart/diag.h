@@ -21,6 +21,16 @@ struct dx_ciat { unsigned char run; unsigned short last, lat; };
  * up to 8 data bytes */
 #define DX_ADB_N 64
 struct dx_adb { unsigned int tick; unsigned char cmd, len, b[8]; unsigned short pad; };
+/* trapped custom-register writes (chip.c acc_fault_c; development builds): writes per register (offset / 2),
+ * the samples no site holds (chip.c trap_site: slots taken), and the most frequent writing sites, from one write
+ * in DX_SITE_SMP. A site: the stacked PC (0: a free slot), its samples, the register offset of its first write,
+ * the form (bits 1-0: SSW
+ * SIZE, 0 long, 1 byte, 2 word, 3 line; bit 2: MOVEM; bit 3: completed from the frame's write-backs, so the
+ * PC is that of an instruction after the writing one, M68040 UM 8.2.1 and 8.4.6). */
+#define DX_SITES 64
+#define DX_SITE_SMP 7
+struct dx_site { unsigned int pc, n; unsigned short reg; unsigned char form, pad; };
+struct dx_traps { unsigned int reg[256], lost; struct dx_site site[DX_SITES]; };
 
 enum dx_grp { DG_CHIP = 1, DG_RENDER, DG_SYS, DG_MEM, DG_CIA, DG_PAULA, DG_AUDIO, DG_SERIAL, DG_ADB, DG_JOY,
               DG_LOG, DG_SCSI, DG_FUNC };
@@ -72,6 +82,11 @@ enum dx_id {
 	D_S_PAULA, D_PS_CH, D_PS_DR, D_PS_PER, D_PS_RX, D_PS_TX, D_PS_DROP,
 	/* paula.c: the level (autocfg.h PAULA_*; HWProbe SPEED sets it for its measurement) */
 	D_PAULA_LEVEL,
+	/* chip.c: trapped writes by register and site (struct dx_traps; development builds) */
+	D_TRAPS,
+	/* vecs.c: the renderer's parts (VIA clocks: copper run and signatures, line loop; rows the rolling band
+	 * alone drew and their clocks; lines gone through for sprites alone) */
+	D_RND_COPCLK, D_RND_LINECLK, D_RND_BANDROWS, D_RND_BANDCLK, D_RND_SPRLINES,
 	D_COUNT
 };
 

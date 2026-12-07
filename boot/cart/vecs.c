@@ -463,6 +463,9 @@ static u32 t2_acc, cia_acc;
 extern void dev_tick(u32 via_clocks) __attribute__((weak));
 
 u32 rnd_clk, rnd_rows, rnd_full, rnd_max;          /* render cost counters (VIA clocks, rows written, full redraws) */
+/* the render's parts (diag.h D_RND_COPCLK ...): VIA clocks of the copper run and signatures and of the line
+ * loop; rows the rolling band alone drew and their VIA clocks; lines gone through for sprites alone */
+u32 rnd_copclk, rnd_lineclk, rnd_bandrows, rnd_bandclk, rnd_sprlines;
 static u16 t2_now(void)
 {
 	u8 h1 = VIA1[vT2CH], l = VIA1[vT2CL], h2 = VIA1[vT2CH];
@@ -2055,6 +2058,13 @@ static const u8 *dpf_map(u16 c2, u16 c3)
  * 64th line (CPU writes to bitplanes show within 64 frames) instead of a whole-screen redraw
  * once a second, which stalled everything for one long frame. */
 static u32 last_sig, roll;
+/* VIA clocks since t0 (T2) at tick count k0: T2 wraps after 65536 clocks, the wraps from the ticks of 200
+ * clocks that went by (as the tick's rnd_clk) */
+static u32 clk_since(u16 t0, u32 k0)
+{
+	u32 d16 = (u16)(t0 - t2_now());
+	return d16 + (((ticks_c - k0) * 200 - d16 + 32768) & 0xFFFF0000u);
+}
 static u32 spr_lsig[320];                       /* sprite content signature per line (sprite.c spr_sig) */
 static u8 dline[320];
 
@@ -2223,7 +2233,8 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	int skip = 0, skip2 = 0, cut = 0, ham = 0, ehb = 0, dec = 0;
 	s32 adv1 = 0, adv2 = 0;
 	s16 mod1 = 0, mod2 = 0;
-	u16 dmac;
+	u16 dmac, tc = t2_now(), tb = 0;
+	u32 kc = ticks_c, kb = 0;
 
 	/* P96 Mac.card: while its RTG screen is switched in, the framebuffer (and the CLUT) is not ours;
 	 * when it is switched back out, force one full redraw (background fill and CLUT included). */
@@ -2361,8 +2372,10 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	if (s_multi) { for (i = 0; i < 256; i++) fpal[i] = pal0[i]; lp = fpal; pal_valid = 0; }
 	palok = !s_multi && pal_valid && pal_key == dsig;
 	lay = 0;
+	rnd_copclk += clk_since(tc, kc);
+	tc = t2_now(); kc = ticks_c;
 	for (y = 0; y < 312; y++) {
-		int row, rowe, draw, dpf, swiv, sm, out;
+		int row, rowe, draw, dpf, swiv, sm, out, band, sp;
 		u32 lsig;
 		while (e < nev && ev[e].line <= y) {
 			lay = 0;
@@ -2461,17 +2474,23 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		row = (((int)y - vfirst) * (int)fbh) / hfirst;
 		rowe = (((int)y - vfirst + 1) * (int)fbh) / hfirst;
 		if (oy >= 0) { row = oy + 2 * ((int)y - vfirst); rowe = row + 2; }
-		draw = full || dline[y] || (y & 63) == roll;
-		lsig = sm ? spr_sig(sm) : 0;                     /* what the sprites show on this line */
-		if (lsig != spr_lsig[y]) { draw = 1; spr_lsig[y] = lsig; }
+		draw = full || dline[y];
 		if (!draw && nd)
 			for (p = 0; p < (u32)planes && !draw; p++) {
 				u32 a = pt[p] & chip_mask, b = a + (u32)words * 2, k;
 				if (ys == 2) { u32 bpr = (u32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2; if (shf) a -= bpr; else b += bpr; }
 				for (k = 0; k < (u32)nd; k++) if (a < dhi[k] && b > dlo[k]) { draw = 1; break; }
 			}
+		lsig = sm ? spr_sig(sm) : 0;                     /* what the sprites show on this line */
+		sp = lsig != spr_lsig[y];
+		if (sp) spr_lsig[y] = lsig;
+		band = !draw && !sp && (y & 63) == roll;         /* the rolling band alone */
+		sp = sp && !draw;                                /* the sprites alone */
+		draw = draw || sp || band;
 		if (rowe > (int)fbh) rowe = (int)fbh;
 		out = draw && row >= 0 && rowe > row;
+		if ((out && sp) || (!out && sm)) rnd_sprlines++;
+		if (band && out) { tb = t2_now(); kb = ticks_c; }
 		/* a line with sprites is gone through even when it is not redrawn: their collisions */
 		if (out || sm) {
 			int eshr = res == 2 && chip_ecs && !chip_aga;     /* ECS Denise super-hires (ecs_shres_line) */
@@ -2588,8 +2607,10 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 				}
 			}
 		}
+		if (band && out) { rnd_bandclk += clk_since(tb, kb); rnd_bandrows += (u32)(rowe - row); }
 		for (p = 0; p < (u32)planes; p++) pt[p] += (p & 1) ? adv2 : adv1;
 	}
+	rnd_lineclk += clk_since(tc, kc);
 	for (i = 0; i < 320; i++) dline[i] = 0;
 	for (i = 0; i < MAXROWS / 32; i++) {
 		u32 gone = full ? rows_shown[i] & ~rows_now[i] : 0, k;
@@ -2611,7 +2632,8 @@ extern volatile u8 dev_lock;
 static const struct dx_ent dx_vecs[] = {
 	DX_V(D_FRAMES, frames_c, DG_RENDER), DX_V(D_TICKS, ticks_c, DG_RENDER), DX_V(D_RENDERS, renders, DG_RENDER),
 	DX_V(D_RND_CLK, rnd_clk, DG_RENDER), DX_V(D_RND_ROWS, rnd_rows, DG_RENDER), DX_V(D_RND_FULL, rnd_full, DG_RENDER),
-	DX_V(D_RND_MAX, rnd_max, DG_RENDER), DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
+	DX_V(D_RND_MAX, rnd_max, DG_RENDER), DX_V(D_RND_COPCLK, rnd_copclk, DG_RENDER), DX_V(D_RND_LINECLK, rnd_lineclk, DG_RENDER),
+	DX_V(D_RND_BANDROWS, rnd_bandrows, DG_RENDER), DX_V(D_RND_BANDCLK, rnd_bandclk, DG_RENDER), DX_V(D_RND_SPRLINES, rnd_sprlines, DG_RENDER), DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
 	DX_V(D_CLUT_OWN, clut_own, DG_RENDER), DX_V(D_CLUT_DIRECT, clut_direct, DG_RENDER), DX_V(D_FB, fb, DG_RENDER),
 	DX_V(D_FBROW, fbrow, DG_RENDER), DX_V(D_FBW, fbw, DG_RENDER), DX_V(D_FBH, fbh, DG_RENDER), DX_V(D_FBDEPTH, fbdepth, DG_RENDER),
 	DX_V(D_COP_C2, cop_c2, DG_RENDER), DX_V(D_LASTCOP, lastcop, DG_RENDER), DX_V(D_LASTC2, lastc2, DG_RENDER),

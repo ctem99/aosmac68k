@@ -1646,6 +1646,21 @@ const char *const str_tab[S__COUNT] = {
 	[S_SPK_FULL] = "full frame",
 	[K_SP_TICK] = "TICK", [K_SP_WRITES] = "WRITES", [K_SP_RENDER] = "RENDER", [K_SP_MACCARD] = "MACCARD",
 	[K_SP_SCSI] = "SCSI", [K_SP_PAULA] = "PAULA", [K_SP_WB] = "WORKBENCH", [K_SP_VBR0] = "VBR0",
+	[S_SPI_W_ALIAS] = "BLTAFWM word write through the alias",
+	[S_SPK_COPPER] = "copper and signatures", [S_SPK_BAND] = "band", [S_SPK_BANDROWS] = "band rows",
+	[S_SPU_ROWS_R] = "rows per render", [S_SPK_CPU] = "CPU-drawn change shown after", [S_SPU_FRAMES] = "frames",
+	[S_SPI_TW_IDLE] = "Trapped writes per second, Workbench idle", [S_SPI_TW_DRAG] = "Trapped writes per second, window drag",
+	[S_SPU_WRITES] = "writes",
+	[S_H_TRAPS] = "Trapped custom-register writes",
+	[S_TS_SUM] = "%u writes trapped since the start; by register:\n",
+	[S_TS_REG] = "  %-8s $%03X %10u\n",
+	[S_TS_SITES] = "Sites, from one write in %u (%u samples held by no site), most samples first: PC, samples, form, first register, the words at the PC now (qemu: the PC of the writing instruction; +write-back: of a later one)\n",
+	[S_TS_SITE] = "  $%08X %10u %-16s %-8s $%03X  %04X %04X %04X %04X %04X\n",
+	[S_TF_LONG] = "long", [S_TF_BYTE] = "byte", [S_TF_WORD] = "word", [S_TF_LINE] = "line", [S_TF_MOVEM] = "+MOVEM", [S_TF_WB] = "+write-back", [S_TS_NONAME] = "-",
+	[S_DX_TRAPS] = "Trapped writes by register and site",
+	[S_DX_RND_COPCLK] = "Copper and signatures (VIA clocks)", [S_DX_RND_LINECLK] = "Line loop (VIA clocks)",
+	[S_DX_RND_BANDROWS] = "Rows of the rolling band alone", [S_DX_RND_BANDCLK] = "Rolling band alone (VIA clocks)",
+	[S_DX_RND_SPRLINES] = "Lines for sprites alone",
 };
 
 /* labels of the extension's diagnostic table entries (cart/diag.h enum dx_id) */
@@ -1830,6 +1845,9 @@ const unsigned short dx_label[D_COUNT] = {
 	[D_PS_TX] = S_DX_PS_TX,
 	[D_PS_DROP] = S_DX_PS_DROP,
 	[D_PAULA_LEVEL] = S_DX_PAULA_LEVEL,
+	[D_TRAPS] = S_DX_TRAPS,
+	[D_RND_COPCLK] = S_DX_RND_COPCLK, [D_RND_LINECLK] = S_DX_RND_LINECLK, [D_RND_BANDROWS] = S_DX_RND_BANDROWS,
+	[D_RND_BANDCLK] = S_DX_RND_BANDCLK, [D_RND_SPRLINES] = S_DX_RND_SPRLINES,
 };
 
 /* custom register names by offset / 2 (hardware/custom.h) */
