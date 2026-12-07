@@ -3,7 +3,7 @@
 
 static const u16 kw_cmd[] = { K_RB, K_RW, K_RL, K_WB, K_WW, K_WL, K_DUMP, K_REGS, K_CPU, K_SCRIPT, K_HELP, K_FLOPPY,
 	K_SOUND, K_SERIAL, K_TIMERS, K_ADB, K_SCSI, K_DAYNA, K_CACHE, K_CART, K_SYSTEM, K_TEST, K_BOOTLOG, K_ALL,
-	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE, K_VALIDATE, K_SPEED };
+	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE, K_VALIDATE, K_SPEED, K_DAFB, K_DISP50 };
 
 static int tokenize(char *s, char **tok, int max)
 {
@@ -45,6 +45,7 @@ static void set_all(void)
 	set_dayna(); if (brk()) return;
 	set_floppy(); if (brk()) return;
 	set_cache(); if (brk()) return;
+	set_dafb(); if (brk()) return;
 	set_test();
 }
 
@@ -136,6 +137,8 @@ static int run_line(char *line, int depth)
 	case K_SCSI: run_set(cmd, set_scsi, S_SET_SCSI); break;
 	case K_DAYNA: run_set(cmd, set_dayna, S_SET_DAYNA); break;
 	case K_CACHE: run_set(cmd, set_cache, S_SET_CACHE); break;
+	case K_DAFB: run_set(cmd, set_dafb, S_SET_DAFB); break;
+	case K_DISP50: run_set(cmd, set_display50, S_SET_DISP50); break;
 	case K_CART: run_set(cmd, set_cart, S_SET_CART); break;
 	case K_SYSTEM: run_set(cmd, set_system, S_SET_SYSTEM); break;
 	case K_TEST: run_set(cmd, set_test, S_SET_TEST); break;
