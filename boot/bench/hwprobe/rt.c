@@ -231,12 +231,23 @@ void ensure_dir(void)
 	if (!l) l = DOS(-120, [RD1] = (u32)T(S_DEFDIR));               /* CreateDir */
 	if (l) DOS(-90, [RD1] = l);                                     /* UnLock */
 }
+static void ensure_parent(const char *path)          /* TO=: the drawer the file goes into, created when absent (one level) */
+{
+	char d[128];
+	int i, k = -1;
+	for (i = 0; path[i] && i < (int)sizeof d - 1; i++) { d[i] = path[i]; if (path[i] == '/') k = i; }
+	if (k <= 0) return;
+	d[k] = 0;
+	u32 l = DOS(-84, [RD1] = (u32)d, [RD2] = (u32)-2);       /* Lock(SHARED_LOCK) */
+	if (!l) l = DOS(-120, [RD1] = (u32)d);                  /* CreateDir */
+	if (l) DOS(-90, [RD1] = l);                             /* UnLock */
+}
 int rep_open(const char *set, const char *name)
 {
 	static char path[128];
 	(void)name;
 	if (rep_fh) return 0;
-	if (O.to) scpy(path, O.to, sizeof path);
+	if (O.to) { scpy(path, O.to, sizeof path); ensure_parent(path); }
 	else { ensure_dir(); sfmt(path, sizeof path, S_DEFPATH, set); }
 	rep_fh = dos_open(path, MODE_NEWFILE);
 	if (!rep_fh) { u32 e = IoErr(); notdone(S_NOT_OPENED, S_FMT_S, dos_reason(e), path); return -1; }

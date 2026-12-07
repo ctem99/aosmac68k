@@ -12,7 +12,7 @@ the Kickstart extension and AmigaOS from the Shell. Build and install:
     python3 -I bench/hwprobe/install.py <hdf>      # C:HWProbe on a Workbench volume image
 
 `HWProbe <command> [arguments] [switches]`. A probe set writes its report to S:Probe/<set>.txt
-(`TO=<file>` selects another file) and shows it in the Shell (`QUIET`: headings and failures only).
+(`TO=<file>` selects another file; a drawer it names that does not exist yet is created, one level) and shows it in the Shell (`QUIET`: headings and failures only).
 Monitor commands show their output in the Shell (`TO=<file>`: also in that file). Ctrl-C ends a set.
 
 Monitor:
@@ -282,9 +282,11 @@ Reading the files:
     python3 -I reports.py <image> --dump "Diagnostics.bin" # the records of a .bin file
     python3 -I reports.py <image> --extract <dir>          # every file
     python3 -I reports.py <image> --summary                # the Full Check and hardware test items as a table
+    python3 -I reports.py <image> --probe <dir>            # S:Probe of the AmigaOS partition (HWProbe's reports)
 
 `<image>`: out/HD00_512.hda after a qemu run, or the BlueSCSI image file (HD00_512.hda) from the SD
-card. hfsutils: `dd if=<image> of=hfs.img bs=512 skip=96 count=8192`, `hmount hfs.img`,
+card. `--probe` reads the AOS31_FFS partition of a single image (`make single`) or an AmigaOS volume image (.hdf)
+through xdftool (env XDFTOOL) and needs no report table. hfsutils: `dd if=<image> of=hfs.img bs=512 skip=96 count=8192`, `hmount hfs.img`,
 `hcopy -t ":Mac profile.txt" -`. On a Mac: the files on the HFS volume of the boot disk.
 
 Floppy research. An AmigaDOS track is MFM at 250 kbit/s on a drive turning at 300 rpm: 6250 MFM
