@@ -1,0 +1,45 @@
+# clangd (editors): the sources here are m68k code for m68k-elf-gcc (Makefile CFLAGS), so clangd parses them
+# for that target, not the host's (analysis/pitfalls.md T8, 4.12). clang has no -mpcrel,
+# -fno-tree-loop-distribute-patterns or -fno-auto-inc-dec and ignores -fno-merge-constants;
+# -fpack-struct=2 gives gcc's m68k layout (16-bit alignment of int, long and pointers: the static size
+# checks of the OS structures hold). The include paths of the Makefiles follow, relative to each file's
+# directory; the NDK paths are OS31SRC's default (Makefile). macfs/host/ is host code (cc of the host).
+If:
+  PathExclude: macfs/host/.*
+CompileFlags:
+  Add: [--target=m68k-unknown-elf, -mcpu=68040, -ffreestanding, -fno-builtin, -fno-delete-null-pointer-checks,
+        -fpack-struct=2, -Wall, -Wno-array-bounds, -DCHIPSET_AGA]
+  Remove: [-mpcrel, -fno-tree-loop-distribute-patterns, -fno-auto-inc-dec, -fno-merge-constants]
+---
+If:
+  PathMatch: gate\.c
+CompileFlags:
+  Add: [-Iout]
+---
+If:
+  PathMatch: [cart/bootmenu/.*\.c, amiga/installer\.c]
+CompileFlags:
+  Add: [-I/Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1/v40/include, -I/Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1/v40_src/include, -Wno-int-conversion, -Wno-parentheses, -Wno-pointer-sign, -Wno-unused-variable,
+        -Wno-unused-function, -Wno-incompatible-pointer-types, -Wno-return-type, -Wno-implicit-function-declaration,
+        -Wno-missing-braces]
+---
+If:
+  PathMatch: macfs/[^/]*\.c
+CompileFlags:
+  Add: [-Ilibc, -I., -Ilibhfs, '-D__KERNEL_RCSID(a,b)=']
+---
+If:
+  PathMatch: macfs/handler\.c
+CompileFlags:
+  Add: [-I/Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1/v40/include, -Wno-int-conversion, -Wno-pointer-sign, -Wno-incompatible-pointer-types]
+---
+If:
+  PathMatch: macfs/(libhfs|hfsplus)/.*
+CompileFlags:
+  Add: [-I../libc, -I.., -I., -w, '-D__KERNEL_RCSID(a,b)=']
+---
+# hwtest/cpu.c: the "f" (FPU register) asm constraint is m68k-elf-gcc's; clang's m68k target lacks it
+If:
+  PathMatch: hwtest/cpu\.c
+Diagnostics:
+  Suppress: [asm_invalid_output_constraint, asm_invalid_input_constraint]
