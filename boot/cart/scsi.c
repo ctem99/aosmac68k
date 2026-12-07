@@ -502,11 +502,10 @@ static int rw_blocks(int id, int write, u32 lba, u32 count, u8 *buf, u32 *act)
 }
 
 /* 512-byte blocks on a drive with larger logical blocks (CD-ROM 2048, magneto-optical 1024/2048/4096).
- * AmigaDOS partitions on such a drive (the install CD) have 512-byte blocks in their DosEnvec, and the
- * FastFileSystem of Kickstart 3.1 reads them a block at a time (file headers, extension blocks, directory
- * blocks, the last block of a file) and in runs of up to 72 blocks, the data blocks of one header or
- * extension block, which start at any 512-byte block (docs/devices.md "512-byte blocks on drives with
- * larger blocks": the requests and commands of an install).
+ * AmigaDOS partitions on such a drive (the install CD) have 512-byte blocks in their DosEnvec. The
+ * FastFileSystem of Kickstart 3.1 reads them mostly a block at a time and in runs of up to 72 blocks (the
+ * data blocks one file header or extension block lists), which start at any 512-byte block
+ * (docs/devices.md "512-byte blocks on drives with larger blocks": the requests and commands of an install).
  * Reads go through WIN_N windows of up to WIN_BYTES. A part of a logical block that no window holds fills
  * a window from that logical block on, in one command, and the 512-byte blocks are copied out of it. The
  * fill is one logical block (or what the request needs, up to the window) where no window ends, and twice

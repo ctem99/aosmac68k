@@ -27,6 +27,25 @@ code, boot to the CD's DH0 9 s in both. Long moves against word moves, HWProbe S
 CMD_READ 64 KB 33672 to 60478 KB/s, CMD_WRITE 36817 to 66214 KB/s, 512-byte reads 11885 to 12778 per second; on the
 host clock (a loaded host, runs alternated) CMD_READ 630-756 to 1091-1339 KB/s, CMD_WRITE 660-951 to 1087-1172 KB/s.
 
+## 512-byte blocks on drives with larger blocks
+
+The AmigaDOS partitions of the install CD have 512-byte blocks; the CD-ROM drive has 2048-byte blocks.
+macscsi.device (cart/scsi.c rw512) serves such requests through two read windows of up to 64 KB each
+(8 KB in all when 128 KB is not free). A part of a logical block that no window holds fills the window
+used longest ago from that logical block on, in one READ(10). The fill is what the request needs, at
+least one logical block, where no window ends there, and at least twice the last fill of the window that
+ends there, up to 64 KB.
+Whole logical blocks that no window holds go straight into the caller's buffer. A write to the unit, an
+HD_SCSICMD and a change of the unit's change count drop the unit's windows.
+
+Requests of the cdinstall test (tests.md "Test suite"; boot from the CD and Install DISK=0 SYSTEMS=1),
+counted at the device: 2652 reads, 2022 of one 512-byte block, 193 of 72 blocks (the data blocks one
+FastFileSystem file header lists), the rest between 2 and 70 blocks; 1976 start inside a 2048-byte
+block. Commands to the CD-ROM drive (qemu trace scsi_req_parsed), before and after the windows: READ(10)
+3493 to 797, of them one 2048-byte block 3066 to 411; bytes read 17031168 to 14651392. In qemu the
+emulated drive has no seek and almost no command time: the copy (modem port "Copying Workbench 3.1" to
+"Installed") takes 5.6-6.1 s before (five runs) and 5.1-6.1 s after (four runs).
+
 ## Disk image files
 
 `python3 -I diskimage/install.py <hdf>` (after cdfs/install.py) installs diskimage.device 52.35 (Aminet
