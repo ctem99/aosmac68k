@@ -18,7 +18,7 @@
  * - Paula: the counting loop while the four channels play by DMA, per Paula level (diag.h
  *   D_PAULA_LEVEL, set for the measurement and put back), against the same loop in silence; the time
  *   lost per output sample (diag.h D_SAMPLES).
- * - Workbench: a window drag and a drawer opening by events written to input.device (IND_WRITEEVENT
+ * - Workbench: a window drag, pointer moves without a button and a drawer opening by events written to input.device (IND_WRITEEVENT
  *   11; devices/inputevent.h: ie_Class +4, ie_SubClass +5, ie_Code +6, ie_Qualifier +8, ie_X/ie_Y or
  *   ie_EventAddress +10, ie_TimeStamp +14; IECLASS_RAWMOUSE 2, IECLASS_NEWPOINTERPOS $13 with
  *   IESUBCLASS_PIXEL 1 and struct IEPointerPixel). ICON=x,y: screen position of the volume icon whose
@@ -32,7 +32,7 @@
  *   page 0 afterwards.
  * Structure offsets (3.1 includes intuition/screens.h, intuition.h, exec/tasks.h): Screen FirstWindow
  * +4, Width +12, Height +14, ViewPort +44, RastPort +84; Window NextWindow +0, LeftEdge +4, TopEdge +6;
- * Task tc_State +15 (TS_WAIT 4). Tags: SA_Dummy and WA_Dummy = TAG_USER + 32 and + 99. */
+ * Task ln_Pri +9. Tags: SA_Dummy and WA_Dummy = TAG_USER + 32 and + 99. */
 #include "hwp.h"
 
 u32 lcx(u32 base, s32 lvo, const u32 *r);           /* rt.S: d0-d7, a0-a5 */
@@ -517,6 +517,21 @@ static void sp_wb(void)
 		if (nv < REPS) notdone(S_NOT_MEASURED, S_SPI_WB_DRAG, T(S_R_TIMEOUT));
 		else val(S_SPI_WB_DRAG, c2us(median(v, REPS)) / 32, S_SPU_US_STEP);
 		INTU(-72, [XA0] = win);
+	}
+	{
+		/* the pointer (rtg.library's soft sprite on a board screen): REPS times 64 moves of 3, 2 pixels from a
+		 * quarter of the screen's width and height on, over the backdrop, no button */
+		for (nv = 0; nv < REPS; nv++) {
+			ptr_at(scr, (int)R16(scr + 12) / 4, (int)R16(scr + 14) / 4);
+			calm(SPAN, 5 * VIA_HZ);
+			tof();
+			bz_start(&b);
+			for (k = 0; k < 64; k++) ptr_rel(3, 2, 0);
+			if (!(t = bz_quiet(&b, SPAN, 20 * VIA_HZ))) break;
+			v[nv] = t;
+		}
+		if (nv < REPS) notdone(S_NOT_MEASURED, S_SPI_WB_PTR, T(S_R_TIMEOUT));
+		else val(S_SPI_WB_PTR, c2us(median(v, REPS)) / 64, S_SPU_US_MOVE);
 	}
 	if (!O.icon_set) notdone(S_NOT_MEASURED, S_SPI_WB_OPEN1, T(S_SP_R_NOICON));
 	else {

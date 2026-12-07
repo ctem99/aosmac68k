@@ -36,6 +36,7 @@ Paula mixer, Minimum: 3083 ns per sample
 Paula mixer, Standard: 5328 ns per sample
 Paula mixer, Maximum: 6749 ns per sample
 Workbench window drag: 788 us per step
+Workbench pointer move: 213 us per move
 Workbench drawer opened, first opening: 63142 us
 Workbench drawer opened, later openings: 59079 us
 CIA-A PRA read: 6133 ns per read

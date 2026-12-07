@@ -1,5 +1,8 @@
 /* aosmac68k cartridge: shared declarations */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16; typedef int s32;
+/* code run once per cold start: gcc optimises a cold function for size (GCC manual, "Common Function
+ * Attributes", cold), which keeps the cartridge below $F4DC00 (cart/link.ld) */
+#define COLD __attribute__((cold))
 
 /* read a custom-chip cell: through the write window too, since the custom page itself traps reads
  * while a program runs on VBR 0 (chip.c custom_rmode) */
@@ -41,7 +44,8 @@ int spr_dma(int y, int on);
 u32 spr_sig(int m);
 int spr_pixels(int m, const u8 *L, int w, int x0, int res, int pw, u16 con2, u16 con4, u16 clx, u16 clx2,
                int dpf, u8 bplam, int col, u16 *px, u8 *pc, int max);
-void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2);
+void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2, int step);
+int spr_ecs_shres(int m, u8 *L, int w, int x0, u16 con2, u16 clx, int col, u16 *px, u8 *pc, int max);
 extern volatile u32 dr_lo[], dr_hi[];
 extern volatile int dr_n;
 void chip_init(void);
@@ -85,6 +89,7 @@ int vbr_whd_enter(u32 anchor);                   /* vbr.c: WHDLoad's MOVEC VBR r
 int vbr_whd_patch(u32 anchor);
 int  vecs_disp(int ipl, int bit);                /* vecs.c: INTREQ bit set up for cart.S l6_disp from another interrupt, or -1 */
 void beam_live(void);                            /* vecs.c: VPOSR/VHPOSR cells from the VIA clock now */
+void cia_live(void);                             /* vecs.c: CIA timers, ICR cells, INTREQ now (reads at IPL 6-7) */
 
 /* 68000 compatibility and CPU Options (m68k.c) */
 int  m68k_compat(u32 frame, u32 vec);

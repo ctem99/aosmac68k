@@ -713,7 +713,7 @@ u32 macser_abort(u32 base, struct ioser *io)
 
 extern const u32 macser_vectors[];
 extern const char ser_name[], ser_id[];
-u32 macser_init(void)
+COLD u32 macser_init(void)
 {
 	static const u32 baudtab[] = { 9600, 110, 300, 600, 1200, 2400, 4800, 14400, 19200, 28800, 38400, 57600 };
 	int hw = HWINFO[0] == HW_MAGIC;

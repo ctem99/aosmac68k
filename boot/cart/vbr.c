@@ -48,7 +48,8 @@
  * serial transfer, HWProbe) take one fault there, exec's clear of $0 at boot. */
 #include "vecs.h"
 
-u32 vbr_tab[1024] __attribute__((aligned(4096)));   /* 256 slots used; the whole page is write protected */
+/* vbr_tab: a page placed by cart/link.ld (outside .bss); 256 slots used, filled by vbr_init; the whole page
+ * is write protected */
 volatile u32 *vbr_w = vbr_tab;          /* writable view: vbr_tab, or its alias once the MMU is on (chip.c) */
 volatile u32 *vbr_amiga = 0;            /* the Amiga table */
 u32 vbr_init_tab[256];                  /* the Amiga table's handlers at start, then at adoption */

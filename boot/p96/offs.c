@@ -11,4 +11,6 @@ void offs(void)
 	O(CHK_CardData, BoardInfo, CardData); O(CHK_LibResSize, LibResolution, HashChain);
 	O(BI_FillRectDefault, BoardInfo, blit[BLIT_FillRect + 1]); O(BI_BlitRectDefault, BoardInfo, blit[BLIT_BlitRect + 1]);
 	O(BI_BlitPlanar2ChunkyDefault, BoardInfo, blit[BLIT_BlitPlanar2Chunky + 1]);
+	O(BI_InvertRectDefault, BoardInfo, blit[BLIT_InvertRect + 1]); O(BI_BlitTemplateDefault, BoardInfo, blit[BLIT_BlitTemplate + 1]);
+	O(BI_BlitPatternDefault, BoardInfo, blit[BLIT_BlitPattern + 1]); O(BI_BlitPlanar2DirectDefault, BoardInfo, blit[BLIT_BlitPlanar2Direct + 1]);
 }
