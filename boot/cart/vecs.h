@@ -85,6 +85,7 @@ int vbr_whd_enter(u32 anchor);                   /* vbr.c: WHDLoad's MOVEC VBR r
 int vbr_whd_patch(u32 anchor);
 int  vecs_disp(int ipl, int bit);                /* vecs.c: INTREQ bit set up for cart.S l6_disp from another interrupt, or -1 */
 void beam_live(void);                            /* vecs.c: VPOSR/VHPOSR cells from the VIA clock now */
+void cia_live(void);                             /* vecs.c: CIA timers, ICR cells, INTREQ now (reads at IPL 6-7) */
 
 /* 68000 compatibility and CPU Options (m68k.c) */
 int  m68k_compat(u32 frame, u32 vec);

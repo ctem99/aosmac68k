@@ -6,6 +6,7 @@ O     ?= ../out/p96
 RELEASE ?=
 CFLAGS += $(if $(filter 1,$(RELEASE)),-DRELEASE)
 CFLAGS += $(if $(filter 1,$(CHECK)),-DCHECK)
+CFLAGS += $(if $(filter 1,$(FAKE16)),-DFAKE16)
 
 all: $(O)/Mac.card
 
