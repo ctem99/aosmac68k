@@ -565,6 +565,7 @@ int acc_fault_c(u32 frame)
 		/* a read of the custom page on VBR 0: the beam position as it is now, the page readable
 		 * for the restarted instruction (traced; trace_c makes it invalid again) */
 		rdfaults_c++;
+		if ((F16(0) & 0x0700) >= 0x0600) cia_live();   /* no tick at IPL 6-7: CIA timers, INTREQ (vecs.c) */
 		beam_live();
 		*pte_custom = PTE_CUS_WP;
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
@@ -578,6 +579,7 @@ int acc_fault_c(u32 frame)
 		 * that covers ICR (CIA-A $BFED01, CIA-B $BFDD00) clears the flags in trace_c */
 		u32 n = ((ssw >> 5) & 3) == 0 ? 4 : ((ssw >> 5) & 3) == 2 ? 2 : 1, x;
 		ciardfaults_c++;
+		if ((F16(0) & 0x0700) >= 0x0600) cia_live();   /* no tick at IPL 6-7: the timers as they stand (vecs.c) */
 		for (x = fa; x < fa + n; x++) if ((x & 0xFFF) == (cia == 1 ? 0xD01u : 0xD00u)) cia_icr |= cia;
 		*(cia == 1 ? pte_ciaa : pte_ciab) = cia_pte_v[cia - 1];
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");

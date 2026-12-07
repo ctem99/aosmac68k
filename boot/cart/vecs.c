@@ -537,6 +537,52 @@ int vecs_disp(int ipl, int b)
 	return disp_set(b);
 }
 
+/* The virtual CIAs' timers and TODs, counted by every tick with its elapsed VIA1 T2 clocks d and
+ * PAL lines, and by cia_live between ticks. 709379 / 783360 = 0.9055594 = 59347 / 65536 (+1.3 ppm).
+ * It was 927 / 1024 (0.9052734): the virtual CIAs, and with them timer.device's E-clock based
+ * system time, ran 316 ppm slow, so the Workbench clock fell behind by about 1.1 s an hour (27 s a
+ * day). d <= 60000: d * 59347 + 65535 < 2^32. CIA-B TOD counts HSYNC (the lines), CIA-A TOD 50 Hz
+ * (783360 / 50 = 78336 / 5 VIA clocks). */
+static inline __attribute__((always_inline)) void cia_count(u32 d, u32 lines)
+{
+	u32 cdec, n;
+	cia_acc += d * 59347; cdec = cia_acc >> 16; cia_acc &= 0xffff;
+	if (cdec > 0xffff) cdec = 0xffff;
+	tick_timer(&CIAA(4), &CIAA(5), &CIAA(0xE), &ta_a, &pend_a, 0x01, (u16)cdec);
+	tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
+	tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
+	tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
+	tod_count(&tod_b, ciab_p, lines, &pend_b);
+	toda_acc += d * 5; n = toda_acc / 78336; toda_acc -= n * 78336;
+	tod_count(&tod_a, ciaa_p, n, &pend_a);
+}
+/* A CIA-page or custom-page read on VBR 0 by code at IPL 6 or 7 (chip.c acc_fault_c), where no tick
+ * comes: the CIA timers and TODs counted up to now, the ICR cells and INTREQ (PORTS, EXTER) as the
+ * tick would leave them. A program's own level 6 handler runs at IPL 6 (disp_set), and WHDLoad's
+ * kernel at 7; one that polls a timer, ICR or INTREQR for an underflow waited for ever. What it
+ * counts (live_d clocks, live_l lines since the last tick) the next tick leaves out, so the tick's
+ * own path is as it was. Flags a program's ICR read took (cia_icr_read) are dropped first, as the
+ * tick drops them, so a second read does not find them again (8520: ICR is cleared on a read). */
+static u16 live_t2;
+static u32 live_d, live_l, live_frac;
+void cia_live(void)
+{
+	u16 now = t2_now();
+	u32 d = (u16)((live_d ? live_t2 : t2_last) - now), l;
+	live_t2 = now;
+	if (d > 60000) d = 60000;
+	live_frac += d; l = live_frac / 50; live_frac -= l * 50;
+	live_d += d; live_l += l;
+	cia_count(d, l);
+	if (icr_taken_a) { pend_a &= (u8)~icr_taken_a; icr_taken_a = 0; deliv_a = 0; }
+	if (icr_taken_b) { pend_b &= (u8)~icr_taken_b; icr_taken_b = 0; deliv_b = 0; }
+	CIAA(0xD) = lastw_a = (u8)(pend_a ? (0x80 | pend_a) : 0);
+	CIAB(0xD) = lastw_b = (u8)(pend_b ? (0x80 | pend_b) : 0);
+	if (pend_a) intreq |= 0x0008;
+	if (pend_b) intreq |= 0x2000;
+	CW(0x01E) = intreq;
+}
+
 static int vecs_service1(int ipl, u32 pc, u32 fv);
 /* VPOSR LOF (bit 15): Agnus toggles it at each frame while BPLCON0 LACE (bit 2) is set (HRM
  * "Interlaced mode"). A program on VBR 0 with an interlaced display gets the alternating fields; one
@@ -601,27 +647,18 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	 * pace with the wall clock whatever the tick rate: PAL lines 15625/s (783360/15625 = 50.1 VIA
 	 * clocks per line), CIA E-clock 709379 Hz (= 0.9056 VIA clocks, 59347/65536). */
 	{
-		u32 d = via_elapsed(), lines, cdec, render = 0;
+		u32 d = via_elapsed(), lines, render = 0;
 		/* T2 is 16 bits (83.7 ms): deltas up to 60000 (76 ms) are real time. The old 25 ms clamp
 		 * dropped time whenever a tick was held off longer (e.g. a full redraw in the tick). */
 		if (d > 60000) d = 60000;                 /* clamp catch-up after a long stall */
 		t2_acc += d; lines = t2_acc / 50; t2_acc -= lines * 50;
-		/* 709379 / 783360 = 0.9055594 = 59347 / 65536 (+1.3 ppm). It was 927 / 1024 (0.9052734):
-		 * the virtual CIAs, and with them timer.device's E-clock based system time, ran 316 ppm
-		 * slow, so the Workbench clock fell behind by about 1.1 s an hour (27 s a day).
-		 * d <= 60000: d * 59347 + 65535 < 2^32. */
-		cia_acc += d * 59347; cdec = cia_acc >> 16; cia_acc &= 0xffff;
-		if (cdec > 0xffff) cdec = 0xffff;
-		tick_timer(&CIAA(4), &CIAA(5), &CIAA(0xE), &ta_a, &pend_a, 0x01, (u16)cdec);
-		tick_timer(&CIAA(6), &CIAA(7), &CIAA(0xF), &tb_a, &pend_a, 0x02, (u16)cdec);
-		tick_timer(&CIAB(4), &CIAB(5), &CIAB(0xE), &ta_b, &pend_b, 0x01, (u16)cdec);
-		tick_timer(&CIAB(6), &CIAB(7), &CIAB(0xF), &tb_b, &pend_b, 0x02, (u16)cdec);
-		tod_count(&tod_b, ciab_p, lines, &pend_b);           /* CIA-B TOD counts HSYNC */
-		toda_acc += d * 5;                                   /* 783360 / 50 = 78336 / 5 VIA clocks per tick */
 		{
-			u32 n = toda_acc / 78336;
-			toda_acc -= n * 78336;
-			tod_count(&tod_a, ciaa_p, n, &pend_a);
+			u32 dc = d, lc = lines;
+			if (live_d) {                                    /* cia_live counted part of it already */
+				dc = d > live_d ? d - live_d : 0; lc = lines > live_l ? lines - live_l : 0;
+				live_d = live_l = live_frac = 0;
+			}
+			cia_count(dc, lc);                               /* CIA timers and TODs */
 		}
 		audio_tick(d);                                       /* Paula (paula.c): manual-mode words on the wall clock */
 		if (dev_tick) dev_tick(d);                           /* Mac-native devices (cart/devices/): periodic work, IPL 6 */

@@ -64,9 +64,18 @@ table", at address 0 as on a 68000.
   that tick over its own fault frame and overran the mixer's 148 bytes (qemu "DOUBLE MMU FAULT" in 2
   of 8 runs). So a program's own level 6 handler on VBR 0 runs at IPL 6 (vecs.c disp_set), where the
   tick cannot nest: 20 of 20 runs reach the first level. On VBR 0 a custom-page read moves the beam
-  (beam_live), so a raster wait in such a handler ends; the virtual CIA timers count only in the
-  tick, so a handler that polls a CIA timer for its underflow would wait for ever. On vbr_tab the
-  level stays at 5: there the custom page's cells change only in the tick.
+  (beam_live), so a raster wait in such a handler ends; a CIA-page or custom-page read at IPL 6 or 7
+  also counts the CIA timers and TODs up to now and sets ICR and INTREQ as the tick would (vecs.c
+  cia_live, on a T2 time base of their own), so a handler, or WHDLoad's kernel at IPL 7, that polls
+  a timer, ICR or INTREQR for an underflow sees it. On vbr_tab the level stays at 5: there the
+  custom page's cells change only in the tick.
+- Turrican 3's WHDLoad requester "Line 1111 Emulator at $4" is the game's own race: its main loop
+  tests the per-frame routine pointer at $7BE2 ($AEA tst.l), loads it again two instructions later
+  ($AF4 movea.l, $AF8 jsr (a0)), and its level 6 handler can change the intro state in between
+  ($FD6 calls $BC2; state $C14 has no per-frame routine, $7BE2 0). The jump to 0 runs the ORI there
+  and stops at the $F000 word at 4. Seen only with a gdb client stopping qemu at every interrupt
+  taken before acc_fault's first instruction (3 of 97 runs, with and without the IPL 6 change), in
+  none of 85 runs without it.
 - Limits: a handler entered through a frame a program builds by hand for a 68000 (6 bytes, then RTE)
   fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
   installed through vbr_tab, loops.
