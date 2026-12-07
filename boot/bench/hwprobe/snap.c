@@ -392,6 +392,16 @@ s32 scratch_rw(int write, u32 n, u8 *buf, u32 *lba)
 	return r;
 }
 
+/* the scratch area (report table [6], [7]) on the boot disk (HWINFO[16]): 0, or the reason it is not known */
+const char *scratch_area(u32 *lba, u32 *n)
+{
+	*lba = *n = 0;
+	if (tab_load()) { bd_close(); return tab_reason; }
+	*lba = tab[6]; *n = tab[7];
+	bd_close();
+	return *lba && *n ? 0 : T(S_PD_R_NOSCR);
+}
+
 /* ---- PROFILE ALWAYS|KEY: the report table's flag (stage 2 s2prof.c) ---- */
 void cmd_profile(const char *arg)
 {

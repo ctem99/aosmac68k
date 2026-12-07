@@ -59,7 +59,10 @@ Probe sets:
 | `SPEED [TICK] [WRITES] [RENDER] [MACCARD] [SCSI] [PAULA] [WORKBENCH] [VBR0] [FORMS] [BLITTER] [CPU] [UNIT=id] [ICON=x,y] [WRITE] [FORCE]` | the costs of the extension's chip set emulation and of the Mac drivers, the write forms, the blitter, exceptions, flushes and VIA accesses ("Speed set"), into S:Probe/Speed.txt | screens and windows opened and closed; Paula level set per measurement and restored; caches off for some measurements and restored; the write forms' cells and page 0's vectors 252-255 written and restored; `WRITE`: SCSI writes to unit `UNIT=`; `FORCE`: the write forms a 68040 does not survive before P1a; VBR 0 last |
 | `DAFB` | the DAFB and Swatch registers as found, decoded; the current line; the three Swatch interrupts (assertion, clear address, period); colour registers, page mode and the block write map on a saved VRAM area; VRAM timing with page mode off and on; the CLUT read, compared and written back without NOP ("DAFB set") | at IPL 7, each part put back: VRAM test area, colour registers, page mode, block write, interrupt mask, cursor and animation lines; CLUT rewritten with the values read, only when they are the palette in use |
 | `DISPLAY50 [SECS=n]` | the opt-in 50 Hz trial: 512 active lines at 50 Hz with the running line timing, into S:Probe/Display50.txt ("DAFB set"); not part of ALL | Swatch VHLINE, VSYNC, VFP, VFPEQ; put back at once when the frame period does not become 20 ms, else after n seconds (10) unless Return confirms; a confirmed timing stays until the next restart |
-| `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, SERIAL, ADB, SCSI, DAYNA, FLOPPY, CACHE, DAFB, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
+| `PDMA [UNIT=id] [SIZE=KB] [WRITE]` | the blind transfers of macscsi.device against polled reads ("PDMA, EASC and NMI sets"): SIZE KB (2048) read in commands of 1-128 blocks over the whole drive (the boot disk, or `UNIT=`: a disk, CD-ROM or optical drive of 512, 1024 or 2048-byte blocks), each polled, blind into a long-aligned buffer and into one at 2 mod 4, compared; READ(10) past the last block, TEST UNIT READY and a compared read after it; with `WRITE` also a WRITE(10) past the end and patterns written to the scratch area (long and word moves in turn, SIZE KB at least two passes), read back polled and blind, compared; KB/s and the longest command per kind | `WRITE`: the scratch area |
+| `EASC` | the sound chip ("PDMA, EASC and NMI sets"): registers as found; the rate per time increment (as found, `$2000`, `$4000`, `$8000`, `$812F`, `$C000`, `$E000`, `$FFFF`) from FIFO B's refills and from the read pointer; six pan steps of a 440 Hz tone (1 s each, to listen to); record at 11 and 22 kHz (A's write pointer, the status bits, 512 samples), record with a tone on FIFO B | tones; at IPL 5 with the extension's mixer held; `$80A`, increments, scales and FIFO control put back |
+| `NMI [SECS=n]` | the level 7 interrupt ("PDMA, EASC and NMI sets"): a counting handler in slot 31 of the Amiga table for a window of n seconds (15) for the interrupt button, then one for Command-Power: entries per window against the extension's count, bursts with the time the level was taken again; not part of ALL | slot 31 of the Amiga table during the windows, put back |
+| `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, EASC, SERIAL, ADB, SCSI, PDMA, DAYNA, FLOPPY, CACHE, DAFB, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
 
 Switches: `WRITE` (monitor writes, Toolbox settings, file write test, PROFILE), `FORCE` (Toolbox commands
 without page `$31`), `TO=<file>`, `QUIET`, `UNIT=<id>`, `SIZE=<KB>`, `SECS=<n>`, `CYL=<n>`, `HEAD=<n>`, `MODE=<n>`, `TRACKS`;
@@ -152,6 +155,55 @@ period (bit 0, else bit 2), sets VHLINE to the even value nearest VHLINE x 20 ms
 registers go back at once; else the Shell asks for Return within n seconds (10) and puts them back without
 it. The 50 Hz timing of analysis/possibilities.md BN3 route 2 at VGA's 31.47 kHz is VHLINE 1258-1260; in qemu,
 which takes no Swatch timing, the registers go back at once.
+
+### PDMA, EASC and NMI sets
+
+`HWProbe PDMA`, `HWProbe EASC` and `HWProbe NMI` (bench/hwprobe/pdma.c, easc.c, nmi.c; analysis/gap-plan.md H4)
+answer pitfalls.md R3 and analysis/possibilities.md section 5 questions 7 and 8 on the real Quadra; in qemu they
+check the function only.
+
+PDMA: macscsi.device moves the blocks of a READ or WRITE whose `scsi_Length` is exactly the blocks named by
+blind transfer through the pseudo-DMA port (cart/scsi.c blind_cdb, esp_blind: long moves for a long-aligned
+buffer, word moves otherwise); any other HD_SCSICMD moves polled, a byte per Transfer Information command, so a
+READ(10) with `scsi_Length` 2 bytes longer reads the same blocks without the port. The set compares the two blind
+reads with the polled one over SIZE KB spread across the drive, writes patterns to the scratch area with
+`WRITE` (the only blocks a HWProbe write test writes), and sends commands past the last block, which the target
+ends before the data phase. A data phase that ends inside a 512-byte block (pitfalls.md H1, a bus error in the
+port loop until P2) is not something a BlueSCSI target can be made to do: firmware v2026.08.17 sends data in whole
+sectors (src/BlueSCSI_disk.cpp diskDataIn_callback: "Macintosh SCSI driver can get confused if pauses occur in
+middle of a sector"), rejects a READ past the end before the data phase, and ends a READ inside its data phase only
+on an SD card read failure, at a multiple of 32 KB (start_dataInTransfer, half of its 64 KB buffer). Its
+`[SCSI] DataPhaseDelay` (microseconds, at most 65535) delays the start of every data phase and `PhaseChangeDelay`
+every phase change (lib/BlueSCSI_platform_RP2MCU/scsiPhy.cpp): a slow target at block boundaries, which the
+per-command times show. qemu: blind 5.2-6.1 MB/s with long moves, 3.3-3.6 MB/s with word moves, polled 0.31 MB/s,
+no byte different; READ(10) past the end: status 2, sense key 5, ASC `$21`.
+
+EASC: registers from the [EASC] memory map (bitsavers mess/Enhanced_Apple_Sound_Chip_EASC.html) and NetBSD
+ascreg.h; the order of writes and the values as found from Apple's FinishBatmanInit (System 7.1 SndPrimitives.a
+lines 704-735: scale A `$7F`/`$00`, B `$00`/`$7F`, interrupt control 1 = masked, `$80A` = 2, FIFO control
+0 then `$80` around the increment `$812F`). Each step runs at IPL 5 under Forbid with the extension's mixer held
+and puts back what it found. Rate: FIFO B refilled by 256 bytes whenever `$804` bit 2 shows it less than half
+full; bytes a second between the first and the last refill, and the read pointer's movement; the line also gives
+44100 x increment / 65536, the inference to be confirmed (BN7: does `$FFFF` take a 44.1 kHz feed). Pan: six steps
+of 1 s, a tone on FIFO A with A's scales left only, right only, both full, both `$40`, then on FIFO B left only
+and right only; the listener notes where each step sounds. Record (`$80A` bit 0, bit 1 = 22 kHz): A's write
+pointer over the first 40 ms after a clear (1024 samples last 46 ms at 22 kHz), the status bits per 1 ms, 512
+bytes read from FIFO A (minimum, maximum, mean, distinct values); then record at 22 kHz with a tone on FIFO B
+(both rates). On version `$BB` the byte at `$1000` (NetBSD's record address there) is read too. qemu takes 22257
+bytes a second whatever the increment (single steps vary with the host audio timer), keeps the `+$F00`
+registers as written (the pointers do not move: "did not move"), has no record path.
+
+NMI: the set reads the Amiga table's address from the extension (diag.h D_VBR_AMIGA: address 0, or the table a
+program moved VBR to, e.g. 68040.library), puts a handler into slot 31 (level 7 autovector) that counts its
+entries and adds the VIA1 timer 2 time between entries that followed each other without a pass of the main
+loop, and puts the previous value back at the end. Window 1 asks for the interrupt button, window 2 for
+Command-Power (n seconds each, 15). Per window: entries, the extension's own level 7 count (CART "Unexpected
+interrupts by level" [7]), and bursts (entries less than 50 ms apart): the M68040 takes level 7 on each
+transition to 7 and again whenever the mask drops from 7 while the request stays at 7 (M68040 UM 8.2.9), so a
+button that holds the level while pressed gives a burst whose length is the time held, a pulse gives one
+entry. The E-clock and the extension's tick stand still during a burst. qemu's monitor command `nmi` holds the
+level 100 ms of qemu's clock; the burst of entries delays its release (about 6-8 s of timer 2 and 45000
+entries in the test).
 
 ## Machine reports
 

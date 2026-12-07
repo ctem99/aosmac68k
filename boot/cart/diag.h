@@ -90,6 +90,9 @@ enum dx_id {
 	/* chip.c: trapped writes into page 0; vecs.c: interrupts per Mac level that no source of the extension claimed
 	 * (index 0: the spurious interrupt, vector 24; 7: the level 7 autovector, passed on to the Amiga table) */
 	D_LOWFAULTS, D_IRQ_UNEXP,
+	/* vbr.c: the Amiga table (vbr_amiga: 0, or the table a program moved VBR to; HWProbe NMI puts its level 7
+	 * handler into slot 31 there) */
+	D_VBR_AMIGA,
 	D_COUNT
 };
 
