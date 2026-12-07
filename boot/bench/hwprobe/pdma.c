@@ -13,7 +13,8 @@
  *   blind transfer with the other move width, compared.
  * - Commands that end before their data: READ(10) (and with WRITE a WRITE(10)) past the last block, the
  *   following TEST UNIT READY and a compared read.
- * A data phase that ends inside a 512-byte block (pitfalls.md H1: a bus error in the port loop, until P2) cannot be
+ * - The bus errors in the port loops during the set, resumed by the fix-up table (diag.h D_FIX_TEA; cart.S fix_tab, P2).
+ * A data phase that ends inside a 512-byte block (pitfalls.md H1: a bus error in the port loop) cannot be
  * made with a BlueSCSI target: firmware v2026.08.17 sends data in whole sectors (src/BlueSCSI_disk.cpp
  * diskDataIn_callback, "Macintosh SCSI driver can get confused if pauses occur in middle of a sector"), rejects a
  * READ past the end before the data phase, and ends a READ inside its data phase only on an SD card read failure,
@@ -186,6 +187,7 @@ void set_pdma(void)
 	char ven[10], prod[18], rev[6];
 	int type;
 	s32 e;
+	u32 tea0 = dx_find(D_FIX_TEA) ? dx_get(D_FIX_TEA, 0) : 0;
 	head(S_PD_TITLE);
 	eclock(&freq);
 	if (!mem) { notdone(S_NOT_RUN, S_PD_O_READ, T(S_R_NOMEM)); return; }
@@ -212,4 +214,6 @@ void set_pdma(void)
 	bsz = 512;                                          /* the scratch area: the boot disk's 512-byte blocks */
 	if (!brk()) pd_write(boot, A, W, R);
 	FreeMem((u32)mem, 4 * BUFN);
+	if (dx_find(D_FIX_TEA)) P(S_PD_TEA, dx_get(D_FIX_TEA, 0) - tea0);
+	else notdone(S_NOT_RUN, S_PD_O_TEA, T(S_R_NODIAG));
 }

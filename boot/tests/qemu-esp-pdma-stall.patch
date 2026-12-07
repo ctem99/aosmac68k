@@ -1,0 +1,244 @@
+qemu 11.1.2 (hw/scsi/esp.c, include/hw/scsi/esp.h, target/m68k/op_helper.c): pseudo-DMA stalls with bus
+errors, for the test of macscsi.device's bus error fix-up (aosmac68k analysis/gap-plan.md P2; tests/run.py
+test pdmafault). Property pdma-stall of sysbus-esp (bytes, default 0 = off; -global sysbus-esp.pdma-stall=N):
+after every N bytes of pseudo-DMA data the 53C96 stops filling its FIFO from the target (data in) or emptying
+it to the target (data out) for pdma-stall-us microseconds of the virtual clock (default 2000), as a target
+that pauses inside a block does. While pdma-stall is set, a pseudo-DMA access the FIFO cannot serve (data in:
+fewer bytes than the access; data out: fewer than 2 bytes free after it, where the chip drops DREQ) ends in a
+bus error (MEMTX_DECODE_ERROR, so the 68040 SSW has ATC = 0) and moves nothing, as the Quadra's port does when
+the chip has no data or no room within its timeout (NetBSD sys/arch/mac68k/obio/esp.c, the comment before
+esp_quick_dma_go). Long accesses are taken whole (impl.max_access_size 4, two word steps as before), so a bus
+error leaves the FIFO as it was. With pdma-stall 0 the device behaves as stock qemu.
+m68k_cpu_transaction_failed: stock qemu ORs the bus error's bits into the SSW of the previous access fault, so
+an ATC fault before it left ATC (and RW) set and the bus error read as an ATC fault; the SSW now starts from 0.
+Apply with patch -p1.
+
+diff -ru a/hw/scsi/esp.c b/hw/scsi/esp.c
+--- a/hw/scsi/esp.c	2026-12-07 21:15:57
++++ b/hw/scsi/esp.c	2026-12-07 21:33:06
+@@ -32,6 +32,8 @@
+ #include "trace.h"
+ #include "qemu/log.h"
+ #include "qemu/module.h"
++#include "qemu/timer.h"
++#include "hw/core/qdev-properties.h"
+ 
+ /*
+  * On Sparc32, this is the ESP (NCR53C90) part of chip STP2000 (Master I/O),
+@@ -1497,12 +1499,62 @@
+     .valid.accepts = esp_mem_accepts,
+ };
+ 
+-static void sysbus_esp_pdma_write(void *opaque, hwaddr addr,
+-                                  uint64_t val, unsigned int size)
++/*
++ * Pseudo-DMA stalls (property pdma-stall, bytes; 0 = off): after every pdma-stall bytes of
++ * pseudo-DMA data the chip stops filling its FIFO from the target (data in) or emptying it to the
++ * target (data out) for pdma-stall-us microseconds of the virtual clock, as a target that pauses
++ * inside a block does. While pdma-stall is set, an access the FIFO cannot serve (data in: fewer
++ * bytes than the access; data out: fewer than 2 bytes free after it, where the chip drops DREQ)
++ * ends in a bus error and moves nothing, as the Quadra's pseudo-DMA port does when the chip has no
++ * data or no room within its timeout (NetBSD sys/arch/mac68k/obio/esp.c, the comment before
++ * esp_quick_dma_go; Linux drivers/scsi/mac_esp.c fixes the move loop up with __ex_table).
++ * Long accesses are taken whole, so that a bus error leaves the FIFO as it was.
++ */
++static void sysbus_esp_pdma_unstall(void *opaque)
+ {
+     SysBusESPState *sysbus = opaque;
+     ESPState *s = ESP(&sysbus->esp);
+ 
++    sysbus->pdma_stalled = false;
++    if (s->dma) {
++        esp_do_dma(s);
++        /*
++         * Data out: the FIFO filled during the stall can hold more than the rest of the SCSI
++         * layer's buffer; esp_do_dma asks for the next buffer only once the FIFO is nearly
++         * empty, so it is asked for here (esp_transfer_data empties the FIFO into it).
++         */
++        if (esp_get_phase(s) == STAT_DO && s->current_req && s->async_len == 0 &&
++            fifo8_num_used(&s->fifo) >= 2) {
++            scsi_req_continue(s->current_req);
++        }
++    }
++}
++
++static void sysbus_esp_pdma_count(SysBusESPState *sysbus, unsigned int size)
++{
++    if (!sysbus->pdma_stall || sysbus->pdma_stalled) {
++        return;
++    }
++    sysbus->pdma_count += size;
++    if (sysbus->pdma_count >= sysbus->pdma_stall) {
++        sysbus->pdma_count -= sysbus->pdma_stall;
++        sysbus->pdma_stalled = true;
++        timer_mod(sysbus->pdma_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++                  (int64_t)sysbus->pdma_stall_us * 1000);
++    }
++}
++
++static MemTxResult sysbus_esp_pdma_write(void *opaque, hwaddr addr,
++                                         uint64_t val, unsigned int size,
++                                         MemTxAttrs attrs)
++{
++    SysBusESPState *sysbus = opaque;
++    ESPState *s = ESP(&sysbus->esp);
++
++    if (sysbus->pdma_stall && fifo8_num_free(&s->fifo) < size + 2) {
++        return MEMTX_DECODE_ERROR;
++    }
++
+     trace_esp_pdma_write(size);
+ 
+     switch (size) {
+@@ -1513,17 +1565,36 @@
+         esp_pdma_write(s, val >> 8);
+         esp_pdma_write(s, val);
+         break;
++    case 4:
++        /* as two word accesses */
++        esp_pdma_write(s, val >> 24);
++        esp_pdma_write(s, val >> 16);
++        if (!sysbus->pdma_stalled) {
++            esp_do_dma(s);
++        }
++        esp_pdma_write(s, val >> 8);
++        esp_pdma_write(s, val);
++        break;
+     }
+-    esp_do_dma(s);
++    sysbus_esp_pdma_count(sysbus, size);
++    if (!sysbus->pdma_stalled) {
++        esp_do_dma(s);
++    }
++    return MEMTX_OK;
+ }
+ 
+-static uint64_t sysbus_esp_pdma_read(void *opaque, hwaddr addr,
+-                                     unsigned int size)
++static MemTxResult sysbus_esp_pdma_read(void *opaque, hwaddr addr,
++                                        uint64_t *data, unsigned int size,
++                                        MemTxAttrs attrs)
+ {
+     SysBusESPState *sysbus = opaque;
+     ESPState *s = ESP(&sysbus->esp);
+     uint64_t val = 0;
+ 
++    if (sysbus->pdma_stall && fifo8_num_used(&s->fifo) < size) {
++        return MEMTX_DECODE_ERROR;
++    }
++
+     trace_esp_pdma_read(size);
+ 
+     switch (size) {
+@@ -1534,9 +1605,23 @@
+         val = esp_pdma_read(s);
+         val = (val << 8) | esp_pdma_read(s);
+         break;
++    case 4:
++        /* as two word accesses */
++        val = esp_pdma_read(s);
++        val = (val << 8) | esp_pdma_read(s);
++        if (!sysbus->pdma_stalled) {
++            esp_do_dma(s);
++        }
++        val = (val << 8) | esp_pdma_read(s);
++        val = (val << 8) | esp_pdma_read(s);
++        break;
+     }
+-    esp_do_dma(s);
+-    return val;
++    sysbus_esp_pdma_count(sysbus, size);
++    if (!sysbus->pdma_stalled) {
++        esp_do_dma(s);
++    }
++    *data = val;
++    return MEMTX_OK;
+ }
+ 
+ static void *esp_load_request(QEMUFile *f, SCSIRequest *req)
+@@ -1549,13 +1634,13 @@
+ }
+ 
+ static const MemoryRegionOps sysbus_esp_pdma_ops = {
+-    .read = sysbus_esp_pdma_read,
+-    .write = sysbus_esp_pdma_write,
++    .read_with_attrs = sysbus_esp_pdma_read,
++    .write_with_attrs = sysbus_esp_pdma_write,
+     .endianness = DEVICE_NATIVE_ENDIAN,
+     .valid.min_access_size = 1,
+     .valid.max_access_size = 4,
+     .impl.min_access_size = 1,
+-    .impl.max_access_size = 2,
++    .impl.max_access_size = 4,
+ };
+ 
+ static const struct SCSIBusInfo esp_scsi_info = {
+@@ -1608,6 +1693,9 @@
+ 
+     qdev_init_gpio_in(dev, sysbus_esp_gpio_demux, 2);
+ 
++    sysbus->pdma_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
++                                      sysbus_esp_pdma_unstall, sysbus);
++
+     scsi_bus_init(&s->bus, sizeof(s->bus), dev, &esp_scsi_info);
+ }
+ 
+@@ -1617,6 +1705,11 @@
+     ESPState *s = ESP(&sysbus->esp);
+ 
+     esp_hard_reset(s);
++    sysbus->pdma_count = 0;
++    sysbus->pdma_stalled = false;
++    if (sysbus->pdma_timer) {
++        timer_del(sysbus->pdma_timer);
++    }
+ }
+ 
+ static void sysbus_esp_init(Object *obj)
+@@ -1638,11 +1731,17 @@
+     }
+ };
+ 
++static const Property sysbus_esp_properties[] = {
++    DEFINE_PROP_UINT32("pdma-stall", SysBusESPState, pdma_stall, 0),
++    DEFINE_PROP_UINT32("pdma-stall-us", SysBusESPState, pdma_stall_us, 2000),
++};
++
+ static void sysbus_esp_class_init(ObjectClass *klass, const void *data)
+ {
+     DeviceClass *dc = DEVICE_CLASS(klass);
+ 
+     dc->realize = sysbus_esp_realize;
++    device_class_set_props(dc, sysbus_esp_properties);
+     device_class_set_legacy_reset(dc, sysbus_esp_hard_reset);
+     dc->vmsd = &vmstate_sysbus_esp_scsi;
+     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
+diff -ru a/include/hw/scsi/esp.h b/include/hw/scsi/esp.h
+--- a/include/hw/scsi/esp.h	2026-12-07 21:15:57
++++ b/include/hw/scsi/esp.h	2026-12-07 21:15:57
+@@ -83,6 +83,13 @@
+     MemoryRegion pdma;
+     uint32_t it_shift;
+     ESPState esp;
++
++    /* pseudo-DMA stalls (aosmac68k tests/qemu-esp-pdma-stall.patch) */
++    uint32_t pdma_stall;        /* bytes of pseudo-DMA data between stalls; 0: none */
++    uint32_t pdma_stall_us;     /* length of a stall */
++    uint32_t pdma_count;        /* bytes since the last stall */
++    bool pdma_stalled;
++    QEMUTimer *pdma_timer;
+ };
+ 
+ #define ESP_TCLO   0x0
+diff -ru a/target/m68k/op_helper.c b/target/m68k/op_helper.c
+--- a/target/m68k/op_helper.c	2026-12-07 21:15:57
++++ b/target/m68k/op_helper.c	2026-12-07 21:15:57
+@@ -473,6 +473,8 @@
+ 
+     if (m68k_feature(env, M68K_FEATURE_M68040)) {
+         env->mmu.mmusr = 0;
++        /* the SSW of this fault alone: ATC and RW of an earlier fault do not stay set */
++        env->mmu.ssw = 0;
+ 
+         /*
+          * According to the MC68040 users manual the ATC bit of the SSW is

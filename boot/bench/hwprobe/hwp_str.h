@@ -1688,6 +1688,8 @@ enum {
 	S_FP_H_WITH, S_FP_O_WITH, S_FP_R_NOLIB, S_FP_RES, S_FP_EQ, S_FP_ULP,
 	S_FP_DIFF, S_FP_O_VEC, S_FP_H_WITHOUT, S_FP_TRAP, S_FP_NOTRAP, S_FP_SUM,
 	S_FP_BACK, S_FP_CHECK, S_FP_TRAPPED, S_FP_NOTTRAPPED,
+	/* pdma.c, P2: bus errors in the port loops resumed (diag.h D_FIX_TEA) */
+	S_DX_FIX_TEA, S_PD_TEA, S_PD_O_TEA,
 	S__COUNT
 };
 extern const char *const str_tab[S__COUNT];

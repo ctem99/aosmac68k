@@ -170,15 +170,18 @@ buffer, word moves otherwise); any other HD_SCSICMD moves polled, a byte per Tra
 READ(10) with `scsi_Length` 2 bytes longer reads the same blocks without the port. The set compares the two blind
 reads with the polled one over SIZE KB spread across the drive, writes patterns to the scratch area with
 `WRITE` (the only blocks a HWProbe write test writes), and sends commands past the last block, which the target
-ends before the data phase. A data phase that ends inside a 512-byte block (pitfalls.md H1, a bus error in the
-port loop until P2) is not something a BlueSCSI target can be made to do: firmware v2026.08.17 sends data in whole
+ends before the data phase. Its last line counts the bus errors in the port loops during the set that the fix-up
+table resumed (diag.h D_FIX_TEA; cart.S fix_tab, chip.c fix_fault: P2): a target pausing inside a 512-byte block
+longer than the port waits. A data phase that ends inside a 512-byte block (pitfalls.md H1) is not something a
+BlueSCSI target can be made to do: firmware v2026.08.17 sends data in whole
 sectors (src/BlueSCSI_disk.cpp diskDataIn_callback: "Macintosh SCSI driver can get confused if pauses occur in
 middle of a sector"), rejects a READ past the end before the data phase, and ends a READ inside its data phase only
 on an SD card read failure, at a multiple of 32 KB (start_dataInTransfer, half of its 64 KB buffer). Its
 `[SCSI] DataPhaseDelay` (microseconds, at most 65535) delays the start of every data phase and `PhaseChangeDelay`
 every phase change (lib/BlueSCSI_platform_RP2MCU/scsiPhy.cpp): a slow target at block boundaries, which the
 per-command times show. qemu: blind 5.2-6.1 MB/s with long moves, 3.3-3.6 MB/s with word moves, polled 0.31 MB/s,
-no byte different; READ(10) past the end: status 2, sense key 5, ASC `$21`.
+no byte different; READ(10) past the end: status 2, sense key 5, ASC `$21`; no bus error, except with the stalls of
+tests/qemu-esp-pdma-stall.patch (test pdmafault).
 
 EASC: registers from the [EASC] memory map (bitsavers mess/Enhanced_Apple_Sound_Chip_EASC.html) and NetBSD
 ascreg.h; the order of writes and the values as found from Apple's FinishBatmanInit (System 7.1 SndPrimitives.a

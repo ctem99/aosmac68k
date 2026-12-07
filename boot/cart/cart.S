@@ -457,6 +457,69 @@ acc_fault:
 1:	move.l	acc_orig, -(%sp)
 	rts
 
+/* Bus errors that code expects (analysis/pitfalls.md 4.2; Linux __ex_table): fix_tab lists {first, end, resume}:
+ * a bus error (TEA, SSW ATC = 0) whose stacked PC lies in [first, end) resumes at resume, with the registers as
+ * they were at the fault (chip.c fix_fault, which counts it in fix_tea_c). The stacked PC of a read fault is the
+ * reading instruction, which has changed no register (RTE would restart it; a read of a serialized page is aborted
+ * only by a bus error on that read, M68040 UM 7.7); that of a write fault is the instruction executing when the
+ * bus error came, a later one (UM 8.2.1), so a range with writes to a device ends with a NOP, which waits for every
+ * pending bus cycle (UM 7.7). Terminated by 0.
+ *
+ * Pseudo-DMA moves of scsi.c esp_blind through the 53C96's port at $50F10100 (Quadra 800: Linux
+ * drivers/scsi/mac_esp.c; qemu hw/m68k/q800.c ESP_PDMA). The port answers with a bus error when the chip has no
+ * data (read) or no room (write) within the bus timeout (NetBSD sys/arch/mac68k/obio/esp.c, the comment before
+ * esp_quick_dma_go): a target that pauses or changes phase inside a 512-byte block.
+ * u8 *pdma_in_l(u8 *dst, u32 n), pdma_in_w: n bytes (a multiple of 4, of 2) from the port into dst by long, word
+ * moves; return dst + the bytes moved, all n or those read before the faulted read (a0 as it was before it, as
+ * Linux mac_esp.c MAC_ESP_PDMA_LOOP counts them).
+ * pdma_out_l(const u8 *src, u32 n), pdma_out_w: n bytes from src to the port; after a bus error the bytes the chip
+ * took are its transfer counter's (esp_blind, as mac_esp_send_pdma_cmd does after the FIFO has emptied). */
+	.globl	pdma_in_l, pdma_in_w, pdma_out_l, pdma_out_w, fix_tab
+	.macro	PDMA_X8 insn
+	\insn
+	\insn
+	\insn
+	\insn
+	\insn
+	\insn
+	\insn
+	\insn
+	.endm
+	.macro	PDMA_FN name, sh, insn, sync
+\name:
+	move.l	4(%sp), %a0
+	move.l	8(%sp), %d0
+	lea	0x50F10100, %a1
+	lsr.l	#\sh, %d0			/* moves */
+	moveq	#7, %d1
+	and.l	%d0, %d1			/* single moves after the groups */
+	lsr.l	#3, %d0				/* groups of 8 */
+	bra.s	2f
+\name\()_first:
+1:	PDMA_X8	"\insn"
+2:	dbra	%d0, 1b
+	bra.s	4f
+3:	\insn
+4:	dbra	%d1, 3b
+	.ifnb	\sync
+	\sync
+	.endif
+\name\()_end:
+	move.l	%a0, %d0
+	rts
+	.endm
+	PDMA_FN	pdma_in_l, 2, "move.l (%a1), (%a0)+"
+	PDMA_FN	pdma_in_w, 1, "move.w (%a1), (%a0)+"
+	PDMA_FN	pdma_out_l, 2, "move.l (%a0)+, (%a1)", nop
+	PDMA_FN	pdma_out_w, 1, "move.w (%a0)+, (%a1)", nop
+	.even
+fix_tab:
+	.long	pdma_in_l_first, pdma_in_l_end, pdma_in_l_end
+	.long	pdma_in_w_first, pdma_in_w_end, pdma_in_w_end
+	.long	pdma_out_l_first, pdma_out_l_end, pdma_out_l_end
+	.long	pdma_out_w_first, pdma_out_w_end, pdma_out_w_end
+	.long	0
+
 /* trace (vector 9): end of a traced write to the custom page or a CIA page (IPL 7 as above) */
 	.globl	trace_hook, trace_orig
 trace_hook:

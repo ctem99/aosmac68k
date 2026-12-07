@@ -93,6 +93,8 @@ enum dx_id {
 	/* vbr.c: the Amiga table (vbr_amiga: 0, or the table a program moved VBR to; HWProbe NMI puts its level 7
 	 * handler into slot 31 there) */
 	D_VBR_AMIGA,
+	/* chip.c: bus errors resumed by the fix-up table (cart.S fix_tab: the pseudo-DMA moves of scsi.c esp_blind) */
+	D_FIX_TEA,
 	D_COUNT
 };
 

@@ -1954,6 +1954,9 @@ const char *const str_tab[S__COUNT] = {
 	[S_FP_CHECK] = "Handler check, the F-line word $F800 (no coprocessor 4): %s, frame format %u, vector offset $%03X, stacked PC = the word + %u, FSAVE $%08X (%s); FPU registers kept: %s\n",
 	[S_FP_TRAPPED] = "trapped",
 	[S_FP_NOTTRAPPED] = "not trapped",
+	[S_DX_FIX_TEA] = "Bus errors resumed (fix-up table)",
+	[S_PD_TEA] = "Bus errors in the port loops during the set, resumed by the fix-up table (cart.S fix_tab): %u\n",
+	[S_PD_O_TEA] = "bus error count",
 	[S_D5_NOCON] = "No interactive console to confirm from: shown for %u s, then the previous timing back; frame period %u us (%q Hz)\n",
 };
 
@@ -2143,6 +2146,7 @@ const unsigned short dx_label[D_COUNT] = {
 	[D_RND_COPCLK] = S_DX_RND_COPCLK, [D_RND_LINECLK] = S_DX_RND_LINECLK, [D_RND_BANDROWS] = S_DX_RND_BANDROWS,
 	[D_RND_BANDCLK] = S_DX_RND_BANDCLK, [D_RND_SPRLINES] = S_DX_RND_SPRLINES,
 	[D_LOWFAULTS] = S_DX_LOWFAULTS, [D_IRQ_UNEXP] = S_DX_IRQ_UNEXP, [D_VBR_AMIGA] = S_DX_VBR_AMIGA,
+	[D_FIX_TEA] = S_DX_FIX_TEA,
 };
 
 /* custom register names by offset / 2 (hardware/custom.h) */
