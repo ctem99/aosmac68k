@@ -14,8 +14,14 @@
  * (the access fault frame, format 7, 60 bytes; cart.S ISTACKM keeps the handler's registers off that
  * stack). Then at IPL 5, CIA-B timer B one-shot with latch $40 (CIA-B's ICR mask has TB off): ICR
  * read until TB shows, then read once more: an 8520 clears ICR when it is read (chip.c, CIA pages on
- * VBR 0), so TB is gone. CRB gets its value back. Last, at task level: SERPER written, then 50
- * frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
+ * VBR 0), so TB is gone. CRB gets its value back. Then a level 6 handler written at $78 on VBR 0
+ * (vbr.c: the Amiga view of the guarded slot), CIA-B timer B one-shot with TB on in the ICR mask and
+ * INTENA EXTER on, IPL 0 until the handler ran: it is entered as an autovector (vector offset $78)
+ * at IPL 6, as on an Amiga (vecs.c disp_set: at 5 the VIA1 tick nests under it). Its ICR read and
+ * INTREQ write trap at IPL 6. The VBR 0 view of $78 keeps the handler afterwards: a write of the
+ * cartridge's value read from the cell changes nothing (vbr.c), and nothing runs on VBR 0 after
+ * the test. ICR mask, CRB and INTENA get their values back. Last, at task level: SERPER written,
+ * then 50 frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
  * (vecs.c vecs_service1 at VBR 0). Result on the debug console (RTGINFO[8]). Built by "make
  * traptest", position independent, one hunk. */
 typedef unsigned int u32;
@@ -96,6 +102,34 @@ __asm__(
 "	moveq	#3, %d7\n"
 "11:	move.l	%a0, %d1\n"
 "	move.b	%d1, 0xBFDF00\n"
+"	moveq	#0, %d5\n"
+"	move.w	0xDFF01C, %d5\n"			/* INTENAR */
+"	swap	%d5\n"
+"	move.b	0xBFDF00, %d5\n"			/* CRB */
+"	lea	l6_h(%pc), %a5\n"
+"	move.l	%a5, 0x78.w\n"			/* level 6 handler at $78, VBR 0 */
+"	move.b	#0x00, 0xBFDF00\n"
+"	move.b	#0x40, 0xBFD600\n"			/* TB latch $0040 */
+"	move.b	#0x00, 0xBFD700\n"
+"	tst.b	0xBFDD00\n"
+"	move.w	#0xA000, 0xDFF09A\n"			/* INTENA: EXTER on */
+"	move.b	#0x82, 0xBFDD00\n"			/* ICR mask: TB on */
+"	move.b	#0x19, 0xBFDF00\n"			/* one-shot, load, start */
+"	lea	l6_c(%pc), %a5\n"
+"	move.l	#200000, %d1\n"
+"	move.w	#0x2000, %sr\n"
+"12:	tst.l	(%a5)\n"
+"	bne.s	13f\n"
+"	subq.l	#1, %d1\n"
+"	bne.s	12b\n"
+"13:	ori.w	#0x0700, %sr\n"
+"	move.b	#0x02, 0xBFDD00\n"			/* ICR mask: TB off */
+"	move.b	%d5, 0xBFDF00\n"
+"	swap	%d5\n"
+"	btst	#13, %d5\n"
+"	bne.s	14f\n"
+"	move.w	#0x2000, 0xDFF09A\n"			/* INTENA: EXTER off, as found */
+"14:\n"
 "	ori.w	#0x0700, %sr\n"
 "	move.l	%d4, 0x3FC.w\n"
 "	movec	%d2, %vbr\n"
@@ -109,7 +143,29 @@ __asm__(
 "	or.l	%d1, %d0\n"
 "	ror.l	#8, %d7\n"
 "	or.l	%d7, %d0\n"
-"	rte\n");
+"	rte\n"
+"l6_h:	move.l	%a0, -(%sp)\n"				/* position independent: no absolute addresses */
+"	lea	l6_sr(%pc), %a0\n"
+"	move.w	4(%sp), (%a0)\n"			/* the stacked SR */
+"	move.w	%sr, 2(%a0)\n"
+"	lea	l6_fv(%pc), %a0\n"
+"	move.w	10(%sp), (%a0)\n"			/* format / vector offset */
+"	tst.b	0xBFDD00\n"				/* ICR read: TB cleared */
+"	move.w	#0x2000, 0xDFF09C\n"			/* INTREQ: EXTER off */
+"	lea	l6_c(%pc), %a0\n"
+"	addq.l	#1, (%a0)\n"
+"	move.l	(%sp)+, %a0\n"
+"	rte\n"
+"	.data\n"
+"	.even\n"
+"l6_c:	.long 0\n"
+"l6_sr:	.long 0\n"
+"l6_fv:	.word 0\n"
+"	.text\n");
+extern volatile u32 l6_c, l6_sr;
+extern volatile unsigned short l6_fv;
+
+static void hx(char *p, u32 v, int n) { while (n--) { p[n] = "0123456789ABCDEF"[v & 15]; v >>= 4; } }
 
 int _start(void) __attribute__((section(".text.entry")));    /* offset 0: the load file's entry (mkhunk.py) */
 int _start(void)
@@ -129,6 +185,11 @@ int _start(void)
 	say(stk);
 	icr[34] = (r >> 24) == 1 ? 'y' : 'n'; icr[51] = (r >> 24) & 1 ? 'y' : 'n';
 	say(icr);
+	{
+		static char l6[] = "[traptest] level 6 handler: ????????, frame SR ????, handler SR ????, vector ????\n";
+		hx(l6 + 28, l6_c, 8); hx(l6 + 47, l6_sr >> 16, 4); hx(l6 + 64, l6_sr & 0xFFFF, 4); hx(l6 + 77, l6_fv, 4);
+		say(l6);
+	}
 	/* Paula's serial port taken by a SERPER write (9600 baud) on the console's channel, whose Tx
 	 * buffer emptied before the Tx interrupt was enabled; the console's next byte on channel B (Mac
 	 * ROM start) makes qemu raise the SCC line for channel A's Tx interrupt (devices/serial.c
