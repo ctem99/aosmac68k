@@ -238,6 +238,164 @@ nmi_h:
 	movem.l	(%sp)+, %d0-%d1
 	rte
 
+/* HWProbe COHERENCY (coher.c; pitfalls.md R1, C1 and C2): u32 coh_code(u32 a), supervisor at IPL 7 (sv);
+ * a = struct coh { u32 line, cell, r[8]; }, line and cell 16-byte aligned in separate cache lines.
+ * C1: code written as data through the data cache, run without a push, after CPUSHA BC, written again while the
+ * instruction cache holds the line, after CPUSHL DC only, after CINVL IC (r[0]-r[4]: the moveq value it returned).
+ * The I-cache does not snoop the data cache (M68040 UM 4.5); a copyback write miss loads the line and leaves it
+ * dirty (UM 4.4.2). C2: a dirty line, then CACR 0 by MOVEC as a program writes it: the caches are bypassed but
+ * keep their contents (UM 4.2); r[5] read with the caches off, r[6] after CACR back with $33333333 written to
+ * memory meanwhile, r[7] memory after CPUSHL DC. Between the two MOVECs nothing touches the stack, so no other
+ * dirty line (stack, struct) can be read stale. */
+	.globl	coh_code, coh_loop
+coh_code:
+	move.l	4(%sp), %a1
+	movem.l	%d2-%d4, -(%sp)
+	move.l	(%a1), %a0
+	move.l	#0x70034E75, (%a0)	/* moveq #3,d0; rts */
+	move.l	#0x4E714E71, 4(%a0)	/* nop; nop */
+	move.l	#0x4E714E71, 8(%a0)
+	move.l	#0x4E714E71, 12(%a0)
+	nop
+	cpusha	%bc			/* memory holds moveq #3; both caches empty */
+	nop
+	move.l	#0x70014E75, (%a0)	/* moveq #1,d0 */
+	nop
+	jsr	(%a0)
+	move.l	%d0, 8(%a1)
+	nop
+	cpusha	%bc
+	nop
+	jsr	(%a0)
+	move.l	%d0, 12(%a1)
+	move.l	#0x70024E75, (%a0)	/* moveq #2,d0 over the line the instruction cache now holds */
+	nop
+	jsr	(%a0)
+	move.l	%d0, 16(%a1)
+	nop
+	cpushl	%dc, (%a0)
+	nop
+	jsr	(%a0)
+	move.l	%d0, 20(%a1)
+	nop
+	cinvl	%ic, (%a0)
+	nop
+	jsr	(%a0)
+	move.l	%d0, 24(%a1)
+	move.l	4(%a1), %a0
+	movec	%cacr, %d4
+	move.l	#0x11111111, (%a0)
+	nop
+	cpushl	%dc, (%a0)		/* memory $11111111, the line invalidated */
+	nop
+	move.l	(%a0), %d0		/* the line into the data cache, clean */
+	move.l	#0x22222222, (%a0)	/* dirty in the cache when the page is copyback */
+	nop
+	moveq	#0, %d1
+	movec	%d1, %cacr
+	nop
+	move.l	(%a0), %d2
+	move.l	#0x33333333, (%a0)	/* past the caches into memory */
+	nop
+	movec	%d4, %cacr
+	nop
+	move.l	(%a0), %d3
+	nop
+	cpushl	%dc, (%a0)
+	nop
+	movec	%d1, %cacr
+	nop
+	move.l	(%a0), %d1		/* memory after the push */
+	movec	%d4, %cacr
+	nop
+	move.l	%d2, 28(%a1)
+	move.l	%d3, 32(%a1)
+	move.l	%d1, 36(%a1)
+	movem.l	(%sp)+, %d2-%d4
+	moveq	#0, %d0
+	rts
+
+/* u32 coh_loop(u32 a), supervisor at IPL 7 (sv); a = struct cohl { u32 code, cacr, n; } (C3): at code the
+ * 6-byte loop "move.w d2,(a0); dbf d1,loop" and an RTS; its first pass writes "addq.w #1,d3" over its first
+ * instruction. The loop is written and pushed to memory, both caches emptied, then run n + 1 times with CACR =
+ * cacr; d0 = the passes after the first that ran the new instruction. A loop inside the first six bytes of a
+ * half-line can run from the internal cache line register with the instruction cache off (M68040 UM 4.2). */
+coh_loop:
+	move.l	4(%sp), %a1
+	movem.l	%d2-%d4, -(%sp)
+	move.l	(%a1), %a0
+	move.w	#0x3082, (%a0)		/* move.w d2,(a0) */
+	move.w	#0x51C9, 2(%a0)		/* dbf d1, */
+	move.w	#0xFFFC, 4(%a0)		/*   back to the move.w */
+	move.w	#0x4E75, 6(%a0)		/* rts */
+	movec	%cacr, %d4
+	nop
+	cpusha	%bc
+	nop
+	move.l	4(%a1), %d0
+	movec	%d0, %cacr
+	nop
+	move.w	#0x5243, %d2		/* addq.w #1,d3 */
+	move.l	8(%a1), %d1
+	moveq	#0, %d3
+	jsr	(%a0)
+	movec	%d4, %cacr
+	nop
+	cpusha	%bc
+	nop
+	moveq	#0, %d0
+	move.w	%d3, %d0
+	movem.l	(%sp)+, %d2-%d4
+	rts
+
+/* HWProbe FPU (fpu.c; pitfalls.md R4, F1 and F2). u32 fpu_frames(u32 out[2]), supervisor (sv): the first long of
+ * an FSAVE after FRESTORE of a null frame, and after an FMOVE (a nonconditional instruction: idle frame, M68040 UM
+ * 9.8); the FPU registers kept (FMOVEM), the FPU left in its null state with them. */
+	.globl	fpu_frames, fl_count, fl_skip
+fpu_frames:
+	move.l	4(%sp), %a0
+	fmovem.x %fp0-%fp7, fl_fregs
+	fmovem.l %fpcr/%fpsr/%fpiar, fl_fctl
+	clr.l	-(%sp)
+	frestore (%sp)+
+	fsave	fl_fsave
+	move.l	fl_fsave, (%a0)
+	fmove.l	#1, %fp0
+	fsave	fl_fsave
+	move.l	fl_fsave, 4(%a0)
+	clr.l	-(%sp)
+	frestore (%sp)+
+	fmovem.x fl_fregs, %fp0-%fp7
+	fmovem.l fl_fctl, %fpcr/%fpsr/%fpiar
+	moveq	#0, %d0
+	rts
+
+/* F-line handlers for slot 11 of the Amiga table (vector offset $2C; the extension passes it on with the frame
+ * unchanged, docs/cartridge.md). fl_count: counts, then the handler that was there (fl_old). fl_skip, as a system
+ * without 68040.library: FSAVE first (UM 9.8), counts, keeps the format/vector word, the stacked PC, the
+ * effective address (format $2: the PC of the next instruction and the operand's address, UM 9.6.1) and the
+ * frame's first long, puts the FPU into its null state with its registers kept, and returns to fl_next (the
+ * instruction after the one that trapped, set by the caller): its destination keeps its value. */
+fl_count:
+	addq.l	#1, fl_n
+	move.l	fl_old, -(%sp)
+	rts
+fl_skip:
+	fsave	fl_fsave
+	addq.l	#1, fl_n
+	move.w	6(%sp), fl_fv
+	move.l	2(%sp), fl_pc
+	move.l	8(%sp), fl_ea
+	move.l	fl_fsave, fl_frame
+	fmovem.x %fp0-%fp7, fl_fregs
+	fmovem.l %fpcr/%fpsr/%fpiar, fl_fctl
+	clr.l	-(%sp)
+	frestore (%sp)+
+	fmovem.x fl_fregs, %fp0-%fp7
+	fmovem.l fl_fctl, %fpcr/%fpsr/%fpiar
+	move.l	fl_next, 2(%sp)
+	rte
+
 /* SANA-II buffer management stub (sana2.h S2_CopyToBuff/S2_CopyFromBuff): copies nothing, returns FALSE */
 	.globl	bm_nop
 bm_nop:
@@ -260,3 +418,16 @@ nmi_fv:		.word	0
 nmi_t2:		.word	0
 nmi_mark:	.byte	1
 	.balign	4
+	.globl	fl_n, fl_old, fl_pc, fl_ea, fl_frame, fl_next, fl_ins, fl_fv
+fl_n:		.long	0
+fl_old:		.long	0
+fl_pc:		.long	0
+fl_ea:		.long	0
+fl_frame:	.long	0
+fl_next:	.long	0
+fl_ins:		.long	0
+fl_fv:		.word	0
+	.balign	4
+fl_fctl:	.long	0, 0, 0
+fl_fregs:	.space	96
+fl_fsave:	.space	216		/* room for any FSAVE frame; a 68040 busy frame is 100 bytes (M68040 UM 9.8) */

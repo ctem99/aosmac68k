@@ -146,6 +146,13 @@ ht_move16:		/* void ht_move16(void *dst, const void *src): one 16-byte MOVE16 (b
 	move16	(%a0)+, (%a1)+
 	rts
 
+/* F-line counter of t_fpu (cpu.c): counts, then the handler that was in the slot (ht_fl_old), frame unchanged */
+	.globl	ht_fl_count
+ht_fl_count:
+	addq.l	#1, ht_fl_n
+	move.l	ht_fl_old, -(%sp)
+	rts
+
 /* int ht_try(void (*fn)(void *), void *arg): fn(arg) at IPL 7 with ht_vectors as the vector table; 0,
  * or the vector number of an exception that ended it (its frame in ht_exc_*). VBR and SR are restored
  * either way. Stack: 11 registers, SR, VBR (52 bytes), then the return address, fn, arg. */
@@ -254,6 +261,9 @@ ht_exc_addr:	.long	0
 ht_exc_ssw:	.long	0
 ht_exc_fmt:	.long	0
 ht_exc_count:	.long	0
+	.globl	ht_fl_n, ht_fl_old
+ht_fl_n:	.long	0
+ht_fl_old:	.long	0
 	.align	16
 ht_stack:	.space	24576
 	.globl	ht_stack_top

@@ -132,6 +132,13 @@ void set_dafb(void); void set_display50(void);      /* dafb.c: DAFB set, 50 Hz d
 void set_pdma(void);                                /* pdma.c: PDMA set */
 void set_easc(void);                                /* easc.c: sound chip set */
 void set_nmi(void);                                 /* nmi.c: level 7 interrupt counter */
+void set_coher(void);                               /* coher.c: cache coherency set */
+void set_fpu(void);                                 /* fpu.c: FPU set */
+u32 coh_code(u32 a); u32 coh_loop(u32 a);           /* rt.S: coherency cases (supervisor, sv) */
+u32 fpu_frames(u32 out);                            /* rt.S: FSAVE frames (supervisor, sv) */
+void fl_count(void); void fl_skip(void);            /* rt.S: F-line handlers for slot 11 of the Amiga table */
+extern volatile u32 fl_n, fl_old, fl_pc, fl_ea, fl_frame, fl_next, fl_ins;
+extern volatile u16 fl_fv;
 const char *cmd_reason(s32 e, u8 st);               /* scsi.c: io_Error, or the status with the autosense data */
 const char *scratch_area(u32 *lba, u32 *n);         /* snap.c: the scratch area on the boot disk (0, or the reason) */
 void trap_sites(void);                              /* cart.c: trapped writes by register and site */

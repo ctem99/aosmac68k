@@ -1178,12 +1178,12 @@ def t_release(args, d):
 
 
 def t_hwprobe(args, d):
-    """bench/hwprobe on the Workbench volume: SYSTEM, CART, TEST, SCSI, DAFB and DISPLAY50 reports written to
-    S:Probe, every blitter pattern matching its reference, the DAFB set's qemu values (docs/tests.md), the system running on (serial.device answers afterwards)"""
+    """bench/hwprobe on the Workbench volume: SYSTEM, CART, TEST, SCSI, DAFB, DISPLAY50, PDMA, EASC, COHERENCY, FPU and
+    NMI reports written to S:Probe, every blitter pattern matching its reference, the DAFB set's qemu values (docs/tests.md), the system running on (serial.device answers afterwards)"""
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'hwp', 'HWProbe'), 'c/HWProbe')],
                    ['MakeDir S:Probe', 'HWProbe SYSTEM', 'HWProbe CART', 'HWProbe TEST', 'HWProbe SCSI', 'HWProbe DAFB',
                     'HWProbe DISPLAY50 SECS=2', 'HWProbe PDMA SIZE=256 WRITE', 'HWProbe PDMA UNIT=3 SIZE=1024 TO=S:Probe/PDMA_CD.txt',
-                    'HWProbe EASC', 'Echo >SER: nmi window', 'HWProbe NMI SECS=6', 'Echo >SER: done'])
+                    'HWProbe EASC', 'HWProbe COHERENCY', 'HWProbe FPU', 'Echo >SER: nmi window', 'HWProbe NMI SECS=6', 'Echo >SER: done'])
     tree, iso = os.path.join(d, 'cdtree'), os.path.join(d, 'pdma.iso')     # a CD-ROM of 2048-byte blocks for PDMA UNIT=3
     shutil.rmtree(tree, ignore_errors=True); os.makedirs(tree)
     with open(os.path.join(tree, 'random.dat'), 'wb') as f: f.write(random.Random(4).randbytes(3 << 20))
@@ -1197,7 +1197,7 @@ def t_hwprobe(args, d):
         check(q.wait_log(r'done', 120, ch='A'), 'Not finished: HWProbe runs (no "done" on serial.device unit 0)')
         no_bad(q)
     reps = {}
-    for n in ('System', 'Extension', 'Test', 'SCSI', 'DAFB', 'Display50', 'PDMA', 'PDMA_CD', 'EASC', 'NMI'):
+    for n in ('System', 'Extension', 'Test', 'SCSI', 'DAFB', 'Display50', 'PDMA', 'PDMA_CD', 'EASC', 'NMI', 'Coherency', 'FPU'):
         p = os.path.join(d, n + '.txt')
         if os.path.exists(p): os.remove(p)
         subprocess.run([XDF, hdf, 'read', 's/Probe/%s.txt' % n, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1254,10 +1254,28 @@ def t_hwprobe(args, d):
     check(w1 and int(w1.group(1)) >= 1 and w1.group(1) == w1.group(2) and w2 and w2.group(1) == '0' and
           hold and 60 <= int(hold.group(1)) <= 20000 and 'Put back: slot 31' in nm and 'vector offset $07C' in nm,
           'Not matched: NMI (%s)' % (w1.group(0) if w1 else nm.strip().splitlines()[-3:]))
-    return ('%d blitter patterns, 10 reports; DAFB frame %s us, DISPLAY50 VHLINE %s, put back; PDMA KB/s blind %d/%d polled %d, '
+    # COHERENCY: qemu has no cache model, so every case reads as written, in chip and in fast memory
+    co = reps['Coherency']
+    want = [('C1: moveq #1 written over moveq #3 (in memory), run without a push: d0 = 1 (', 2), ('C1: run after CPUSHA BC: d0 = 1 (', 2),
+            ('run without a push: d0 = 2 (', 2), ('the instruction line kept): d0 = 2 (', 2), ('C1: after CINVL IC: d0 = 2 (', 2),
+            ('MOVEC 0 to CACR, read: $22222222 (', 2), (' back, read: $33333333 (', 2), ('read with the caches off: $33333333 (', 2),
+            ('the new one in 999 of 999 passes', 8)]
+    miss = [w for w, k in want if co.count(w) != k]
+    check(not miss and 'Not run' not in co and re.search(r'^CACR \$80008000 as found', co, re.M),
+          'Not matched: COHERENCY (%s)' % (miss or [l for l in co.splitlines() if 'Not' in l or 'CACR' in l][:3]))
+    # FPU: qemu computes every instruction (softfloat), none traps; with 68040.library and with the skipping handler
+    fp = reps['FPU']
+    res = re.findall(r'^\S+ +\$[0-9A-F]{16}, expected \$[0-9A-F]{16}: (equal|within 4 ulp); F-line exceptions 0$', fp, re.M)
+    nt = re.findall(r'^\S+ +not trapped: \$[0-9A-F]{16}, expected \$[0-9A-F]{16}: (equal|within 4 ulp)$', fp, re.M)
+    check(len(res) == 12 and len(nt) == 12 and 'Trapped without 68040.library: 0 of 12; M68040 UM table 9-10 lists 8' in fp and
+          '68040.library: version 37.' in fp and 'FSAVE after FRESTORE of a null frame: $00000000 (null, 4 bytes); after an FMOVE: $41000000 (idle, 4 bytes)' in fp and
+          'Handler check, the F-line word $F800 (no coprocessor 4): trapped, frame format 0, vector offset $02C, stacked PC = the word + 0, FSAVE $' in fp and
+          'FPU registers kept: yes' in fp and 'Put back: slot 11' in fp and 'Not ' not in fp,
+          'Not matched: FPU (%d with the library, %d without; %s)' % (len(res), len(nt), [l for l in fp.splitlines() if 'Not' in l or 'FSAVE' in l or 'library' in l][:4]))
+    return ('%d blitter patterns, 12 reports; DAFB frame %s us, DISPLAY50 VHLINE %s, put back; PDMA KB/s blind %d/%d polled %d, '
             'write %d/%d, equal; EASC %d bytes/s; NMI %s entries in window 1, held %s ms') % (
         passes, per.group(1), vh.group(1), rates['Blind read, long moves'], rates['Blind read, word moves'], rates['Polled read'],
-        rates['Blind write, long moves'], rates['Blind write, word moves'], hz[0], w1.group(1), hold.group(1))
+        rates['Blind write, long moves'], rates['Blind write, word moves'], hz[0], w1.group(1), hold.group(1)) + '; COHERENCY as written, FPU 0 of 12 trapped'
 
 
 def reports(img, *opt):
@@ -2032,7 +2050,7 @@ def t_validate(args, d):
 
 
 HWTEST_PASS = [('Video mode in use', 'PASS'), ('Video RAM March C-', 'PASS'), ('Video test patterns, 8 bits', 'PASS'),
-               ('FPU results', 'PASS'), ('Integer instructions', 'PASS'), ('MMU table walk', 'PASS'),
+               ('FPU results', 'PASS'), ('FPU functions (FPSP)', 'PASS'), ('Integer instructions', 'PASS'), ('MMU table walk', 'PASS'),
                ('Instruction cache coherency', 'PASS'), ('Data cache coherency', 'PASS'), ('VIA1 registers', 'PASS'),
                ('VIA2 registers', 'PASS'), ('VIA2 timer 1 one-shot', 'PASS'), ('VIA1 timer 2', 'PASS'),
                ('Sound chip version', 'PASS'), ('Sound chip registers', 'PASS'), ('Sound output, left channel', 'CHECK'),
