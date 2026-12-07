@@ -3,6 +3,10 @@
  * "Run >NIL: crashtest":
  *  1. a child process executes ILLEGAL (vector 4): DOS's trap handler ends it with its requester;
  *     the report is written at once;
+ *  1b. a child process ("crashtest loop") writes the custom register $DFF1FE after putting that address into the
+ *     extension's fault loop test cell (cart/diag.h D_LOOP_TEST, found through the diagnostic table at RTGINFO[15];
+ *     development builds): the access fault is taken doing nothing and comes back, the fault-loop guard (cart/chip.c
+ *     acc_fault_c) gives it up to exec, and the report, with its "Fault loop" line, is written at once;
  *  2. a child process obtains macscsi.device's semaphore (device base + 34, cart/scsi.c struct dev)
  *     and divides by zero (vector 5): the bus stays held, so the report waits and is written by the
  *     VIA1 tick after 10 s;
@@ -13,6 +17,7 @@
  * -276, ObtainSemaphore -564, OpenLibrary -552, Alert -108; dos Delay -198, CreateNewProc -498;
  * tags dos/dostags.h (NP_Entry $800003EB, NP_Name $800003F4). */
 typedef unsigned int u32;
+#include "../cart/diag.h"
 #define HWINFO ((volatile u32 *)0x00F7F000)
 #define RTGINFO ((volatile u32 *)0x00F7F100)
 static void say(const char *s) { if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(s); }
@@ -54,6 +59,27 @@ static void child_illegal(void)
 	__asm__ volatile(".short 0x4AFC");
 }
 
+/* the address of a diagnostic table cell (cart/diag.h), 0 when the build has none */
+static volatile u32 *dx_cell(unsigned id)
+{
+	const struct dx_tab *t = (const struct dx_tab *)RTGINFO[DX_SLOT];
+	u32 p, i;
+	if (!t || t->magic != DX_MAGIC) return 0;
+	for (p = 0; p < t->nparts && p < 8; p++)
+		for (i = 0; i < t->part[p].n; i++)
+			if (t->part[p].ent[i].id == id) return (volatile u32 *)t->part[p].ent[i].addr;
+	return 0;
+}
+
+static void child_loop(void)
+{
+	volatile u32 *c = dx_cell(D_LOOP_TEST);
+	if (!c) { say("[crashtest] loop: no fault loop test cell\n"); return; }
+	say("[crashtest] loop: a write fault taken doing nothing\n");
+	*c = 0x00DFF1FE;
+	__asm__ volatile("move.w %%d0, 0x00DFF1FE" ::: "memory");
+}
+
 static void child_hold(void)
 {
 	u32 sys = *(volatile u32 *)4, dev;
@@ -82,6 +108,9 @@ int _start(void)
 	if (!dos) return 20;
 	say("[crashtest] step 1\n");
 	spawn(dos, child_illegal, "crashtest child 1");
+	call(dos, -198, 0, 150, 0, 0);
+	say("[crashtest] step 1b\n");
+	spawn(dos, child_loop, "crashtest loop");
 	call(dos, -198, 0, 150, 0, 0);
 	say("[crashtest] step 2\n");
 	spawn(dos, child_hold, "crashtest child 2");

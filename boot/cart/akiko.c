@@ -9,6 +9,7 @@
  * written and no CD interrupt (INTREQ $B80004 reads 0).
  * The first 48 accesses are logged one by one, then a count per register at every power of two. */
 #include "vecs.h"
+#include "../memmap.h"
 #ifdef AKIKO
 
 #define F16(o) (*(volatile u16 *)(frame + (o)))
@@ -16,6 +17,7 @@
 #define AK ((volatile u32 *)0x00B80000)
 
 static volatile u32 *pte_ak;
+static u32 ak_valid;                /* the page's resident descriptor; invalid: memmap.h MM_NEVER (erratum 12) */
 static u32 ak_reg[16];              /* last written value per long register */
 static u32 c2p_in[8], c2p_out[8];
 static u8 c2p_w, c2p_r, c2p_conv;
@@ -25,16 +27,17 @@ static int tr_on;
 
 static void page(int valid)
 {
-	*pte_ak = valid ? (*pte_ak | 1u) : (*pte_ak & ~3u);
+	*pte_ak = valid ? ak_valid : MM_NEVER;
 	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 }
 
 void akiko_init(volatile u32 *pte)
 {
 	pte_ak = pte;
-	/* noncachable serialized (M68040 UM 3.2.4, CM 10) and invalid (PDT 00); written before mmu_on
+	/* noncachable serialized (M68040 UM 3.2.4, CM 10) when resident, invalid (PDT 00) until traced; written before mmu_on
 	 * enables translation, so no ATC flush here (this runs in user mode) */
-	*pte_ak = (*pte_ak & ~0x63u) | 0x40u;
+	ak_valid = (*pte_ak & ~0x63u) | 0x41u;
+	*pte_ak = MM_NEVER;
 	puts_("[akiko] $B80000 page traced, Akiko ");
 	puts_(AKIKO == 2 ? "present (ID, C2P)\n" : "absent\n");
 }

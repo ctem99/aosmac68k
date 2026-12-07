@@ -91,6 +91,15 @@
 #define MM_WT   0x01u            /* write-through: cells that must be in RAM at every moment */
 #define MM_NCS  0x41u            /* noncachable serialized: the tables (the table walk reads memory) */
 #define MM_WP   0x04u
+/* The address field of every invalid descriptor (PDT/UDT 00): a physical page that nothing maps. MC68040 erratum 12
+ * (NXP MC68040DE_D item 12: "MOVE16 write accesses to a memory page marked invalid may improperly invalidate a dirty
+ * cache line"; workaround: "set the physical address field in all invalid MMU descriptors to a physical page which
+ * is NEVER mapped in the system"). The page descriptors map RAM (below 1 GB: qemu q800.c takes at most 1024 MiB)
+ * and, in the 24-bit user tables, I/O and video pages noncachable; $40000000-$7FFFFFFF is reached only through TT0,
+ * noncachable serialized, so no cache line holds a page there; qemu's q800 puts the ROM at $40800000, the I/O at
+ * $50000000 and the first NuBus slot space at $90000000 (hw/m68k/q800.c, include/hw/nubus), nothing at $7FFFF000.
+ * Bits 1-0 clear: invalid at every table level; no U bits (MMULib ReadMe: none in invalid descriptors). */
+#define MM_NEVER 0x7FFFF000u
 
 /* Chip RAM size setting (HWINFO[17] bits 29-31, settings block [14] bits 13-15; Memory Options):
  * 0 the default (2 MB), 1 512 KB, 2 1 MB, 3 2 MB, 4 4 MB, 5 8 MB */
@@ -320,7 +329,7 @@ MM_FN u32 mm_alloc(struct mm_tab *t, u32 size)
 	if (o + size > t->size) return 0;
 	t->next = o + size;
 	q = (volatile u32 *)(t->w + o);
-	for (i = 0; i < size / 4; i++) q[i] = 0;
+	for (i = 0; i < size / 4; i++) q[i] = MM_NEVER;          /* invalid descriptors (MM_NEVER) */
 	return t->p + o;
 }
 

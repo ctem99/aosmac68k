@@ -15,7 +15,8 @@
  * resume: not recorded. Exceptions in supervisor mode always end the system. DfltTaskTrap enters
  * Alert's code directly (alert.asm 190-192), not through the library vector, so such a crash is the
  * exception record alone; Alert() through its vector (alert_hook) is recorded when AT_DeadEnd
- * (bit 31) is set, unless it follows a recorded exception of the same vector within 2 s.
+ * (bit 31) is set, unless it follows a recorded exception of the same vector within 2 s. An access fault that the
+ * extension's fault-loop guard gave up (chip.c acc_fault_c) is recorded whoever handles it, with a "Fault loop" line.
  * Structures: exec/execbase.i (ThisTask $114, TaskTrapCode $130, ResModules $12C, IDNestCnt $126,
  * TDNestCnt $127, TaskReady $196, TaskWait $1A4), exec/tasks.i (tc_State 15, tc_SPReg 54,
  * tc_SPLower 58, tc_SPUpper 62, tc_TrapCode 50), dos/dosextens.h (pr_SegList 128, pr_CLI 172;
@@ -41,6 +42,8 @@
 #define C_FMT      ", frame format "
 #define C_ACCESS   "Access: address "
 #define C_SSW      ", SSW "
+#define C_LOOP     "Fault loop: the same access fault "
+#define C_LOOP2    " times in a row without its instruction completing; given up by the Kickstart extension"
 #define C_ALERT    "Alert: "
 #define C_DEADEND  " (dead end)"
 #define C_FROM     " from "
@@ -111,6 +114,10 @@ struct crec {
 
 static volatile u8 busy;
 static u32 last_vec, last_tick, boot_now;
+/* chip.c acc_fault_c: a fault loop given up (crash_loop_n faults in a row), its frame passed on to the old vector
+ * with this PC; recorded whoever handles the access fault (vecs.c exc_report), once per 2 s for the same PC */
+u32 crash_loop_pc, crash_loop_n;
+static u32 rec_loop, loop_last_pc, loop_last_tick;
 
 /* ---- text and dump builders ---- */
 static void ps(const char *s) { while (*s && R->tn < RPT_SLOT_BYTES - 128) R->text[R->tn++] = *s++; }
@@ -263,6 +270,7 @@ static void build(int kind, u32 frame, u32 vec, u32 alert, u32 caller)
 		ssp = frame + (fsz[fmt] ? fsz[fmt] : 8);
 		ps(C_EXC); pd(vec); pc(' '); pc('('); ps(vec_name(vec)); pc(')'); ps(C_SR); ph(sr, 4); ps(C_PC); ph(pc_, 8); ps(C_FMT); pd(fmt); nl();
 		if (fmt == 7) { ps(C_ACCESS); ph(L32(frame + 0x14), 8); ps(C_SSW); ph(W16(frame + 0x0C), 4); nl(); }
+		if (rec_loop) { ps(C_LOOP); pd(rec_loop); ps(C_LOOP2); nl(); }
 		line(sr & 0x2000 ? C_MODE_S : C_MODE_U);
 		sp = (sr & 0x2000) ? ssp : rd_usp();
 		regs[15] = sp;
@@ -416,8 +424,13 @@ static u32 boot_count(void) { return HWINFO[0] == HW_MAGIC ? HWINFO[13] : 0; }
 void crash_exc(u32 frame, u32 vec)
 {
 	u16 sr = W16(frame), osr;
+	u32 loop = vec == 2 && crash_loop_n && L32(frame + 2) == crash_loop_pc ? crash_loop_n : 0;
+	crash_loop_n = 0;
 	if (busy) return;
-	if (!(sr & 0x2000)) {                                      /* user mode: does the task's trap code end it? */
+	if (loop) {                                                /* a fault loop: recorded whatever handles it */
+		if (L32(frame + 2) == loop_last_pc && frames_c - loop_last_tick < 100) return;
+		loop_last_pc = L32(frame + 2); loop_last_tick = frames_c;
+	} else if (!(sr & 0x2000)) {                               /* user mode: does the task's trap code end it? */
 		u32 eb = L32(4), task = vecs_ram_addr(eb) ? L32(eb + 0x114) : 0, tc;
 		if (task && vecs_ram_addr(task)) {
 			tc = L32(task + 50);
@@ -428,7 +441,11 @@ void crash_exc(u32 frame, u32 vec)
 	busy = 1;
 	boot_now = boot_count();
 	if (R->magic == REC_PENDING) R->dropped++;
-	else { puts_("[crash] exception recorded\n"); build(1, frame, vec, 0, 0); try_write(0); }
+	else {
+		puts_(loop ? "[crash] fault loop recorded\n" : "[crash] exception recorded\n");
+		rec_loop = loop; build(1, frame, vec, 0, 0); rec_loop = 0;
+		try_write(0);
+	}
 	busy = 0;
 	__asm__ volatile("move.w %0, %%sr" :: "d"(osr) : "memory");
 }

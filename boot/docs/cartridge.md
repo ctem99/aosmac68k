@@ -22,6 +22,16 @@ table", at address 0 as on a 68000.
   levels: 4 (SCC: serial.device's receive interrupt), 5 (sound chip), 6 (VIA1 tick) and, on the real
   Mac, 1-3. Every other slot jumps to the same
   slot of the Amiga table, with the exception frame unchanged.
+- The access fault slot's contract (cart/chip.c acc_fault_c, analysis/gap-plan.md P1a, P1b): what it does not take
+  goes on to the Amiga table's handler, and so does a fault that comes back 16 times in a row with the same PC,
+  address and SSW while the instruction it restarted is still traced (the instruction never completes; a fault
+  repeated 256 times with no trace pending has that instruction traced once to tell a loop from a hang); such a
+  fault is in the crash report with a "Fault loop" line (diag.h D_FAULT_LOOPS counts them). Every invalid
+  descriptor of the tables (the custom and CIA pages on VBR 0, empty table entries) carries the physical address
+  $7FFFF000, which nothing maps (memmap.h MM_NEVER: MC68040 erratum 12).
+- At every exec cold start after a reset the extension quiets the VIAs and turns the SCC's interrupts off (WR9
+  master enable, WR1 of both channels) before exec lowers the IPL: exec's own level 4 handler cannot clear an SCC
+  interrupt that Paula's serial port or serial.device left on.
 - Amiga interrupt level n: while the Amiga table holds exec's handler at $60 + 4n, the interrupt goes
   through exec's IntVects; when a program put its own handler there, that handler is entered as the
   CPU enters an autovector (format 0 frame, vector offset $60 + 4n, the SR of the interrupted code

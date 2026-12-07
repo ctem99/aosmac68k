@@ -49,7 +49,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              image boots to Workbench (screen against tests/ref/release) with no serial output
   hwprobe    rom: bench/hwprobe SYSTEM, CART, TEST, SCSI, DAFB and DISPLAY50 reports in S:Probe
   profile    rom: P held during the stage 2 countdown: Mac profile.txt/.bin on the HFS partition
-  crash      rom: bench/crashtest: three crash report entries (at once, after 10 s, at the next start)
+  crash      rom: bench/crashtest: four crash report entries (two at once, one an access fault loop given
+             up; one after 10 s; one at the next start)
   diag       rom: Early Startup Control, Hardware Diagnostic...: Diagnostics.txt/.bin on the HFS partition
   snapshot   rom: HWProbe SOFTWARE, REPORTS, SNAPSHOT, PROFILE: S:Probe and Snapshot.txt on the HFS partition
   floppy     rom: boot block of an ADF on SCSI ID 4 runs bench/fdhw (drive lines, disk DMA reads and
@@ -1383,32 +1384,38 @@ def t_profile(args, d):
 
 
 def t_crash(args, d):
-    """bench/crashtest: three crashes, each recorded by the crash capture (level 2) in Crash report.txt/.bin:
-    an illegal instruction (written at once), a zero divide with the SCSI bus held (written by the
-    VIA1 tick after 10 s) and a dead-end Alert() with the bus held (written at the next start)"""
+    """bench/crashtest: four crashes, each recorded by the crash capture (level 2) in Crash report.txt/.bin:
+    an illegal instruction (written at once), an access fault that comes back until the fault-loop guard
+    (cart/chip.c acc_fault_c) gives it up (written at once, with its "Fault loop" line), a zero divide with
+    the SCSI bus held (written by the VIA1 tick after 10 s) and a dead-end Alert() with the bus held
+    (written at the next start)"""
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'crashtest'), 'c/crashtest')], ['Run >NIL: crashtest'])
     img = boot_copy(d)
     with Q.Qemu('crash', d, scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
         check(q.wait_log(r'\[crash\] report 1 written', 150), 'Not written: crash report 1 (illegal instruction)')
-        check(q.wait_log(r'\[crash\] report 2 written', 60), 'Not written: crash report 2 (zero divide, bus held)')
+        check(q.wait_log(r'\[mmu\] fault loop given up', 60), 'Not given up: the fault loop of step 1b')
+        check(q.wait_log(r'\[crash\] report 2 written', 60), 'Not written: crash report 2 (fault loop)')
+        check(q.wait_log(r'\[crash\] report 3 written', 60), 'Not written: crash report 3 (zero divide, bus held)')
         m = q.wait_log(r'boot #02', 120)
         check(m, 'Not reset: dead-end Alert() of step 3')
-        check(q.wait_log(r'\[crash\] report 3 written', 60, start=m.start()), 'Not written: crash report 3 (Alert(), next start)')
+        check(q.wait_log(r'\[crash\] report 4 written', 60, start=m.start()), 'Not written: crash report 4 (Alert(), next start)')
         time.sleep(10)
         q.mouse_button(1); time.sleep(0.3); q.mouse_button(0)      # the alert shown after the reset
         check(q.wait_log(r'\[crashtest\] later boot', 120, start=m.start()), 'Not booted: Workbench after the reset')
     text = reports(img, '--crash')
     with open(os.path.join(d, 'crash.txt'), 'w') as f: f.write(text)
     ents = text.split('---- entry ')[1:]
-    check(len(ents) == 3, 'Not 3 entries: %d crash report entries' % len(ents))
+    check(len(ents) == 4, 'Not 4 entries: %d crash report entries' % len(ents))
     want = [['Exception: vector 4 (illegal instruction)', 'Mode: user', '"crashtest child 1" (process)',
              'PC in program "crashtest", hunk 0', '== Registers ==', '== Code ==', '== Stack ==', 'registers: D0='],
+            ['Exception: vector 2 (access fault)', 'Access: address $00DFF1FE', 'Fault loop: the same access fault 16 times',
+             '"crashtest loop" (process)', 'Mode: user'],
             ['Exception: vector 5 (zero divide)', 'Written after 10 s', 'STAK: 4096 bytes'],
             ['Alert: $81000009 (dead end)', 'Command: "crashtest"', 'Written at the next start']]
     for k, (e, w) in enumerate(zip(ents, want)):
         miss = [x for x in w if x not in e]
         check(not miss, 'Not in crash report entry %d: %s' % (k + 1, miss))
-    return '3 entries: written at once, after 10 s, at the next start'
+    return '4 entries: written at once (a fault loop among them), after 10 s, at the next start'
 
 
 def t_diag(args, d):

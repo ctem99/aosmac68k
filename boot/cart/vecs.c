@@ -18,6 +18,7 @@ void rtg_shadow(int full);            /* chip.c */
 extern void mmu_boot(u32 root);       /* cart.S */
 extern struct dx_tab dx_tab;
 void crash_exc(u32 frame, u32 vec), crash_alert(u32 num, u32 caller), crash_tick(void);   /* crash.c */
+extern u32 crash_loop_n;                                   /* crash.c: a fault loop given up (chip.c acc_fault_c) */
 static void dx_fill(void);
 #define VIA1 ((volatile u8 *)0x50F00000)
 #define vT1CL 0x0800
@@ -1129,6 +1130,18 @@ COLD void vecs_early(void)
 			volatile u8 *v1 = (volatile u8 *)0x50F00000, *v2 = (volatile u8 *)0x50F02000;
 			v1[0x1C00] = 0x7F; v1[0x1A00] = 0x7F; v2[0x1C00] = 0x7F; v2[0x1A00] = 0x7F;
 		}
+		/* and the SCC's interrupt off: Paula's serial port or serial.device (devices/serial.c) leaves WR1's
+		 * interrupt enables and WR9's master enable (MIE, bit 3; serial.c writes $0A) on across a reset, and
+		 * exec's level 4 handler (audio) cannot clear an SCC interrupt: from exec's first lowered IPL on it came
+		 * again at every RTE (seen after a dead-end Alert() whose SERPER write had set up Paula's serial port,
+		 * test crash). serial.c sets them again (cart_state has cleared its state). A control register read
+		 * first points the register pointer at WR0. Control: channel A at scc + 2, B at scc + 0. */
+		if (have_hw && scc) {
+			volatile u8 *ca = (volatile u8 *)(scc + 2), *cb = (volatile u8 *)scc;
+			(void)*ca; (void)*cb;
+			*ca = 9; *ca = 0x00;
+			*ca = 1; *ca = 0x00; *cb = 1; *cb = 0x00;
+		}
 		n = patch_icr_reads();
 		ni = patch_intena();
 		asc_quiet();             /* IPL 7 here: nothing the Mac left in the sound chip may interrupt later */
@@ -1198,7 +1211,7 @@ u32 exc_report(u32 frame)
 		if (eb && ram_addr(eb)) { puts_(" task "); put_name(*(volatile u32 *)(eb + 0x114)); }
 		puts_("\n");
 	}
-	if (m68k_handler((int)(v & 255)) == vbr_exec_tab[v & 255]) crash_exc(frame, v);   /* crash.c: the crash report */
+	if (m68k_handler((int)(v & 255)) == vbr_exec_tab[v & 255] || crash_loop_n) crash_exc(frame, v);   /* crash.c: the crash report */
 	return m68k_handler((int)(v & 255));               /* the Amiga table's, or a 68000 program's at 0 (m68k.c) */
 }
 

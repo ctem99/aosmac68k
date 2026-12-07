@@ -95,6 +95,9 @@ enum dx_id {
 	D_VBR_AMIGA,
 	/* chip.c: bus errors resumed by the fix-up table (cart.S fix_tab: the pseudo-DMA moves of scsi.c esp_blind) */
 	D_FIX_TEA,
+	/* chip.c: access fault loops given up (the fault-loop guard, acc_fault_c); development builds: the address whose
+	 * fault is taken doing nothing, so that it comes back (bench/crashtest's loop step) */
+	D_FAULT_LOOPS, D_LOOP_TEST,
 	D_COUNT
 };
 
