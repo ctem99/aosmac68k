@@ -278,11 +278,34 @@ static void sp_render(void)
 }
 
 /* ---- Mac.card ---- */
+static const char txt[] = "The quick brown fox jumps over the lazy dog 0123456789 ABCDEFGHIJ";
+static u32 rp, op_w, op_h, op_bm;
+static void op_fill(u32 i) { GFX(-342, [XA1] = rp, [XD0] = i & 255); GFX(-306, [XA1] = rp, [XD0] = 0, [XD1] = 0, [XD2] = 255, [XD3] = 255); }
+static void op_copy(u32 i) { GFX(-552, [XA0] = rp, [XD0] = 0, [XD1] = 0, [XA1] = rp, [XD2] = 256 + (i & 1) * 8, [XD3] = 8, [XD4] = 256, [XD5] = 256, [XD6] = 0xC0); }
+static void op_scroll(u32 i) { (void)i; GFX(-396, [XA1] = rp, [XD0] = 0, [XD1] = 8, [XD2] = 0, [XD3] = 0, [XD4] = op_w - 1, [XD5] = op_h - 1); }
+static void op_planar(u32 i) { GFX(-606, [XA0] = op_bm, [XD0] = 0, [XD1] = 0, [XA1] = rp, [XD2] = (i & 1) * 16, [XD3] = 0, [XD4] = 256, [XD5] = 256, [XD6] = 0xC0); }
+static void op_text(u32 i) { GFX(-240, [XA1] = rp, [XD0] = 8, [XD1] = 20 + (i & 15) * 10); GFX(-60, [XA1] = rp, [XA0] = (u32)txt, [XD0] = 64); }
+static void op_pixel(u32 i) { GFX(-324, [XA1] = rp, [XD0] = i & 511, [XD1] = 300 + ((i >> 9) & 7)); }
+/* ns per operation: the median of REPS windows of the given number of frames, each window from half a frame after
+ * a vertical blank, so that it holds the interrupt work of that many frames (a window that starts at the vertical
+ * blank has one at each end). The window ends with the first group of batch operations past its length; the clock
+ * is read once a group (read after each pixel, it added 16 % to the pixel value under qemu). */
+static u32 rtg_ops(void (*op)(u32), u32 frames, u32 batch)
+{
+	u32 g, i = 0, k, n, c, v[REPS];
+	struct tw t;
+	for (g = 0; g < REPS; g++) {
+		tof(); tw_start(&t);
+		while (tw_clk(&t) < FRAME / 2) ;
+		tw_start(&t);
+		for (n = 0, c = 0; c < frames * FRAME; n += batch, c = tw_clk(&t)) for (k = 0; k < batch; k++) op(i++);
+		v[g] = c2ns(c, n);
+	}
+	return median(v, REPS);
+}
 static void sp_rtg(void)
 {
-	static const char txt[] = "The quick brown fox jumps over the lazy dog 0123456789 ABCDEFGHIJ";
-	u32 wb, mid, scr, rp, w, h, bm, i, n, g, v[REPS];
-	struct tw t;
+	u32 wb, mid, scr, i;
 	head(S_SP_H_RTG);
 	if (RTGINFO[0] != 0x52544749u)                 /* RTG_MAGIC (p96/card.h) */ { notdone(S_NOT_MEASURED, S_SP_H_RTG, T(S_SP_R_NORTG)); return; }
 	wb = INTU(-510, [XA0] = 0);
@@ -294,55 +317,21 @@ static void sp_rtg(void)
 		scr = INTU(-612, [XA0] = 0, [XA1] = (u32)tags);
 	}
 	if (!scr) { notdone(S_NOT_OPENED, S_SP_H_RTG, T(S_SP_R_NOSCREEN)); return; }
-	rp = scr + 84; w = R16(scr + 12); h = R16(scr + 14);
+	rp = scr + 84; op_w = R16(scr + 12); op_h = R16(scr + 14);
 	for (i = 0; i < 10; i++) GFX(-270);
-	/* each operation in REPS groups of n, a group from a vertical blank; the median group is the value */
-	n = 16;
-	for (g = 0; g < REPS; g++) {
-		tof(); tw_start(&t);
-		for (i = g * n; i < (g + 1) * n; i++) { GFX(-342, [XA1] = rp, [XD0] = i & 255); GFX(-306, [XA1] = rp, [XD0] = 0, [XD1] = 0, [XD2] = 255, [XD3] = 255); }
-		v[g] = tw_clk(&t);
-	}
-	val(S_SPI_R_FILL, c2us(median(v, REPS) / n), S_SPU_US_OP);
-	for (g = 0; g < REPS; g++) {
-		tof(); tw_start(&t);
-		for (i = g * n; i < (g + 1) * n; i++) GFX(-552, [XA0] = rp, [XD0] = 0, [XD1] = 0, [XA1] = rp, [XD2] = 256 + (i & 1) * 8, [XD3] = 8, [XD4] = 256, [XD5] = 256, [XD6] = 0xC0);
-		v[g] = tw_clk(&t);
-	}
-	val(S_SPI_R_COPY, c2us(median(v, REPS) / n), S_SPU_US_OP);
-	n = 4;
-	for (g = 0; g < REPS; g++) {
-		tof(); tw_start(&t);
-		for (i = 0; i < n; i++) GFX(-396, [XA1] = rp, [XD0] = 0, [XD1] = 8, [XD2] = 0, [XD3] = 0, [XD4] = w - 1, [XD5] = h - 1);
-		v[g] = tw_clk(&t);
-	}
-	val(S_SPI_R_SCROLL, c2us(median(v, REPS) / n), S_SPU_US_OP);
-	bm = GFX(-918, [XD0] = 256, [XD1] = 256, [XD2] = 8, [XD3] = 1, [XA0] = 0);      /* AllocBitMap, BMF_CLEAR */
-	if (bm) {
-		for (g = 0; g < REPS; g++) {
-			tof(); tw_start(&t);
-			for (i = g * n; i < (g + 1) * n; i++) GFX(-606, [XA0] = bm, [XD0] = 0, [XD1] = 0, [XA1] = rp, [XD2] = (i & 1) * 16, [XD3] = 0, [XD4] = 256, [XD5] = 256, [XD6] = 0xC0);
-			v[g] = tw_clk(&t);
-		}
-		val(S_SPI_R_PLANAR, c2us(median(v, REPS) / n), S_SPU_US_OP);
+	/* each operation over whole frames (rtg_ops) */
+	val(S_SPI_R_FILL, rtg_ops(op_fill, 1, 1) / 1000, S_SPU_US_OP);
+	val(S_SPI_R_COPY, rtg_ops(op_copy, 1, 1) / 1000, S_SPU_US_OP);
+	val(S_SPI_R_SCROLL, rtg_ops(op_scroll, 2, 1) / 1000, S_SPU_US_OP);
+	op_bm = GFX(-918, [XD0] = 256, [XD1] = 256, [XD2] = 8, [XD3] = 1, [XA0] = 0);      /* AllocBitMap, BMF_CLEAR */
+	if (op_bm) {
+		val(S_SPI_R_PLANAR, rtg_ops(op_planar, 6, 1) / 1000, S_SPU_US_OP);
 		GFX(-228);                                   /* WaitBlit */
-		GFX(-924, [XA0] = bm);
+		GFX(-924, [XA0] = op_bm);
 	}
 	GFX(-342, [XA1] = rp, [XD0] = 1);
-	n = 16;
-	for (g = 0; g < REPS; g++) {
-		tof(); tw_start(&t);
-		for (i = g * n; i < (g + 1) * n; i++) { GFX(-240, [XA1] = rp, [XD0] = 8, [XD1] = 20 + (i & 15) * 10); GFX(-60, [XA1] = rp, [XA0] = (u32)txt, [XD0] = 64); }
-		v[g] = tw_clk(&t);
-	}
-	val(S_SPI_R_TEXT, c2us(median(v, REPS) / n), S_SPU_US_OP);
-	n = 2048;
-	for (g = 0; g < REPS; g++) {
-		tof(); tw_start(&t);
-		for (i = g * n; i < (g + 1) * n; i++) GFX(-324, [XA1] = rp, [XD0] = i & 511, [XD1] = 300 + (i >> 9));
-		v[g] = tw_clk(&t);
-	}
-	val(S_SPI_R_PIXEL, c2ns(median(v, REPS), n), S_SPU_NS_OP);
+	val(S_SPI_R_TEXT, rtg_ops(op_text, 1, 1) / 1000, S_SPU_US_OP);
+	val(S_SPI_R_PIXEL, rtg_ops(op_pixel, 1, 64), S_SPU_NS_OP);
 	INTU(-66, [XA0] = scr);
 }
 
