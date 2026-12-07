@@ -488,8 +488,10 @@ void beam_live(void)
 }
 
 /* Amiga interrupt levels for the dispatched INTREQ bits (Amiga HRM: PORTS 2, VERTB 3, EXTER 6).
- * EXTER runs at 5 here so the VIA tick (IPL 6) can always nest and keep the virtual CIAs counting. */
+ * EXTER runs at 5 here so the VIA tick (IPL 6) can always nest and keep the virtual CIAs counting;
+ * a program's own level 6 handler on VBR 0 runs at 6 (disp_set). */
 volatile u16 disp_sr;
+static int on0;                     /* the tick found VBR 0 (vecs_service1): custom-page reads trap */
 
 static void heartbeat(u32 pc, u32 ipl);
 static int fv_seen;
@@ -501,15 +503,22 @@ static u16 render_wait;
 static const u8 lev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5 };
 static const u8 alev[14] = { 1, 1, 1, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 6 };
 /* disp_sr, disp_vec, disp_prog for INTREQ bit b: the handler of its level in the Amiga vector table
- * (vbr.c), exec's (IntVects, cart.S) or a program's own (entered as an autovector); b, or -1 */
+ * (vbr.c), exec's (IntVects, cart.S) or a program's own (entered as an autovector); b, or -1.
+ * A program's own level 6 handler on VBR 0 runs at IPL 6, as on an Amiga: at 5 the VIA1 tick
+ * nests, and a tick taken before acc_fault's first instruction stacks its 8-byte frame under the
+ * handler's 60-byte access fault frame (M68040 UM 8.3, 8.4.6: no CPU mode keeps it off the active
+ * stack). Turrican 3's level 6 handler runs on its sound mixer's stack (cart.S ISTACKM), whose 148
+ * bytes then ran out: qemu stopped with "DOUBLE MMU FAULT" (2 of 8 runs). On VBR 0 the custom page
+ * traps reads, so a raster wait in the handler still sees the beam move (beam_live); on vbr_tab its
+ * cells change only in the tick, and the level stays at 5. */
 static int disp_set(int b)
 {
 	u32 slot = 24u + alev[b], h = vbr_get((int)slot);
 	static u32 said[8];
 	static u8 said_n;                          /* a program that switches handlers all the time: 16 lines */
-	disp_sr = (u16)(0x2000 | (lev[b] << 8));
 	disp_vec = (u16)(slot * 4);
 	disp_prog = h == vbr_exec_tab[slot] ? 0 : h;
+	disp_sr = (u16)(0x2000 | ((disp_prog && alev[b] == 6 && on0 ? 6 : lev[b]) << 8));
 	if (h & 1) return -1;                      /* no handler a CPU could enter */
 	if (disp_prog && said[alev[b]] != h) {
 		said[alev[b]] = h;
@@ -535,7 +544,6 @@ static int vecs_service1(int ipl, u32 pc, u32 fv);
  * of a short frame). The system's views keep LOF 1: graphics then loads the long-field copper list at
  * every frame, and the renderer draws both fields from it (vecs_render, "Interlace"). */
 static u16 lof = 0x8000;
-static int on0;
 int vecs_service(int ipl, u32 pc, u32 fv)
 {
 	int r;

@@ -25,7 +25,8 @@ table", at address 0 as on a 68000.
 - Amiga interrupt level n: while the Amiga table holds exec's handler at $60 + 4n, the interrupt goes
   through exec's IntVects; when a program put its own handler there, that handler is entered as the
   CPU enters an autovector (format 0 frame, vector offset $60 + 4n, the SR of the interrupted code
-  stacked, the level's IPL; EXTER at IPL 5 so the VIA1 tick can nest).
+  stacked, the level's IPL; EXTER at IPL 5 so the VIA1 tick can nest, except a program's own level 6
+  handler on VBR 0, entered at IPL 6 as on an Amiga: see the stack note below).
 - Writes into vbr_tab (a program that reads VBR with MOVEC and writes, say, $6C(VBR)): the page is
   write protected; each long written goes into the same slot of the Amiga table and vbr_tab keeps its
   value. Writing back a value read from vbr_tab restores the handler the Amiga table had at start.
@@ -58,7 +59,14 @@ table", at address 0 as on a 68000.
   80 of them. A VIA1 tick or SCC interrupt taken before the first instruction of the access fault or
   trace handler (which raises the IPL to 7) dispatches nothing into the Amiga level (cart.S
   FIRSTINSN): the next tick does, so no Amiga handler runs on the interrupted stack under the fault
-  frame.
+  frame. Such a tick still stacks its own 8-byte frame under the fault frame (M68040 UM 8.3, 8.4.6:
+  no CPU mode keeps it off the active stack). Turrican 3's level 6 handler, entered at IPL 5, took
+  that tick over its own fault frame and overran the mixer's 148 bytes (qemu "DOUBLE MMU FAULT" in 2
+  of 8 runs). So a program's own level 6 handler on VBR 0 runs at IPL 6 (vecs.c disp_set), where the
+  tick cannot nest: 20 of 20 runs reach the first level. On VBR 0 a custom-page read moves the beam
+  (beam_live), so a raster wait in such a handler ends; the virtual CIA timers count only in the
+  tick, so a handler that polls a CIA timer for its underflow would wait for ever. On vbr_tab the
+  level stays at 5: there the custom page's cells change only in the tick.
 - Limits: a handler entered through a frame a program builds by hand for a 68000 (6 bytes, then RTE)
   fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
   installed through vbr_tab, loops.
