@@ -10,7 +10,22 @@ bench command. Index: ../README.md.
     python3 -I tests/run.py --hdf <hdf> --mem 8 --only wb_rom   # every qemu run with that many MB of RAM (default 64)
 
 <hdf>: a Workbench 3.1 volume image with Picasso96 2.0 (copied for each test, never modified).
-tests/run.py builds everything (make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test; the release test also
+
+### Test volume
+
+Built in a scratch folder <d> (DESIGN.md D6; xdftool and python from /Volumes/osport/common/venv/bin):
+
+    mkdir -p <d>/adfs   # amiga-wb31_{install,workbench,extras,storage,locale,fonts}.adf: links to the [!] ADFs of
+                        # resources/os/install/amigaos/Workbench3.1, Workbench v3.1 rev 40.42 (1994)(Commodore)(M10)
+    gunzip -c analysis/evidence/wb31_hdf_install/WB31-CLEAN.pre-install.hdf.gz > <d>/pre.hdf   # main checkout only
+    xdftool <d>/wb31.hdf create size=350Mi + format WB31 ffs
+    python -I tools/wb31_hdf_prep.py <d>/pre.hdf <d>/wb31.hdf
+    python -I tools/wb31_hdf_install.py install <d>/adfs <d>/wb31.hdf <d>/manifest.json <d>/install.txt
+    cp <d>/wb31.hdf <d>/wb31_p96.hdf && python3 -I boot/p96/install.py <d>/wb31_p96.hdf   # after make p96
+
+Check: `wb31_hdf_install.py verify` gives 572 files, 92 directories, 3335024 bytes. A worktree also needs
+boot/cart/ks.rom copied from the main checkout (not in git).
+tests/run.py builds everything (make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest shrtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test; the release test also
 make RELEASE=1), runs the tests in qemu without a window (QEMU_DISPLAY=cocoa: with one) and with the sound to a WAV file or to none (3 at a time, -j), compares each with its
 expected result, prints a summary table (also out/tests/summary.txt) and exits 1 on a failure (START
 results not counted, see below).
@@ -27,6 +42,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | multiview | Mac ROM | MultiView with an IFF ILBM (generated) from S:User-Startup: its green and blue bars on the screen, no [alert]/[exc] |
 | reboot | Mac ROM | bench/reboot: ColdReboot, boot #02, "[reboot] later boot", Workbench |
 | sprites | -kernel | bench/sprtest: all 8 sprites with DMA (reuse in one list) and in manual mode (copper and CPU writes), an attached pair, BPLCON2 priorities in single and dual playfield (PF2H scroll), AGA BPLCON4 colour banks and 32-pixel sprites; every display pixel of each phase and the CLXDAT values equal bench/check_sprtest.py's model |
+| shres | -kernel | bench/shrtest on the ECS chip set (qemu `-append chipset=ecs`, see "Bench") and on the AGA chip set, super-hires: known colour registers in a 512-pixel window shown 1:1 (ECS Denise: one register for two pixels, upper and lower bits of the guns); sprites 0-3 with 70 ns pixels, an attached pair, BPLCON2 priorities, sprites across the window's edges, sprites 4-7 (ECS Denise: not shown, playfield cleared); the border (ECS Denise: lower bits of COLOR00); a 1264-pixel window shown 2:1 with the registers in graphics.library's super-hires encoding; DBLPF, 3 planes and hires with 5 planes (no bitplane DMA), 1 plane; AGA also 8 planes with 64-bit fetches, BPLAM, 256 colours and 35 ns sprites. Every pixel of the Mac screen of each phase and the CLXDAT values equal bench/check_shrtest.py's model. The model equals WinUAE's ECS Denise and Lisa (mainline of 2026-11-29) in every pixel of the display window, the border beside it and CLXDAT: bench/shrtest_winuae.py runs `shrtest SER` there |
 | release | Mac ROM, single image | make RELEASE=1 with the trace scan clean (binaries and image), Workbench screen = tests/ref/release.ppm.gz, no serial output |
 | hwprobe | Mac ROM | bench/hwprobe SYSTEM, CART, TEST and SCSI from S:User-Startup: the four reports in S:Probe, all 10 blitter patterns pass, serial.device answers afterwards, no [alert]/[exc] |
 | profile | Mac ROM | P held during the stage 2 countdown: Mac profile.txt with every section (ROM checksum matching), Mac profile.bin records, the HFS volume readable by hfsutils, the takeover after it |
@@ -40,7 +56,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | profiles | Mac ROM | Joystick Options Layer Enabled, Use; Profiles...: Save As "game" and "gamex", Delete profile 2, Rename profile 1 to "games"; Optimal Settings, Boot: layer off; a new qemu run on the same disk with key 1 held through the countdown: profile 1 in effect without the menu, layer on |
 | paula | Mac ROM | one boot per Paula level (settings block written by the test): bench/paulatest with the WAV capture; Disabled silent on the left, Minimum/Standard/Maximum at 554.2 Hz (2 %) with the high-frequency ratio falling from level to level; each level's CPU cost from the cartridge log |
 | fpu | Mac ROM | stage 2: FRESTORE of a null frame, then FSAVE: a null frame ("[s2] FPU reset state: FSAVE frame 00000000"), as on a 68040 |
-| traps | Mac ROM | bench/traptest: VBR 0, then "move.w $DFF006,$3FC.w" (a custom-page read, trapped on VBR 0, and a write into page 0, trapped again): the IPL after it is the one before it (0); then BPLCON0 with LACE: VPOSR LOF takes both values; a trapped custom-register write at IPL 7 writes at most 60 bytes below sp (its format 7 frame); CIA-B timer B one-shot: TB seen in ICR, gone at the next read; at task level SERPER written, then 50 frames counted (no SCC interrupt storm with the console on channel B); Workbench, no [alert]/[exc] |
+| traps | Mac ROM | bench/traptest: VBR 0, then "move.w $DFF006,$3FC.w" (a custom-page read, trapped on VBR 0, and a write into page 0, trapped again): the IPL after it is the one before it (0); then BPLCON0 with LACE: VPOSR LOF takes both values; a trapped custom-register write at IPL 7 writes at most 60 bytes below sp (its format 7 frame); CIA-B timer B one-shot: TB seen in ICR, gone at the next read; a level 6 handler written at $78, CIA-B TB with its interrupt on: entered once at IPL 6 (SR $2600), autovector frame with vector offset $78 and the SR of IPL 0; CIA-B TB polled at IPL 6 in ICR and at IPL 7 in INTREQR: seen (vecs.c cia_live); at IPL 7 a CIA-B TB one-shot from $6000 polled after 52 ms without a CIA read: found below $3000 before its underflow (vecs.c cia_count, CIA_STEP); at task level SERPER written, then 50 frames counted (no SCC interrupt storm with the console on channel B); Workbench, no [alert]/[exc] |
 | cpu | -kernel | bench/cputest from S:User-Startup: MOVE from SR in user mode, 68000 RTE after a format error (entered through vector 14: qemu's RTE takes any format), vectors written at VBR (TRAP #15, level 4), every check ok, no [alert]/[exc] |
 | cpumenu | Mac ROM | Early Startup Control, CPU Options...: 68000 (CPU Caches and 68000 Compatibility follow on Automatic), Use, Boot: the settings line, AttnFlags $8000 set by the cartridge, and "cputest INFO REBOOT" on Workbench reports AttnFlags with no CPU or FPU bit and CacheControl with no cache on, then ColdReboot; with the mouse button held the menu opens again: CPU Automatic (68040), Use, Boot: the CPU equipped with Copyback, AttnFlags of a 68040 and both caches on |
 | midi | Mac ROM | stage 2 measures no TRxC clock on qemu's SCC; Serial Options shows MIDI Clock Automatic (None) and Paula Serial Automatic (Modem Port); MIDI Clock 1 MHz, Save, Boot; after the ColdReboot serial.device has the clock for both ports and sertest_host.py scenario midi passes (31250 accepted, 30000 refused, 2048 bytes each way and MIDI messages at 31250: qemu ignores the clock source, so the data path at the nominal rate); the saved block is version 5 and the next Mac startup hands the setting over |
@@ -116,3 +132,7 @@ The same image on qemu with the real ROM:
       -serial file:A.log -serial file:B.log -display cocoa
 
 Runs are in runs/ (drive.py layout).
+
+On the -kernel bench (`-kernel out/vecs.elf`, no Mac ROM, no boot settings) the chip set presented is the
+build's; `-append chipset=ocs`, `chipset=ecs` or `chipset=aga` presents that one (cart/vecs.c bootinfo), as
+the Early Startup Control's Chip Set entry does on a Mac.

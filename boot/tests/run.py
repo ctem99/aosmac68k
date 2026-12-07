@@ -37,6 +37,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   sprites    bench: bench/sprtest draws all 8 sprites (DMA and manual mode, attached pairs,
              priorities, dual playfield, AGA colour banks); every display pixel of each phase and the
              CLXDAT values checked against bench/check_sprtest.py
+  shres      bench: bench/shrtest on the ECS chip set (qemu -append chipset=ecs) and on the AGA chip
+             set: super-hires colour registers, sprites, border, plane limits, AGA 8 planes and 35 ns
+             sprites; every pixel of the Mac screen of each phase and the CLXDAT values checked against
+             bench/check_shrtest.py
   release    rom: make RELEASE=1 (binaries and the single image pass the trace scan, tests/scan.py), the
              image boots to Workbench (screen against tests/ref/release) with no serial output
   hwprobe    rom: bench/hwprobe SYSTEM, CART, TEST and SCSI reports in S:Probe
@@ -95,7 +99,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              68040 (qemu with tests/qemu-m68k-fsave.patch)
   traps      rom: bench/traptest: on VBR 0 an instruction that traps twice in the write trap leaves
              the IPL it had before (0); with BPLCON0 LACE, VPOSR LOF alternates; a trapped write
-             puts no more than its 60-byte frame below sp; an ICR read clears CIA-B TB; after a
+             puts no more than its 60-byte frame below sp; an ICR read clears CIA-B TB; a level 6
+             handler written at $78 runs at IPL 6; CIA-B TB polled at IPL 6 (ICR) and 7
+             (INTREQR) underflows; a one-shot polled after a 52 ms gap is
+             seen in its window; after a
              SERPER write the program goes on (no SCC interrupt storm)
   windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen;
              copper WAITs past line 255 (VP at or below the line passed at once)
@@ -977,7 +984,10 @@ def t_traps(args, d):
     then a write into page 0) leaves the IPL it had before (0), not IPL 7 (cart/chip.c trace_one); with
     BPLCON0 LACE, VPOSR LOF takes both values (vecs.c lof); a trapped custom-register write writes no
     more than the access fault frame (60 bytes) below sp (cart.S ISTACKM); a read of CIA-B ICR clears
-    timer B's flag (chip.c, CIA pages on VBR 0); after a SERPER write on the Mac ROM start (console on
+    timer B's flag (chip.c, CIA pages on VBR 0); a level 6 handler written at $78 runs at IPL 6
+    (vecs.c disp_set); at IPL 6 a polled CIA-B timer B underflows and shows in ICR, at IPL 7 in
+    INTREQR (vecs.c cia_live); after 52 ms without a CIA read, a polled one-shot timer is found in its
+    window before it underflows (vecs.c CIA_STEP); after a SERPER write on the Mac ROM start (console on
     SCC channel B) the program goes on (devices/serial.c macser_irq, Tx IP reset by RR0)"""
     import re
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'traptest'), 'c/traptest')], ['traptest'])
@@ -996,11 +1006,25 @@ def t_traps(args, d):
         check(m, 'Not run: traptest ICR check')
         check(m.group(2) == 'y', 'Not seen: CIA-B timer B flag in ICR on VBR 0')
         check(m.group(1) == 'y', 'Not cleared: CIA-B ICR after a read on VBR 0')
+        m = q.wait_log(r'\[traptest\] level 6 handler: ([0-9A-F]{8}), frame SR ([0-9A-F]{4}), handler SR ([0-9A-F]{4}), vector ([0-9A-F]{4})', 30)
+        check(m, 'Not run: traptest level 6 handler')
+        check(int(m.group(1), 16) >= 1, 'Not entered: the level 6 handler written at $78 on VBR 0')
+        check(int(m.group(3), 16) & 0x0700 == 0x0600, 'Not at IPL 6: the level 6 handler on VBR 0 runs with SR %s' % m.group(3))
+        check(int(m.group(2), 16) & 0x0700 == 0 and int(m.group(4), 16) & 0x0FFF == 0x078, 'Not an autovector frame: frame SR %s, vector %s' % (m.group(2), m.group(4)))
+        m = q.wait_log(r'\[traptest\] CIA-B TB at IPL 6: seen (\w), cleared by a read (\w); INTREQR EXTER at IPL 7: (\w)', 30)
+        check(m, 'Not run: traptest CIA reads at IPL 6-7')
+        check(m.group(1) == 'y', 'Not seen: CIA-B timer B underflow polled in ICR at IPL 6 (the timers count only in the tick)')
+        check(m.group(2) == 'y', 'Not cleared: CIA-B ICR after a read at IPL 6')
+        check(m.group(3) == 'y', 'Not seen: INTREQR EXTER polled at IPL 7 after a CIA-B timer B underflow')
+        m = q.wait_log(r'\[traptest\] CIA-B TB one-shot polled after 52 ms without a read: window seen (\S)', 30)
+        check(m, 'Not run: traptest CIA-B TB poll after a gap')
+        check(m.group(1) != '-', 'Not timed: traptest busy loop (CIA-B TB did not count at IPL 7)')
+        check(m.group(1) == 'y', 'Not seen: CIA-B TB below $3000 after a 52 ms gap (the gap counted in one step past 0)')
         check(q.wait_log(r'SERPER written, 50 frames later', 30), 'Not run on: traptest after its SERPER write (SCC interrupt storm)')
         check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
         time.sleep(3)
         no_bad(q)
-    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read' % below
+    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap' % below
 
 
 def t_windows(args, d):
@@ -1088,6 +1112,46 @@ def t_sprites(args, d):
         want = C.expected_clx(ph)
         check(clx[ph] == want, 'Not matched: phase %d CLXDAT %s (expected %s)' % (ph, ' '.join('%04x' % v for v in clx[ph]), ' '.join('%04x' % v for v in want)))
     return 'phases %s: every pixel and CLXDAT as expected' % ','.join(str(ph) for ph, _ in shots)
+
+
+def t_shres(args, d):
+    """bench/shrtest (super-hires) once on the ECS chip set (qemu -append chipset=ecs: cart/vecs.c bootinfo)
+    and once on the AGA chip set: every pixel of the Mac screen of each phase and the CLXDAT values against
+    bench/check_shrtest.py's model"""
+    sys.path.insert(0, os.path.join(BOOT, 'bench'))
+    import check_shrtest as C
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'shrtest'), 'c/shrtest')], ['Run >NIL: shrtest'])
+    notes = []
+    for chip in ('ecs', 'aga'):
+        aga = chip == 'aga'
+        sub = os.path.join(d, chip)
+        shots, clx = [], {}
+        with Q.Qemu('shres-' + chip, sub, bench_args(hdf) + ['-append', 'chipset=' + chip], bios=False, console='A') as q:
+            m = q.wait_log(r'\[shrtest\] start (\w+)', 150)
+            check(m, 'Not started: shrtest (%s)' % chip)
+            check(m.group(1) == chip, 'Not presented: chip set %s (shrtest found %s)' % (chip, m.group(1)))
+            for ph in C.PHASES[aga]:
+                m = q.wait_log(r'\[shrtest\] phase %d ready clxdat ([0-9a-f]{4})' % ph, 90)
+                check(m, 'Not reached: shrtest phase %d (%s)' % (ph, chip))
+                time.sleep(0.7)
+                p = os.path.join(sub, 'phase%d.ppm' % ph)
+                q.screendump(p)
+                shots.append((ph, p))
+                clx[ph] = [int(m.group(1), 16)]
+                if ph == 2:
+                    m = q.wait_log(r'\[shrtest\] phase 2 clxcon 1041 clxdat ([0-9a-f]{4})', 30)
+                    check(m, 'Not printed: CLXDAT with CLXCON $1041 (%s)' % chip)
+                    clx[2].append(int(m.group(1), 16))
+            check(q.wait_log(r'\[shrtest\] done', 60), 'Not completed: shrtest (%s)' % chip)
+            no_bad(q)
+        for ph, p in shots:
+            bad, n = C.check(p, aga, ph)
+            if bad:
+                raise Fail('Not matched: %s phase %d, %d of %d pixels (first X %d Y %d want %s got %s)' % ((chip, ph, len(bad), n) + bad[0]))
+            want = C.expected_clx(ph, aga)
+            check(clx[ph] == want, 'Not matched: %s phase %d CLXDAT %s (expected %s)' % (chip, ph, ' '.join('%04x' % v for v in clx[ph]), ' '.join('%04x' % v for v in want)))
+        notes.append('%s phases %s' % (chip.upper(), ','.join(str(ph) for ph, _ in shots)))
+    return '%s: every pixel and CLXDAT as expected' % '; '.join(notes)
 
 
 def t_release(args, d):
@@ -2016,7 +2080,7 @@ def t_speed(args, d):
 
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
-         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
+         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites), ('shres', 'bench', t_shres),
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
@@ -2051,8 +2115,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'macfs', 'macfs-host', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'cputest', 'shutdown', 'installer', 'wintest', 'vbrtest', 'chkautoinc-test'],
+        print('build: make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest shrtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'macfs', 'macfs-host', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'shrtest', 'paulatest', 'traptest', 'cputest', 'shutdown', 'installer', 'wintest', 'vbrtest', 'chkautoinc-test'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

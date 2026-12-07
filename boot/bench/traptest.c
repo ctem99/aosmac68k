@@ -14,8 +14,19 @@
  * (the access fault frame, format 7, 60 bytes; cart.S ISTACKM keeps the handler's registers off that
  * stack). Then at IPL 5, CIA-B timer B one-shot with latch $40 (CIA-B's ICR mask has TB off): ICR
  * read until TB shows, then read once more: an 8520 clears ICR when it is read (chip.c, CIA pages on
- * VBR 0), so TB is gone. CRB gets its value back. Last, at task level: SERPER written, then 50
- * frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
+ * VBR 0), so TB is gone. CRB gets its value back. Then a level 6 handler written at $78 on VBR 0
+ * (vbr.c: the Amiga view of the guarded slot), CIA-B timer B one-shot with TB on in the ICR mask and
+ * INTENA EXTER on, IPL 0 until the handler ran: it is entered as an autovector (vector offset $78)
+ * at IPL 6, as on an Amiga (vecs.c disp_set: at 5 the VIA1 tick nests under it). Its ICR read and
+ * INTREQ write trap at IPL 6. The VBR 0 view of $78 keeps the handler afterwards: a write of the
+ * cartridge's value read from the cell changes nothing (vbr.c), and nothing runs on VBR 0 after
+ * the test. ICR mask, CRB and INTENA get their values back. Then at IPL 6 (no VIA1 tick), CIA-B
+ * timer B one-shot: ICR read until TB shows, then once more (gone); at IPL 7 with TB on in the
+ * ICR mask: INTREQR read until EXTER shows (vecs.c cia_live: the CIA timers count on reads at IPL
+ * 6-7). Then at IPL 7, CIA-B timer B one-shot from $6000, 52 ms without a CIA read (a loop timed
+ * against TB first), then TBHI read until it is below $30: the counts of a gap reach the timers in
+ * steps of at most CIA_STEP (vecs.c cia_count), so the poll finds the counter in its window, as
+ * graphics.library's TOD test (Kickstart 40.063, $F8C4B8) finds TAHI below $80. Last, at task level: SERPER written, then 50 frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
  * (vecs.c vecs_service1 at VBR 0). Result on the debug console (RTGINFO[8]). Built by "make
  * traptest", position independent, one hunk. */
 typedef unsigned int u32;
@@ -96,6 +107,123 @@ __asm__(
 "	moveq	#3, %d7\n"
 "11:	move.l	%a0, %d1\n"
 "	move.b	%d1, 0xBFDF00\n"
+"	moveq	#0, %d5\n"
+"	move.w	0xDFF01C, %d5\n"			/* INTENAR */
+"	swap	%d5\n"
+"	move.b	0xBFDF00, %d5\n"			/* CRB */
+"	lea	l6_h(%pc), %a5\n"
+"	move.l	%a5, 0x78.w\n"			/* level 6 handler at $78, VBR 0 */
+"	move.b	#0x00, 0xBFDF00\n"
+"	move.b	#0x40, 0xBFD600\n"			/* TB latch $0040 */
+"	move.b	#0x00, 0xBFD700\n"
+"	tst.b	0xBFDD00\n"
+"	move.w	#0xA000, 0xDFF09A\n"			/* INTENA: EXTER on */
+"	move.b	#0x82, 0xBFDD00\n"			/* ICR mask: TB on */
+"	move.b	#0x19, 0xBFDF00\n"			/* one-shot, load, start */
+"	lea	l6_c(%pc), %a5\n"
+"	move.l	#200000, %d1\n"
+"	move.w	#0x2000, %sr\n"
+"12:	tst.l	(%a5)\n"
+"	bne.s	13f\n"
+"	subq.l	#1, %d1\n"
+"	bne.s	12b\n"
+"13:	ori.w	#0x0700, %sr\n"
+"	move.b	#0x02, 0xBFDD00\n"			/* ICR mask: TB off */
+"	move.b	%d5, 0xBFDF00\n"
+"	swap	%d5\n"
+"	btst	#13, %d5\n"
+"	bne.s	14f\n"
+"	move.w	#0x2000, 0xDFF09A\n"			/* INTENA: EXTER off, as found */
+"14:	move.w	#0x2600, %sr\n"			/* IPL 6: no VIA1 tick */
+"	moveq	#0, %d1\n"
+"	move.b	0xBFDF00, %d1\n"
+"	move.l	%d1, %a5\n"				/* CRB */
+"	move.b	#0x00, 0xBFDF00\n"
+"	move.b	#0x40, 0xBFD600\n"			/* TB latch $0040 */
+"	move.b	#0x00, 0xBFD700\n"
+"	tst.b	0xBFDD00\n"
+"	move.b	#0x19, 0xBFDF00\n"			/* one-shot, load, start */
+"	move.l	#200000, %d1\n"
+"15:	move.b	0xBFDD00, %d5\n"
+"	btst	#1, %d5\n"
+"	bne.s	16f\n"
+"	subq.l	#1, %d1\n"
+"	bne.s	15b\n"
+"	moveq	#0, %d5\n"
+"	bra.s	17f\n"
+"16:	moveq	#1, %d5\n"				/* TB seen */
+"	move.b	0xBFDD00, %d1\n"
+"	btst	#1, %d1\n"
+"	beq.s	17f\n"
+"	moveq	#3, %d5\n"				/* still set at the next read */
+"17:	lea	cl_res(%pc), %a0\n"
+"	move.b	%d5, (%a0)\n"
+"	move.w	#0x2700, %sr\n"			/* IPL 7: INTREQR EXTER from CIA-B TB */
+"	move.w	#0x2000, 0xDFF09C\n"
+"	move.b	#0x82, 0xBFDD00\n"			/* ICR mask: TB on */
+"	move.b	#0x19, 0xBFDF00\n"
+"	moveq	#0, %d5\n"
+"	move.l	#200000, %d1\n"
+"18:	move.w	0xDFF01E, %d5\n"
+"	btst	#13, %d5\n"
+"	bne.s	19f\n"
+"	subq.l	#1, %d1\n"
+"	bne.s	18b\n"
+"	moveq	#0, %d5\n"
+"	bra.s	20f\n"
+"19:	moveq	#1, %d5\n"
+"20:	move.b	%d5, 1(%a0)\n"
+"	tst.b	0xBFDD00\n"				/* TB cleared */
+"	move.b	#0x02, 0xBFDD00\n"			/* ICR mask: TB off */
+"	move.w	#0x2000, 0xDFF09C\n"			/* INTREQ: EXTER off */
+"	movem.l	%d0/%d6-%d7/%a1, -(%sp)\n"
+"	move.b	#0x00, 0xBFDF00\n"			/* IPL 7: CIA-B TB continuous from $FFFF */
+"	move.b	#0xFF, 0xBFD600\n"
+"	move.b	#0xFF, 0xBFD700\n"
+"	move.b	#0x11, 0xBFDF00\n"
+"	moveq	#7, %d1\n"
+"21:	tst.b	0xBFD700\n"				/* reads that count what is owed from before */
+"	dbf	%d1, 21b\n"
+"	move.l	#1000, %d7\n"
+"22:	bsr	rdtb\n"				/* loop of d7 passes timed in E-clock counts (d6) */
+"	move.l	%d5, %d6\n"
+"	move.l	%d7, %d1\n"
+"23:	subq.l	#1, %d1\n"
+"	bne.s	23b\n"
+"	bsr	rdtb\n"
+"	sub.w	%d5, %d6\n"
+"	and.l	#0xFFFF, %d6\n"
+"	cmp.l	#2000, %d6\n"			/* 2000 counts (2.8 ms): under CIA_STEP, so counted whole */
+"	bcc.s	24f\n"
+"	add.l	%d7, %d7\n"
+"	cmp.l	#0x10000000, %d7\n"
+"	bcs.s	22b\n"
+"	moveq	#2, %d5\n"				/* the timer did not count: no result */
+"	bra.s	28f\n"
+"24:	mulu.l	#37000, %d1:%d7\n"			/* passes for 37000 counts (52 ms) */
+"	divu.l	%d6, %d1:%d7\n"
+"	move.b	#0x00, 0xBFDF00\n"			/* TB one-shot from $6000 */
+"	move.b	#0x00, 0xBFD600\n"
+"	move.b	#0x60, 0xBFD700\n"
+"	tst.b	0xBFDD00\n"
+"	move.b	#0x19, 0xBFDF00\n"
+"	tst.b	0xBFD700\n"				/* counted up to the start of the gap */
+"	move.l	%d7, %d1\n"
+"25:	subq.l	#1, %d1\n"				/* 52 ms without a CIA read: the next read counts them */
+"	bne.s	25b\n"
+"	moveq	#0, %d5\n"
+"	move.l	#20000, %d1\n"
+"26:	cmp.b	#0x30, 0xBFD700\n"			/* TBHI below $30, as graphics.library's TAHI below $80 */
+"	bcs.s	27f\n"
+"	subq.l	#1, %d1\n"
+"	bne.s	26b\n"
+"	bra.s	28f\n"
+"27:	moveq	#1, %d5\n"
+"28:	move.b	%d5, 2(%a0)\n"
+"	tst.b	0xBFDD00\n"				/* TB cleared */
+"	movem.l	(%sp)+, %d0/%d6-%d7/%a1\n"
+"	move.l	%a5, %d1\n"
+"	move.b	%d1, 0xBFDF00\n"			/* CRB back */
 "	ori.w	#0x0700, %sr\n"
 "	move.l	%d4, 0x3FC.w\n"
 "	movec	%d2, %vbr\n"
@@ -109,7 +237,39 @@ __asm__(
 "	or.l	%d1, %d0\n"
 "	ror.l	#8, %d7\n"
 "	or.l	%d7, %d0\n"
-"	rte\n");
+"	rte\n"
+"rdtb:	move.b	0xBFD700, %d1\n"			/* d5: TB counter (high byte read twice) */
+"	moveq	#0, %d5\n"
+"	move.b	0xBFD600, %d5\n"
+"	cmp.b	0xBFD700, %d1\n"
+"	bne.s	rdtb\n"
+"	lsl.w	#8, %d1\n"
+"	or.w	%d1, %d5\n"
+"	rts\n"
+"l6_h:	move.l	%a0, -(%sp)\n"				/* position independent: no absolute addresses */
+"	lea	l6_sr(%pc), %a0\n"
+"	move.w	4(%sp), (%a0)\n"			/* the stacked SR */
+"	move.w	%sr, 2(%a0)\n"
+"	lea	l6_fv(%pc), %a0\n"
+"	move.w	10(%sp), (%a0)\n"			/* format / vector offset */
+"	tst.b	0xBFDD00\n"				/* ICR read: TB cleared */
+"	move.w	#0x2000, 0xDFF09C\n"			/* INTREQ: EXTER off */
+"	lea	l6_c(%pc), %a0\n"
+"	addq.l	#1, (%a0)\n"
+"	move.l	(%sp)+, %a0\n"
+"	rte\n"
+"	.data\n"
+"	.even\n"
+"l6_c:	.long 0\n"
+"l6_sr:	.long 0\n"
+"l6_fv:	.word 0\n"
+"cl_res:	.long 0\n"
+"	.text\n");
+extern volatile u32 l6_c, l6_sr;
+extern volatile unsigned short l6_fv;
+extern volatile unsigned char cl_res[4];
+
+static void hx(char *p, u32 v, int n) { while (n--) { p[n] = "0123456789ABCDEF"[v & 15]; v >>= 4; } }
 
 int _start(void) __attribute__((section(".text.entry")));    /* offset 0: the load file's entry (mkhunk.py) */
 int _start(void)
@@ -129,6 +289,21 @@ int _start(void)
 	say(stk);
 	icr[34] = (r >> 24) == 1 ? 'y' : 'n'; icr[51] = (r >> 24) & 1 ? 'y' : 'n';
 	say(icr);
+	{
+		static char l6[] = "[traptest] level 6 handler: ????????, frame SR ????, handler SR ????, vector ????\n";
+		hx(l6 + 28, l6_c, 8); hx(l6 + 47, l6_sr >> 16, 4); hx(l6 + 64, l6_sr & 0xFFFF, 4); hx(l6 + 77, l6_fv, 4);
+		say(l6);
+	}
+	{
+		static char cl[] = "[traptest] CIA-B TB at IPL 6: seen ?, cleared by a read ?; INTREQR EXTER at IPL 7: ?\n";
+		cl[35] = cl_res[0] & 1 ? 'y' : 'n'; cl[56] = cl_res[0] == 1 ? 'y' : 'n'; cl[83] = cl_res[1] ? 'y' : 'n';
+		say(cl);
+	}
+	{
+		static char cg[] = "[traptest] CIA-B TB one-shot polled after 52 ms without a read: window seen ?\n";
+		cg[76] = cl_res[2] == 1 ? 'y' : cl_res[2] == 2 ? '-' : 'n';
+		say(cg);
+	}
 	/* Paula's serial port taken by a SERPER write (9600 baud) on the console's channel, whose Tx
 	 * buffer emptied before the Tx interrupt was enabled; the console's next byte on channel B (Mac
 	 * ROM start) makes qemu raise the SCC line for channel A's Tx interrupt (devices/serial.c
