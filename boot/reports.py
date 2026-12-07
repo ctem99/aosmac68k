@@ -3,7 +3,7 @@
 BlueSCSI image file on the host, without mounting it: the report table (report.h) in the block before
 the boot settings block of the AOS31_Payload partition, then the reserved files at the blocks it names.
 
-usage: python3 -I reports.py <image> [--list] [--show NAME] [--crash] [--dump NAME] [--extract DIR] [--summary]
+usage: python3 -I reports.py <image> [--list] [--show NAME] [--crash] [--dump NAME] [--extract DIR] [--summary] [--probe DIR]
   --list         the reserved files (default when nothing else is asked)
   --summary      the item lines (PASS / FAIL / CHECK, measured value, expected range) of Full check.txt
                  (Mac part, AmigaOS part) and Hardware test.txt, with their counts
@@ -11,15 +11,19 @@ usage: python3 -I reports.py <image> [--list] [--show NAME] [--crash] [--dump NA
   --crash        the crash report entries, oldest first, with their dump records decoded
   --dump NAME    the records of a .bin file
   --extract DIR  every file into DIR (text with LF line ends, .bin as stored)
-Exit status: 0, or 2 when the image has no report table.
+  --probe DIR    the files of S:Probe (HWProbe's reports) on the image's AmigaOS partition (AOS31_FFS of a
+                 single image) or on an AmigaOS volume image (.hdf) into DIR, through xdftool (env XDFTOOL);
+                 needs no report table
+Exit status: 0, or 2 when the image has no report table (--probe: no S:Probe).
 """
-import os, re, struct, sys
+import os, re, shutil, struct, subprocess, sys, tempfile
 
 B = 512
 KINDS = {1: 'Mac profile (level 1)', 2: 'Mac profile dump (level 1)', 3: 'crash report (level 2)',
          4: 'crash dump (level 2)', 5: 'diagnostics (level 2)', 6: 'diagnostics dump (level 2)',
          7: 'snapshot (level 3)', 8: 'full check (Mac part, AmigaOS part)', 9: 'hardware test'}
 STATUS = ('PASS  ', 'FAIL  ', 'CHECK ')
+XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
 
 
 def table(img):
@@ -122,11 +126,55 @@ def summary(img, ents):
     return fails
 
 
+def ffs_part(img):
+    """(start block, block count) of the AOS31_FFS partition of an Apple Partition Map, or None"""
+    with open(img, 'rb') as f:
+        for blk in range(1, 64):
+            f.seek(blk * B); e = f.read(B)
+            if e[:2] != b'PM': break
+            if e[48:80].split(b'\0')[0] == b'AOS31_FFS':
+                return struct.unpack('>II', e[8:16])
+    return None
+
+
+def probe(img, dst):
+    """S:Probe of the AmigaOS volume (the image itself when it starts with a DOS boot block) into dst"""
+    with open(img, 'rb') as f: head = f.read(4)
+    with tempfile.TemporaryDirectory() as td:
+        vol = img
+        if head[:3] != b'DOS':
+            part = ffs_part(img)
+            if not part:
+                print('Not read: S:Probe (%s has no AOS31_FFS partition and is no AmigaOS volume)' % img); return 2
+            vol = os.path.join(td, 'part.hdf')
+            with open(img, 'rb') as f, open(vol, 'wb') as o:
+                f.seek(part[0] * B); left = part[1] * B
+                while left:
+                    b = f.read(min(left, 1 << 22))
+                    if not b: break
+                    o.write(b); left -= len(b)
+        got = os.path.join(td, 'Probe')
+        r = subprocess.run([XDF, '-r', vol, 'read', 's/Probe', got], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if r.returncode or not os.path.isdir(got):
+            print('Not read: S:Probe on %s (%s)' % (img, r.stdout.strip()[-200:] or 'no such drawer')); return 2
+        os.makedirs(dst, exist_ok=True)
+        names = sorted(os.listdir(got))
+        for n in names:
+            shutil.move(os.path.join(got, n), os.path.join(dst, n))
+    print('Extracted: %d files of S:Probe to %s' % (len(names), dst))
+    for n in names:
+        print('  %-24s %8d bytes' % (n, os.path.getsize(os.path.join(dst, n))))
+    return 0
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0].startswith('-'):
         print(__doc__.strip()); return 2
     img, opts = a[0], a[1:]
+    if '--probe' in opts:
+        r = probe(img, opts[opts.index('--probe') + 1])
+        if r or opts == ['--probe', opts[-1]]: return r
     ents, flags = table(img)
     if ents is None:
         print('Not read: report table (%s has no AOS31_Payload partition with a valid table)' % img); return 2
