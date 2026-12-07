@@ -158,7 +158,9 @@ autocfg.h):
 - CPU Caches: Automatic (by CPU: 68000/68010 Disabled, 68EC020/68020 Instruction Only, 68030
   Write-Through, 68040 Copyback), Copyback, Write-Through (RAM pages write-through: code a program
   writes is fetched as written once the instruction cache misses), Data Only (write-through, the
-  instruction cache off: self-modifying code as on a 68000), Instruction Only, Disabled. The full
+  instruction cache off: self-modifying code as on a 68000, except a loop that lies within the first
+  six bytes of a half-line, which the 68040 can run from its cache line register with the instruction
+  cache off, M68040 UM 4.2; HWProbe COHERENCY measures it), Instruction Only, Disabled. The full
   tables give every RAM page of the layout the mode (memmap.h mm_build). The caches are
   pushed at the end of every disk DMA, where a loader brings in code; exec's CacheControl cannot switch
   on what the setting leaves off. Kickstart's own Boot Options ▸ Disable CPU Caches still switches

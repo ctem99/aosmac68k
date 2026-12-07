@@ -62,7 +62,9 @@ Probe sets:
 | `PDMA [UNIT=id] [SIZE=KB] [WRITE]` | the blind transfers of macscsi.device against polled reads ("PDMA, EASC and NMI sets"): SIZE KB (2048) read in commands of 1-128 blocks over the whole drive (the boot disk, or `UNIT=`: a disk, CD-ROM or optical drive of 512, 1024 or 2048-byte blocks), each polled, blind into a long-aligned buffer and into one at 2 mod 4, compared; READ(10) past the last block, TEST UNIT READY and a compared read after it; with `WRITE` also a WRITE(10) past the end and patterns written to the scratch area (long and word moves in turn, SIZE KB at least two passes), read back polled and blind, compared; KB/s and the longest command per kind | `WRITE`: the scratch area |
 | `EASC` | the sound chip ("PDMA, EASC and NMI sets"): registers as found; the rate per time increment (as found, `$2000`, `$4000`, `$8000`, `$812F`, `$C000`, `$E000`, `$FFFF`) from FIFO B's refills and from the read pointer; six pan steps of a 440 Hz tone (1 s each, to listen to); record at 11 and 22 kHz (A's write pointer, the status bits, 512 samples), record with a tone on FIFO B | tones; at IPL 5 with the extension's mixer held; `$80A`, increments, scales and FIFO control put back |
 | `NMI [SECS=n]` | the level 7 interrupt ("PDMA, EASC and NMI sets"): a counting handler in slot 31 of the Amiga table for a window of n seconds (15) for the interrupt button, then one for Command-Power: entries per window against the extension's count, bursts with the time the level was taken again; not part of ALL | slot 31 of the Amiga table during the windows, put back |
-| `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, EASC, SERIAL, ADB, SCSI, PDMA, DAYNA, FLOPPY, CACHE, DAFB, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
+| `COHERENCY` | cache coherency ("Coherency and FPU sets"): in chip and in fast memory, code written as data through the data cache and run without a push, after CPUSHA BC, after CPUSHL DC only and after CINVL IC; CACR written by MOVEC while a line is dirty, read with the caches off, after CACR back and after a push; a 6-byte loop that rewrites its first instruction, at +0 and +4 of a half-line, with CACR 0 and with the data cache only | at IPL 7 for each case; CACR put back |
+| `FPU` | the FPU instructions an MC68040 leaves to software ("Coherency and FPU sets"): twelve instructions against host-computed results with slot 11 of the Amiga table as found (68040.library) and its entries counted, then with the set's own handler there as without 68040.library (trapped or not, frame, stacked PC, FSAVE frame); FSAVE after FRESTORE of a null frame and after an FMOVE | slot 11 of the Amiga table under Disable, put back; the FPU registers kept |
+| `ALL [FLOPPY]` | SYSTEM, CART, CPU, REGS ALL, TIMERS, SOUND, EASC, SERIAL, ADB, SCSI, PDMA, DAYNA, FLOPPY, CACHE, COHERENCY, FPU, DAFB, TEST in S:Probe/All.txt, then RAMLOG; `FLOPPY` adds the floppy motor, seek and reads | as the sets |
 
 Switches: `WRITE` (monitor writes, Toolbox settings, file write test, PROFILE), `FORCE` (Toolbox commands
 without page `$31`), `TO=<file>`, `QUIET`, `UNIT=<id>`, `SIZE=<KB>`, `SECS=<n>`, `CYL=<n>`, `HEAD=<n>`, `MODE=<n>`, `TRACKS`;
@@ -345,6 +347,57 @@ physical address and turns translation off there. VIA1 PB6 is set back to the
 Mac interrupt mapping, and one PTEST clears qemu's fault status word (qemu keeps the ATC bit of an
 earlier MMU fault for later bus errors, which the ROM's slot probing then misreads).
 
+### Coherency and FPU sets
+
+`HWProbe COHERENCY` and `HWProbe FPU` (bench/hwprobe/coher.c, fpu.c, rt.S coh_code, coh_loop, fpu_frames,
+fl_count, fl_skip; analysis/gap-plan.md H3) answer pitfalls.md R1 and R4 on the real Quadra and decide the cache
+policy (pitfalls.md 4.1, the "Cache policy (P3 decision)" row); in qemu, which has no cache model and computes
+every FPU instruction in softfloat, they check the function only.
+
+COHERENCY: each case runs in supervisor mode at IPL 7 on a block of chip and one of fast memory, with the page's
+cache mode from its descriptor (Automatic gives a 68040 copyback). C1, code written as data (the instruction
+cache does not snoop the data cache, M68040 UM 4.5; a copyback write miss loads the line and leaves it dirty, UM
+4.4.2): `moveq #3; rts` pushed to memory, `moveq #1` written over it and run without a push (3 = the
+instruction fetch read memory while the new code was still in the data cache), run after CPUSHA BC (1), `moveq
+#2` written while the instruction cache holds the line and run without a push (1 = the instruction cache's old
+line), after CPUSHL DC only (still 1 when the instruction line stays valid), after CINVL IC (2). C2, CACR written
+by MOVEC as a program does it (cart.S cc_hook sees only exec's CacheControl; a disabled cache is bypassed but
+keeps its contents, UM 4.2): `$11111111` in memory and `$22222222` dirty in the data cache, MOVEC 0 to CACR,
+read (`$11111111` = memory without the dirty line), `$33333333` written with the caches off, CACR back, read
+(`$22222222` = the old dirty line seen again), CPUSHL DC and read with the caches off (`$22222222` = the old
+line pushed over the newer data); nothing touches the stack between the two MOVECs. C3, the cache line register
+(UM 4.2: "Even if the instruction cache is disabled, the M68040 can cache instructions because of an internal
+cache line register. This happens for instruction loops that are completely resident within the first six bytes
+of a half-line"): the loop `move.w d2,(a0); dbf d1` (6 bytes) writes `addq.w #1,d3` over its own first
+instruction on its first pass and runs 999 more; at +0 of a half-line it lies within the first six bytes, at +4
+it crosses into the next half-line; CACR 0 (both caches off) and `$80000000` (data cache only, as Data Only
+leaves it; with a copyback page the new instruction also stays in the data cache). The line gives in how many
+passes the new instruction ran: 999 = fetched again each pass. Reading for the policy: copyback with C1 at 3 and
+1 means code a program writes needs CPUSHA (or CacheClearU) before it runs; C2 at `$11111111`/`$22222222`
+means a program that switches the data cache off by MOVEC loses or revives data; Write-Through (CPU Options,
+then the set again) leaves C1's first case at 1 and C2 as written, Data Only leaves C3. qemu: every case as
+written (1, 1, 2, 2, 2; `$22222222`, `$33333333`, `$33333333`; 999 of 999).
+
+FPU: the MC68040 leaves the instructions of M68040 UM table 9-10 (FSIN, FCOS, FTAN, FATAN, FETOX, FLOGN,
+FTWOTOX, FASIN, and FACOS, FINT, FMOD, FREM, FSCALE and others) to software: each raises the unimplemented
+floating-point instruction exception, vector 11 with a format `$2` frame whose PC is the next instruction's and
+which holds the operand's effective address (UM 9.6.1); an FPSP emulates it. The set shows AttnFlags,
+68040.library (version and address, FindName on the library list), slots 11 and 55 of the Amiga table (diag.h
+D_VBR_AMIGA), and the first long of an FSAVE after FRESTORE of a null frame and after an FMOVE (UM 9.8: null
+`$00000000`, idle `$41000000`, unimplemented instruction `$41300000` with 48 bytes after the first long, busy
+`$41600000` with 96). Then twelve instructions (the hardware test's table: FADD, FMUL, FDIV, FSQRT in the FPU,
+the eight above; host-computed results, exact or within 4 ulp) under Disable, twice: with slot 11 as found
+(68040.library's FPSP when the library is loaded, else not run) and a counter in front of it, and with the set's
+own handler there, as on a system without 68040.library: it counts, keeps the frame format and vector, the
+stacked PC less the instruction's address, the effective address and the first long of its FSAVE, puts the FPU
+into its null state with its registers kept, and returns after the instruction. On a 68040 the eight trap with
+format 2, vector offset `$02C`, PC + 4 and an unimplemented instruction frame, and give the right results only
+with the library. Last, the handler's own check, which traps in qemu too: the F-line word `$F800` (coprocessor
+4, which neither has) gives a format 0 frame with the word's own PC, and an FPU register set before it reads the
+same after it. qemu: none traps, all twelve equal or within 4 ulp (FTAN, FATAN, FASIN 1 ulp) both times,
+FSAVE null and idle, the handler check trapped (format 0, `$02C`, + 0, FSAVE idle, registers kept); 68040.library 37.30 loaded, the Amiga table moved from 0 (at `$00258944` in the test,
+slot 11 `$0025D808`).
+
 ## Hardware test
 
 A Mac hardware tester that needs neither AmigaOS nor the Kickstart extension: hwtest/, held D at the
@@ -358,8 +411,13 @@ its payload buffer and calls it (hwctx.h), so stage 1, the cartridge and normal 
 Start screen: Return starts at once (after 10 s by itself); W adds the floppy write test, and S then
 confirms the disk in the drive as a scratch disk. Part 1, under the Mac ROM: video test patterns (colour
 bars, grid, grey ramp, read back) in each depth of the current mode family through the video driver, the
-video items, FPU results against host-computed tables (FADD, FMUL, FDIV, FSQRT, FSIN, FCOS, FTAN, FATAN,
-FETOX, FLOGN, FTWOTOX, FASIN; the transcendental ones through the ROM's FPSP, 4 ulp), the parameter RAM
+video items, FPU results against host-computed tables (FADD, FMUL, FDIV, FSQRT in the FPU, exact; then FSIN,
+FCOS, FTAN, FATAN, FETOX, FLOGN, FTWOTOX, FASIN as the separate item "FPU functions (FPSP)": unimplemented
+on the MC68040 (M68040 UM table 9-10), each an F-line exception that the ROM's FPSP emulates, 4 ulp; the
+F-line vector and the exceptions counted while they ran are shown; when the vector is not in the ROM the
+item is not run (CHECK). The Quadra 800 ROM `$F1ACAD13` points vector 11 at `$4088D9FE`, whose first
+instruction picks out the format `$2` frame of vector offset `$2C` and whose handler starts with FSAVE: an
+FPSP in the ROM), the parameter RAM
 through ReadXPRam, slot declaration ROM CRCs. Part 2, the ROM left (IPL 7, the test's vector table,
 MMU off, I/O non-cachable through DTT0/DTT1, data cache off): video RAM March C-; integer instructions
 (MULU.L/MULS.L/DIVU.L/DIVS.L 64-bit, bit fields, ABCD/SBCD, CAS, MOVE16, ADDX, CMP2); MMU table walk

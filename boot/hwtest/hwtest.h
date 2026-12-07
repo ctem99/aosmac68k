@@ -37,6 +37,8 @@ void ht_exc(void);
 void ht_restart(u32 rombase, u32 urp, u32 srp) __attribute__((noreturn));
 extern u32 ht_vectors[256];
 extern volatile u32 ht_exc_vec, ht_exc_pc, ht_exc_addr, ht_exc_ssw, ht_exc_fmt, ht_exc_count;
+void ht_fl_count(void);          /* F-line counter: ht_fl_n += 1, then ht_fl_old */
+extern volatile u32 ht_fl_n, ht_fl_old;
 /* Mac traps (../mactrap.inc); only while the Mac ROM runs */
 long mac_gestalt(u32 sel, u32 *resp);
 long mac_control(void *pb);

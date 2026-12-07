@@ -6,8 +6,10 @@
  * transparent translation registers: logical base 31-24, mask 23-16, E 15, S field 14-13 (%1x =
  * either mode), CM 6-5). Expected values of the integer and floating-point instructions were computed
  * on the host (Python: integers exactly, IEEE double results of math.sin etc.); the floating-point
- * functions run through the Mac ROM's floating-point package (68040 FPSP) while the ROM's vectors are
- * in place, results within 4 units in the last place. */
+ * functions of M68040 UM table 9-10 (FSIN etc.) are not in the MC68040's FPU: each takes the F-line
+ * vector, which the Mac ROM points at its 68040 FPSP while the ROM's vectors are in place; they are a
+ * separate item ("FPU functions (FPSP)", results within 4 units in the last place, the F-line exceptions
+ * counted). */
 #include "hwtest.h"
 
 static u32 nbad;
@@ -85,6 +87,8 @@ void t_fpu(void)
 		{ "FMUL", 0x400921F9, 0xF01B866E, 0xC0040000, 0, 0xC01F6A78, 0x6C22680A, 1, 0 },
 		{ "FDIV", 0x3FF00000, 0, 0x40080000, 0, 0x3FD55555, 0x55555555, 2, 0 },
 		{ "FSQRT", 0x40000000, 0, 0, 0, 0x3FF6A09E, 0x667F3BCD, 3, 0 },
+		/* from here on M68040 UM table 9-10: unimplemented on the MC68040, an F-line exception each (vector 11,
+		 * format $2, UM 9.6.1), emulated by the FPSP behind the ROM's vector: they need the FPSP */
 		{ "FSIN", 0x3FE00000, 0, 0, 0, 0x3FDEAEE8, 0x744B05F0, 4, 4 },
 		{ "FCOS", 0x3FF00000, 0, 0, 0, 0x3FE14A28, 0x0FB5068C, 5, 4 },
 		{ "FTAN", 0x3FE66666, 0x66666666, 0, 0, 0x3FEAF406, 0xC2FC78AD, 6, 4 },
@@ -94,31 +98,50 @@ void t_fpu(void)
 		{ "FTWOTOX", 0x3FE00000, 0, 0, 0, 0x3FF6A09E, 0x667F3BCD, 10, 4 },
 		{ "FASIN", 0x3FD33333, 0x33333333, 0, 0, 0x3FD38015, 0x9E14F6FE, 11, 4 },
 	};
-	u32 i, bad = 0, n = NEL(t);
+	enum { NHW = 4 };                  /* t[0..3] in the FPU, the rest through the FPSP */
+	u32 i, bad = 0, n = NEL(t), vbr, fl, size, inrom, sr, k;
 	char m[48];
 	int ok;
 	o_head(T_H_FPU);
 	if (gestalt(0x66707520, &ok) == 0 || !ok) { o_item(ST_FAIL, T_I_FPU, T_V_ABSENT, T_E_ALLRESULTS); return; }
-	for (i = 0; i < n; i++) {
-		double x = dbl(t[i].xh, t[i].xl), y = dbl(t[i].yh, t[i].yl), r = 0;
-		switch (t[i].op) {
-		case 0: r = x + y; break;
-		case 1: r = x * y; break;
-		case 2: r = x / y; break;
-		case 3: __asm__ volatile("fsqrt.x %1,%0" : "=f"(r) : "f"(x)); break;
-		case 4: __asm__ volatile("fsin.x %1,%0" : "=f"(r) : "f"(x)); break;
-		case 5: __asm__ volatile("fcos.x %1,%0" : "=f"(r) : "f"(x)); break;
-		case 6: __asm__ volatile("ftan.x %1,%0" : "=f"(r) : "f"(x)); break;
-		case 7: __asm__ volatile("fatan.x %1,%0" : "=f"(r) : "f"(x)); break;
-		case 8: __asm__ volatile("fetox.x %1,%0" : "=f"(r) : "f"(x)); break;
-		case 9: __asm__ volatile("flogn.x %1,%0" : "=f"(r) : "f"(x)); break;
-		case 10: __asm__ volatile("ftwotox.x %1,%0" : "=f"(r) : "f"(x)); break;
-		case 11: __asm__ volatile("fasin.x %1,%0" : "=f"(r) : "f"(x)); break;
+	vbr = cr_get(CR_VBR);
+	fl = R32(vbr + 0x2C);
+	size = gestalt(0x726F6D20, &ok);
+	if (!ok || !size) size = 0x100000;
+	inrom = fl - C->rombase < size;
+	for (k = 0; k < 2; k++) {
+		u32 lo = k ? NHW : 0, hi = k ? n : NHW;
+		bad = 0;
+		if (k) {
+			if (!inrom) { o_line(T_L_FLINE, fl, T_V_OUTROM, 0); o_item(ST_CHECK, T_I_FPSP, T_V_FLNOT, T_E_FPSP); break; }
+			ht_fl_n = 0; ht_fl_old = fl;
+			sr = ht_ipl7(); R32(vbr + 0x2C) = (u32)ht_fl_count; ht_setsr(sr);
 		}
-		if (!ulp_ok(r, t[i].rh, t[i].rl, t[i].tol)) { union dv g; g.d = r; bad++; o_line(T_L_FPUBAD, t[i].name, g.w[0], g.w[1], t[i].rh, t[i].rl); }
+		for (i = lo; i < hi; i++) {
+			double x = dbl(t[i].xh, t[i].xl), y = dbl(t[i].yh, t[i].yl), r = 0;
+			switch (t[i].op) {
+			case 0: r = x + y; break;
+			case 1: r = x * y; break;
+			case 2: r = x / y; break;
+			case 3: __asm__ volatile("fsqrt.x %1,%0" : "=f"(r) : "f"(x)); break;
+			case 4: __asm__ volatile("fsin.x %1,%0" : "=f"(r) : "f"(x)); break;
+			case 5: __asm__ volatile("fcos.x %1,%0" : "=f"(r) : "f"(x)); break;
+			case 6: __asm__ volatile("ftan.x %1,%0" : "=f"(r) : "f"(x)); break;
+			case 7: __asm__ volatile("fatan.x %1,%0" : "=f"(r) : "f"(x)); break;
+			case 8: __asm__ volatile("fetox.x %1,%0" : "=f"(r) : "f"(x)); break;
+			case 9: __asm__ volatile("flogn.x %1,%0" : "=f"(r) : "f"(x)); break;
+			case 10: __asm__ volatile("ftwotox.x %1,%0" : "=f"(r) : "f"(x)); break;
+			case 11: __asm__ volatile("fasin.x %1,%0" : "=f"(r) : "f"(x)); break;
+			}
+			if (!ulp_ok(r, t[i].rh, t[i].rl, t[i].tol)) { union dv g; g.d = r; bad++; o_line(T_L_FPUBAD, t[i].name, g.w[0], g.w[1], t[i].rh, t[i].rl); }
+		}
+		if (k) {
+			sr = ht_ipl7(); R32(vbr + 0x2C) = fl; ht_setsr(sr);
+			o_line(T_L_FLINE, fl, T_V_INROM, ht_fl_n);
+		}
+		sfmt(m, sizeof m, T_V_OFN, hi - lo - bad, hi - lo);
+		o_item(bad ? ST_FAIL : ST_PASS, k ? T_I_FPSP : T_I_FPU, m, k ? T_E_FPSP : T_E_FPU);
 	}
-	sfmt(m, sizeof m, T_V_OFN, n - bad, n);
-	o_item(bad ? ST_FAIL : ST_PASS, T_I_FPU, m, T_E_FPU);
 }
 
 /* ---- MMU: a table walk for logical $80000000-$80004FFF ---- */

@@ -3,7 +3,7 @@
 
 static const u16 kw_cmd[] = { K_RB, K_RW, K_RL, K_WB, K_WW, K_WL, K_DUMP, K_REGS, K_CPU, K_SCRIPT, K_HELP, K_FLOPPY,
 	K_SOUND, K_SERIAL, K_TIMERS, K_ADB, K_SCSI, K_DAYNA, K_CACHE, K_CART, K_SYSTEM, K_TEST, K_BOOTLOG, K_ALL,
-	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE, K_VALIDATE, K_SPEED, K_DAFB, K_DISP50, K_PDMA, K_EASC, K_NMI };
+	K_SOFTWARE, K_REPORTS, K_SNAPSHOT, K_PROFILE, K_VALIDATE, K_SPEED, K_DAFB, K_DISP50, K_PDMA, K_EASC, K_NMI, K_COHER, K_FPU };
 
 static int tokenize(char *s, char **tok, int max)
 {
@@ -47,6 +47,8 @@ static void set_all(void)
 	set_dayna(); if (brk()) return;
 	set_floppy(); if (brk()) return;
 	set_cache(); if (brk()) return;
+	set_coher(); if (brk()) return;
+	set_fpu(); if (brk()) return;
 	set_dafb(); if (brk()) return;
 	set_test();
 }
@@ -144,6 +146,8 @@ static int run_line(char *line, int depth)
 	case K_PDMA: run_set(cmd, set_pdma, S_SET_PDMA); break;
 	case K_EASC: run_set(cmd, set_easc, S_SET_EASC); break;
 	case K_NMI: run_set(cmd, set_nmi, S_SET_NMI); break;
+	case K_COHER: run_set(cmd, set_coher, S_SET_COHER); break;
+	case K_FPU: run_set(cmd, set_fpu, S_SET_FPU); break;
 	case K_CART: run_set(cmd, set_cart, S_SET_CART); break;
 	case K_SYSTEM: run_set(cmd, set_system, S_SET_SYSTEM); break;
 	case K_TEST: run_set(cmd, set_test, S_SET_TEST); break;
