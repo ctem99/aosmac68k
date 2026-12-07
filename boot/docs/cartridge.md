@@ -49,6 +49,9 @@ table", at address 0 as on a 68000.
   The CPU stays on vbr_tab, MOVEC VBR,Rn gives 0, and page 0 is the program's own vector table and
   memory, writable (exception frames on a supervisor stack in page 0 and code at $18-$80 work). A MOVEC
   of another value to VBR returns to the Amiga table the system had. WHDLoad's files are not changed.
+  The scan patches pages of a program's RAM only (chip, fast and extension RAM, vecs.c vecs_prog_ram):
+  the block's read-only view (memmap.h MMX_VIEW) holds the cartridge's own MOVEC to VBR, and WHDLoad
+  loaded at the top of the fast RAM lies within 96 KB of it (Alien Breed 3D: a write fault there).
 - Hooks for programs that manage vectors themselves (cart/vecs.h): vbr_amiga (the Amiga table),
   vbr_adopt(table), vbr_ours(slot, value), vbr_get/vbr_put(slot), vbr_tab.
 - The interrupt and exception handlers run their C code on a 16 KB stack of their own (cart.S ISTACK);
@@ -104,7 +107,11 @@ the custom page gives VPOSR/VHPOSR as the beam stands at that moment (WHDLoad's 
 interrupts masked, when no VIA1 tick moves the counter), and the copper's writes to INTREQ up to that
 line take effect (WHDLoad restores the display through a copper list ending in MOVE $8004,INTREQ and
 waits for that bit). In the tick, copper writes to INTREQ take effect when the beam passes their line
-(COPER interrupts). A trapped read costs an access fault and a trace exception, as does a write into
+(COPER interrupts). The renderer reads the copper list again every frame and moves the beam on by each
+instruction's time (vecs.c cop_lines, after WinUAE custom.cpp: 113 copper cycles a line, less the
+bitplane fetches that take copper cycles), so a list without WAITs, such as Alien Breed 3D's copper
+chunky display (about 14,000 colour moves a frame), puts each move on the line it is made on; up to
+10,880 moves a frame (64 KB of fast RAM, else 2048). A trapped read costs an access fault and a trace exception, as does a write into
 page 0 on qemu; on a 68040 the handler completes a write from the write-back buffer.
 
 Not covered: WHDLoad without these options; WHDLoad's MMU features (Snoop, memory protection,

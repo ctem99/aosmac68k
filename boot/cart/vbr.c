@@ -151,7 +151,7 @@ u8 vbr_virt0;                           /* a program runs on the virtual VBR 0 *
 volatile u32 *vbr_os;                   /* the Amiga table before VBR 0 */
 u32 vbr_movec_c, vbr_patched_c;
 #define MOVEC_VIRT 0x0FFF
-int vecs_ram_addr(u32 a);
+int vecs_ram_addr(u32 a), vecs_prog_ram(u32 a);
 /* the running task is WHDLoad: its name or, for a CLI process, its command name ends in "WHDLoad"
  * (exec/tasks.i ln_Name 10, dos/dosextens.h pr_CLI 172, cli_CommandName 16) */
 static int ends_whd(const volatile u8 *s, u32 n)
@@ -180,12 +180,15 @@ int vbr_whd_patch(u32 anchor)
 {
 	u32 a, lo, hi, ok = 0;
 	int n = 0;
-	if (anchor < 0x1000 || anchor >= 0x00F00000 || !vecs_ram_addr(anchor) || !is_whdload()) return 0;
+	if (anchor < 0x1000 || anchor >= 0x00F00000 || !vecs_prog_ram(anchor) || !is_whdload()) return 0;
 	lo = (anchor > 0x19000 ? anchor - 0x18000 : 0x1000) & ~1u;
 	hi = anchor + 0x18000 < 0x00F00000 ? anchor + 0x18000 : 0x00F00000;
 	for (a = lo; a + 4 <= hi; a += 2) {
 		u16 w;
-		if (a == lo || !(a & 0xFFF)) ok = vecs_ram_addr(a) && vecs_ram_addr(a | 0xFFF);   /* a page of RAM */
+		/* a page of a program's RAM: the block's read-only view (memmap.h MMX_VIEW, 1 MB above the
+		 * start of fast RAM) holds the cartridge's own MOVEC to VBR, and a write there faults
+		 * (WHDLoad loaded at the top of the fast RAM below it, Alien Breed 3D) */
+		if (a == lo || !(a & 0xFFF)) ok = vecs_prog_ram(a) && vecs_prog_ram(a | 0xFFF);
 		if (!ok) continue;
 		w = *(volatile u16 *)a;
 		if ((w & 0xFFFE) == 0x4E7A && (*(volatile u16 *)(a + 2) & 0x0FFF) == 0x0801) {

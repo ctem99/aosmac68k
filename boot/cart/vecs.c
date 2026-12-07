@@ -83,6 +83,18 @@ static int ram_addr(u32 a)
 	return 0;
 }
 int vecs_ram_addr(u32 a) { return ram_addr(a); }          /* crash.c, diagrun.c */
+/* a lies in RAM a program can own (memmap.h extents MMX_CHIP, MMX_FAST, MMX_EXT, as far as the full
+ * tables map them): not the block, its read-only view at its own physical address (MMX_VIEW), the
+ * chip RAM mirror or the zero page behind unused addresses (vbr.c vbr_whd_patch) */
+int vecs_prog_ram(u32 a)
+{
+	u32 i, k;
+	for (i = 0; i < MREC->n; i++) {
+		k = MREC->x[i].kind;
+		if ((k == MMX_CHIP || k == MMX_FAST || k == MMX_EXT) && a - MREC->x[i].log < mmu_mapped[i]) return 1;
+	}
+	return 0;
+}
 static u32 renders;
 u32 chip_mask = 0x001FFFFEu;
 volatile u32 frames_c, ticks_c;
@@ -433,6 +445,7 @@ void cia_write(int b, u32 reg, u8 v)
 }
 
 void vecs_render(void);
+static void ev_alloc(void);
 static void fill_screen(u16 c12);
 static void clut_rgb332(void);
 static int clut_own;                /* AGA build, 8-bit DAFB video: the cartridge loads the CLUT itself */
@@ -1572,6 +1585,7 @@ COLD void vecs_init(void)
 	mmu_enable();                  /* full tables: custom page read-only from here; writes trap into custom_write() */
 	puts_("[vecs] MMU on: custom-chip writes trapped (D2), blitter emulated\n");
 	add_fast_ram();                /* fast RAM is mapped now */
+	ev_alloc();                    /* room for the copper's moves of a frame */
 	joy_hook();                    /* joystick layer: lowlevel.library ReadJoyPort (adb.c) */
 	vbr_set(30, (u32)l6_handler);            /* level-6 autovector (VIA1 in GLUE A/UX mode) */
 	if (have_hw) vbr_set(25, (u32)l6_handler);   /* level 1: VIA1 if GLUE stayed in classic mode */
@@ -1707,6 +1721,7 @@ static void fill_px(u32 v)
 }
 static void fill_screen(u16 c12) { fill_px(pix(c12)); }
 
+static int nplanes(u16 c0, u16 fm);
 /* Copper interpreter (HRM: MOVE = IR1 bit 0 clear; WAIT = IR1 bit 0 set, IR2 bit 0 clear; SKIP
  * otherwise; COPJMP1 $088 / COPJMP2 $08A restart at COP1LC / COP2LC; the list ends with WAIT
  * $FFFF,$FFFE). The frame is executed once: every MOVE is recorded with the line it takes effect on,
@@ -1717,41 +1732,110 @@ static void fill_screen(u16 c12) { fill_px(pix(c12)); }
  * in a line (HP $D8 and up, after the last bitplane fetch) leaves it at the next line for the WAIT
  * after it: WAIT $FF,$DF and the like are how lists reach the lines past 255 (graphics
  * coppermover.asm do_wait, the extra WAIT(255, hwait)). A WAIT passed at once leaves the beam where
- * it was. */
+ * it was. Every instruction moves the beam on by its time (cop_lines): a list without WAITs (copper
+ * chunky) reaches the line each of its moves is made on, and an instruction loop ends at line 312. */
 #define MAXEV 2048                      /* one 256-colour AGA viewport alone is ~530 moves */
+#define EV_BIG 10880                    /* moves in fast RAM (ev_alloc): 64 KB */
 struct cev { u16 line, reg, val; };
-static struct cev ev[MAXEV];
-static u32 cop_c2;
+static struct cev ev_own[MAXEV];
+static struct cev *ev_buf = ev_own;   /* read into a local (ev) by its users: a global pointer is loaded again at every use */
+static u32 ev_max = MAXEV, cop_c2;
+
+/* The copper's moves of a frame. A list that races the beam without WAITs (copper chunky: Alien
+ * Breed 3D's view, 8438 moves a frame) needs more room than the cartridge has: 64 KB of fast RAM
+ * (exec AllocMem, LVO -198: d0 size, d1 MEMF_PUBLIC | MEMF_FAST), else the cartridge's own array. */
+static void ev_alloc(void)
+{
+	register u32 d0 __asm__("d0") = EV_BIG * sizeof(struct cev);
+	register u32 d1 __asm__("d1") = 0x0005;
+	register u32 a6 __asm__("a6") = *(volatile u32 *)4;
+	__asm__ volatile("jsr -198(%%a6)" : "+d"(d0), "+d"(d1) : "a"(a6) : "a0", "a1", "memory", "cc");
+	if (d0) { ev_buf = (struct cev *)d0; ev_max = EV_BIG; }
+}
+
+/* Beam time of the copper (WinUAE custom.cpp generate_copper): it reads a word in each cycle of one
+ * parity whose slot is free, 113 of the 227 colour clocks of a PAL line, so an instruction takes 4
+ * colour clocks on a free bus. Bitplane fetches (create_cycle_diagram_table: per fetch block of
+ * fetchstart cycles the order 8,4,6,2,7,3,5,1, 4,2,3,1 or 2,1 of the block's plane slots) take the
+ * cycles of the even places, planes above half the slots: per block max(0, planes - slots / 2). Alien
+ * Breed 3D's list (7 planes, FMODE 3, DDF $48-$88: 3 blocks, 9 cycles a line) has 104 instructions
+ * per two lines, 113 - 9 = 104 copper cycles a line. cop_lines sets, for the lines outside ([0]) and
+ * inside ([1]) the display window: the copper cycles of the line, the factors (16.16) from cycles to
+ * colour clocks and back, and the cycle from which a move shows only from the next line (DIWSTOP H in
+ * lores pixels / 2 colour clocks: the window's right edge). */
+struct cop_ln { u32 ns, kh, ks, lim; };
+static struct cop_ln cop_l[2];
+static int cop_vs, cop_ve;
+static void cop_lines(u16 c0, u16 fm, u16 ds, u16 de, u16 ws, u16 we, u16 dm)
+{
+	static const u8 fu[9] = { 8, 8, 8, 16, 8, 8, 32, 16, 8 }, fs[9] = { 8, 4, 2, 16, 8, 4, 32, 16, 8 }, mp[9] = { 8, 4, 2, 8, 8, 4, 8, 8, 8 };
+	int res = (chip_ecs && (c0 & 0x0040)) ? 2 : (c0 & 0x8000) ? 1 : 0, f = chip_aga ? ((fm & 3) == 3 ? 2 : (fm & 3) ? 1 : 0) : 0;
+	int k = f * 3 + res, np = nplanes(c0, fm), d = (int)de - (int)ds, steal = 0, i;
+	if ((dm & 0x0300) == 0x0300 && d >= 0 && np > mp[k] / 2)
+		steal = ((d + fu[k] - 1) / fu[k] + 1) * fu[k] / fs[k] * (np - mp[k] / 2);
+	if (steal > 109) steal = 109;
+	cop_vs = ws >> 8; cop_ve = (we >> 8) | ((we & 0x8000) ? 0 : 0x100);
+	for (i = 0; i < 2; i++) {
+		struct cop_ln *l = &cop_l[i];
+		l->ns = 113u - (u32)(i ? steal : 0);
+		l->kh = (227u << 16) / l->ns; l->ks = (l->ns << 16) / 227u;
+		l->lim = ((((u32)we & 0xFF) | 0x100) >> 1) * l->ns / 227u;
+	}
+}
 
 static u32 copper_run(void)
 {
-	u32 pc = CRL(0x080) & chip_mask, c1 = pc, c2 = CRL(0x084) & chip_mask, n = 0, steps = 0;
-	u16 line = 0, h = 0;
+	u32 pc = CRL(0x080) & chip_mask, c1 = pc, c2 = CRL(0x084) & chip_mask, n = 0, steps = 0, sl = 0;
+	u16 line = 0, c0 = CR(0x100), fm = CR(0x1FC), ds = CR(0x092), de = CR(0x094), ws = CR(0x08E), we = CR(0x090), dm = dmacon;
+	const struct cop_ln *L;
+	struct cev *const ev = ev_buf;
+	/* sl: copper cycles of the line gone; L: the line's figures (cop_lines) */
+#define COP_L() (L = &cop_l[line >= cop_vs && line < cop_ve])
+	cop_lines(c0, fm, ds, de, ws, we, dm);
+	COP_L();
 	/* the same list as before keeps the frame's progress (its earlier moves were applied already) */
 	if (ci_lc != CRL(0x080)) ci_next = 0;
 	ci_n = 0; ci_lc = CRL(0x080);
-	while (steps++ < 8192 && n < MAXEV && pc && pc <= chip_mask) {
+	while (steps++ < 20000 && n < ev_max && pc && pc <= chip_mask) {
 		u16 a = *(volatile u16 *)pc, b = *(volatile u16 *)(pc + 2);
 		pc += 4;
+		sl += 2;
+		if (sl >= L->ns) { sl -= L->ns; if (++line >= 312) break; COP_L(); }
 		if (!(a & 1)) {
 			u16 reg = (u16)(a & 0x1FE);
+			ev[n].line = (u16)(line + (sl >= L->lim)); ev[n].reg = reg; ev[n].val = b;
+			/* colours, pointers and the rest of $0A0 up: recorded only (most of a list) */
+			if (reg >= 0x0A0 && reg != 0x100 && reg != 0x1FC) { n++; continue; }
 			if (reg == 0x088) { pc = c1; continue; }
 			if (reg == 0x08A) { pc = c2; continue; }
+			n++;
 			if (reg == 0x080) c1 = (c1 & 0xFFFF) | ((u32)b << 16);
 			if (reg == 0x082) c1 = (c1 & 0xFFFF0000) | b;
 			if (reg == 0x084) c2 = (c2 & 0xFFFF) | ((u32)b << 16);
 			if (reg == 0x086) c2 = (c2 & 0xFFFF0000) | b;
 			if ((reg == 0x09C || reg == 0x09A || reg == 0x096) && ci_n < MAXCI) { ci_line[ci_n] = line; ci_val[ci_n] = b; ci_reg[ci_n] = reg; ci_n++; }
-			ev[n].line = line; ev[n].reg = reg; ev[n].val = b; n++;
+			if (reg == 0x100) c0 = b;
+			else if (reg == 0x1FC) fm = b;
+			else if (reg == 0x092) ds = b;
+			else if (reg == 0x094) de = b;
+			else if (reg == 0x08E) ws = b;
+			else if (reg == 0x090) we = b;
+			else if (reg == 0x096) dm = (b & 0x8000) ? (u16)(dm | (b & 0x7FFF)) : (u16)(dm & ~b);
+			else continue;
+			sl = (sl * L->kh) >> 16;             /* the line's cycles again with the new registers */
+			cop_lines(c0, fm, ds, de, ws, we, dm);
+			COP_L();
+			sl = (sl * L->ks) >> 16;
 		} else if (!(b & 1)) {
-			u16 v = (u16)((a >> 8) & 0xFF), hp = (u16)(a & 0xFE);
+			u16 v = (u16)((a >> 8) & 0xFF), hp = (u16)(a & 0xFE), h = (u16)((sl * L->kh) >> 16);
 			if (a == 0xFFFF && b == 0xFFFE) break;
-			if (h >= 0xD8) { line++; h = 0; }          /* the beam is on the next line by now */
-			if (v > (line & 0xFF)) { line = (u16)((line & 0x100) | v); h = hp; }
-			else if (v == (line & 0xFF) && h < hp) h = hp;
+			if (h >= 0xD8) { line++; h = 0; sl = 0; COP_L(); }  /* the beam is on the next line by now */
+			if (v > (line & 0xFF)) { line = (u16)((line & 0x100) | v); h = 0; sl = 0; COP_L(); }
+			if (v == (line & 0xFF) && h < hp) sl = (hp * L->ks) >> 16;
 			if (line >= 312) break;
 		}
 	}
+#undef COP_L
 	cop_c2 = c2;
 	if (ci_next > ci_n) ci_next = ci_n;
 	return n;
@@ -2161,6 +2245,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 
 	for (i = 0; i < 256; i++) r[i] = CR(i * 2);
 	nev = copper_run();
+	const struct cev *const ev = ev_buf;
 	for (p = 0; p < 8; p++) pt[p] = ((u32)r[(0xE0 >> 1) + 2 * p] << 16) | r[(0xE2 >> 1) + 2 * p];
 	/* signatures: sig = the display setup, esig = the colour moves (with pal_gen: the palette) */
 	sig = sig_add(sig, nev);

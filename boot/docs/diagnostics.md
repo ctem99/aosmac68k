@@ -70,7 +70,7 @@ S:User-Startup).
 `HWProbe SPEED` writes one line per value, `<item>: <value> <unit>`, timed on VIA1 timer 2 and the extension's
 tick count (bench/hwprobe/speed.c, its header lists the method per part). Parts named on the command line run alone;
 none named: all, VBR 0 last (the Amiga vector table stays at page 0 afterwards). Values: the tick's cost and share,
-one trapped custom-register and CIA write, the renderer per display mode (an unchanged frame, a redrawn row), Mac.card
+one trapped custom-register and CIA write, the renderer per display mode (an unchanged frame, a redrawn row, a full frame), Mac.card
 fill, copy, scroll, planar blit, text and pixel, macscsi.device CMD_READ and CMD_WRITE of 64 KB and 512 bytes, the
 Paula mixer per level, a Workbench window drag, 64 pointer moves and a drawer opening (`ICON=x,y`: the volume icon;
 the first opening, then the later ones), CIA-A PRA and VHPOSR reads on VBR 0. Each value is the median of

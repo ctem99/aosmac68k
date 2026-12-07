@@ -9,7 +9,8 @@
  * - Renderer: a screen per display mode, 12 frames unchanged, then 24 frames of each of three kinds
  *   (moved down by one line each frame, then back up; a 64 x 64 rectangle drawn each frame; the pointer moved each
  *   frame); from the extension's render counters (diag.h D_RND_CLK, D_RENDERS, D_RND_ROWS) the cost
- *   of an unchanged frame, and of a redrawn row above it.
+ *   of an unchanged frame, of a redrawn row above it, and of a full frame (a moved one: what a frame
+ *   drawn into a buffer and then shown, as chunky-to-planar games do, costs).
  * Parts by name (TICK WRITES RENDER MACCARD SCSI PAULA WORKBENCH VBR0); none named: all.
  * - Mac.card: graphics.library calls on a screen in the Workbench's display mode (Picasso96 board
  *   functions FillRect, BlitRect, BlitPlanar2Chunky, BlitTemplate, or its CPU paths).
@@ -238,7 +239,7 @@ static void sp_render(void)
 		}
 		for (i = 0; i < 10; i++) GFX(-270);
 		{
-		u32 unch = 0, row = 0, have_row = 0;
+		u32 unch = 0, row = 0, have_row = 0, fullf = 0, fv[3], nf = 0;
 		for (k = 0; k < 4; k++) {
 			/* the unchanged and the moved frames in three groups each, the median group as the value: a
 			 * frame that takes other work (a nested interrupt's, a full redraw) stays in one group */
@@ -265,13 +266,18 @@ static void sp_render(void)
 				 * the whole screen once. Drawn and pointer frames add the blitter's dirty ranges and the
 				 * sprite lines, whose share varies with where a frame falls against the drawing. */
 				if (k == 1 && b.rows != a.rows) gv[ng++] = c2ns(gclk > gn * unch ? gclk - gn * unch : 0, b.rows - a.rows);
+				/* a moved frame is a full redraw, what a program that draws each frame into a buffer
+				 * it then shows (chunky-to-planar games) costs the renderer per frame */
+				if (k == 1 && gn) fv[nf++] = gclk / gn;
 			}
 			if (!n) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_SP_R_NORENDER), T(name[m])); break; }
 			if (!k) { unch = median(gv, ng); P(S_SP_RND, T(name[m]), T(kind[k]), c2us(unch), T(S_SPU_US_R)); }
 			else if (k == 1 && ng) { row = median(gv, ng); have_row = 1; }
+			if (k == 1 && nf) fullf = median(fv, nf);
 			P(S_SP_RNDROWS, T(name[m]), T(kind[k]), rows, n);
 		}
 		if (have_row) P(S_SP_RND, T(name[m]), T(S_SPK_ROW), row, T(S_SPU_NS_ROW));
+		if (fullf) P(S_SP_RND, T(name[m]), T(S_SPK_FULL), c2us(fullf), T(S_SPU_US_R));
 		}
 		INTU(-66, [XA0] = scr);
 	}

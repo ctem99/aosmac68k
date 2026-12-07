@@ -1643,6 +1643,7 @@ const char *const str_tab[S__COUNT] = {
 	[S_DX_PAULA_LEVEL] = "Paula level",
 	[S_SP_CON_PART] = "[hwp] SPEED %s\n",
 	[S_SPK_ROW] = "redrawn row", [S_SPU_NS_ROW] = "ns per row", [S_SPU_NS_SMP] = "ns per sample", [S_SP_SYS] = "SYS:", [S_SP_BLOGTASK] = "Boot log",
+	[S_SPK_FULL] = "full frame",
 	[K_SP_TICK] = "TICK", [K_SP_WRITES] = "WRITES", [K_SP_RENDER] = "RENDER", [K_SP_MACCARD] = "MACCARD",
 	[K_SP_SCSI] = "SCSI", [K_SP_PAULA] = "PAULA", [K_SP_WB] = "WORKBENCH", [K_SP_VBR0] = "VBR0",
 };
