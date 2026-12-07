@@ -119,6 +119,8 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
+# cart.bin: -Os for the code that runs once or seldom (crash records, diagnostics, the RomTag patch,
+# the RTC, the ADF file search), so the cartridge fits below $F4DC00 (cart/link.ld)
 $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/m68k.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
@@ -132,8 +134,8 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) -c cart/akiko.c -o $(O)/akiko.o
 	$(CC) $(CFLAGS) -Os -c cart/crash.c -o $(O)/crash.o
 	$(CC) $(CFLAGS) -Os -c cart/diagrun.c -o $(O)/diagrun.o
-	$(CC) $(CFLAGS) -c cart/devices/romdev.c -o $(O)/romdev.o
-	$(CC) $(CFLAGS) -c cart/devices/battclock.c -o $(O)/battclock.o
+	$(CC) $(CFLAGS) -Os -c cart/devices/romdev.c -o $(O)/romdev.o
+	$(CC) $(CFLAGS) -Os -c cart/devices/battclock.c -o $(O)/battclock.o
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/devices/romtags.S -o $(O)/romtags.o
 	$(CC) $(CFLAGS) -c cart/devices/audio.c -o $(O)/audio.o
 	$(CC) $(CFLAGS) -c cart/devices/serial.c -o $(O)/serial.o
@@ -145,7 +147,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/drive.c -o $(O)/fd_drive.o
 	$(CC) $(CFLAGS) -c cart/floppy/mfm.c -o $(O)/fd_mfm.o
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/trackdisk.c -o $(O)/fd_td.o
-	$(CC) $(CFLAGS) -c cart/floppy/adffile.c -o $(O)/fd_adf.o
+	$(CC) $(CFLAGS) -Os -c cart/floppy/adffile.c -o $(O)/fd_adf.o
 	$(CC) $(CFLAGS) -c cart/floppy/fd_tag.S -o $(O)/fd_tag.o
 	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) $(O)/cart.elf

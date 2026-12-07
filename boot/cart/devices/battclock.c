@@ -148,8 +148,9 @@ static void log_date(u32 t)                              /* Amiga seconds -> yyy
 
 u32 battclock_init(void)
 {
-	u32 r[6] = { 34, 0, (u32)bc_vectors, 0, 0, 0 };     /* MakeLibrary(a0 vectors, a1 0, a2 0, d0 size, d1 0) */
-	u32 base = lvo_call(SYSBASE, -84, r), m, t;
+	u32 r[6], base, m, t;                               /* r set a long at a time: under -Os gcc makes an initialiser a memcpy call, which the cartridge lacks */
+	r[0] = 34; r[1] = 0; r[2] = (u32)bc_vectors; r[3] = r[4] = r[5] = 0;   /* MakeLibrary(a0 vectors, a1 0, a2 0, d0 size, d1 0) */
+	base = lvo_call(SYSBASE, -84, r);
 	if (!base) { puts_("[dev] battclock: MakeLibrary failed\n"); return 0; }
 	*(u8 *)(base + 8) = 8;                              /* ln_Type = NT_RESOURCE */
 	*(u32 *)(base + 10) = (u32)bc_name;                 /* ln_Name */

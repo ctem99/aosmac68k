@@ -1678,10 +1678,9 @@ static void fill_span(u32 row, u32 xa, u32 xb, u32 v)
 	else if (fbdepth >= 24) { volatile u32 *d = (volatile u32 *)row; for (x = xa; x < xb; x++) d[x] = v; }
 	else for (x = xa; x < xb; x++) put_px(row, x, v);
 }
-static void row_span(u32 rr, u32 row, u32 xa, u32 xb, u32 bg)
+static __attribute__((noinline)) void row_span(u32 rr, u32 row, u32 xa, u32 xb, u32 bg)   /* rr < MAXROWS */
 {
 	u32 a, b;
-	if (rr >= MAXROWS) return;
 	a = row_x0[rr]; b = row_x1[rr];
 	if (a < xa) fill_span(row, a, xa < b ? xa : b, bg);
 	if (b > xb) fill_span(row, xb > a ? xb : a, b, bg);
@@ -2278,7 +2277,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	palok = !s_multi && pal_valid && pal_key == dsig;
 	lay = 0;
 	for (y = 0; y < 312; y++) {
-		int row, rowe, draw, dpf, swiv, sm, out, eshr;
+		int row, rowe, draw, dpf, swiv, sm, out;
 		u32 lsig;
 		while (e < nev && ev[e].line <= y) {
 			lay = 0;
@@ -2388,13 +2387,14 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 			}
 		if (rowe > (int)fbh) rowe = (int)fbh;
 		out = draw && row >= 0 && rowe > row;
-		eshr = res == 2 && chip_ecs && !chip_aga;         /* ECS Denise super-hires (ecs_shres_line) */
-		dpf = (bplcon0 & 0x0C00) == 0x0400 && !eshr;      /* BPLCON0 DBLPF; without effect in ECS super-hires (WinUAE drawing.cpp setbplmode) */
 		/* a line with sprites is gone through even when it is not redrawn: their collisions */
 		if (out || sm) {
+			int eshr = res == 2 && chip_ecs && !chip_aga;     /* ECS Denise super-hires (ecs_shres_line) */
 			int rr, half, nh = ys == 2 ? 2 : 1, pw, x0, en, need, nb, bpp = fbdepth == 8 ? 1 : fbdepth == 16 ? 2 : 4;
 			u16 c2 = r[0x104 >> 1], c3 = r[0x106 >> 1], c4 = r[0x10C >> 1], clx = r[0x098 >> 1], clx2 = r[0x10E >> 1];
-			u8 am = chip_aga && !dpf ? (u8)(c4 >> 8) : 0;    /* BPLAM (not in dual playfield) */
+			u8 am;
+			dpf = (bplcon0 & 0x0C00) == 0x0400 && !eshr;  /* BPLCON0 DBLPF; without effect in ECS super-hires (WinUAE drawing.cpp setbplmode) */
+			am = chip_aga && !dpf ? (u8)(c4 >> 8) : 0;       /* BPLAM (not in dual playfield) */
 			u32 x32 = am * 0x01010101u;
 			/* sprite pixel width (AGA BPLCON3 SPRES: 0 ECS rule, 1 lores, 2 hires, 3 super-hires) */
 			int sres = chip_aga ? (c3 >> 6) & 3 : 0;
@@ -2494,7 +2494,8 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 				}
 				for (rr = r0; rr < r1; rr++) {
 					u32 ra = fb + (u32)rr * fbrow;
-					row_span((u32)rr, ra, (u32)ox, (u32)(ox + wd * xs), bgpx);
+					if ((u32)rr < MAXROWS && (row_x0[rr] != (u16)ox || row_x1[rr] != (u16)(ox + wd * xs)))
+						row_span((u32)rr, ra, (u32)ox, (u32)(ox + wd * xs), bgpx);
 					if (nb) { row_put(ra + (u32)(ox * bpp), src, nb); rnd_rows++; }
 					else if (ham) out_rgb(ra, ox, wd, xs, Lh);
 					else out_line(ra, ox, wd, xs, Li, pal);
