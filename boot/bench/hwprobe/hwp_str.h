@@ -1690,6 +1690,8 @@ enum {
 	S_FP_BACK, S_FP_CHECK, S_FP_TRAPPED, S_FP_NOTTRAPPED,
 	/* pdma.c, P2: bus errors in the port loops resumed (diag.h D_FIX_TEA) */
 	S_DX_FIX_TEA, S_PD_TEA, S_PD_O_TEA,
+	/* P1b: the fault-loop guard (diag.h D_FAULT_LOOPS, D_LOOP_TEST) */
+	S_DX_FAULT_LOOPS, S_DX_LOOP_TEST,
 	S__COUNT
 };
 extern const char *const str_tab[S__COUNT];

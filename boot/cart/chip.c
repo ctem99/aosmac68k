@@ -387,7 +387,7 @@ u32 voidfaults_c;
  * would move it. M68040 UM 3.2.4: a page descriptor with PDT 00 is invalid. */
 #define PTE_CUS_WP  (cells_phys | MM_WP | MM_WT)  /* resident (PDT 01), write protected, write-through */
 #define PTE_CUS_RW  (cells_phys | MM_WT)
-#define PTE_CUS_INV (cells_phys | MM_WP)          /* PDT 00 */
+#define PTE_CUS_INV MM_NEVER                      /* PDT 00, a page nothing maps (memmap.h MM_NEVER: erratum 12) */
 static int rmode, rd_tr, cus_tr;
 static int low_tr;                  /* tracing a write to page 0 */
 static u16 trace_ipl;
@@ -400,7 +400,7 @@ static int tracing;
 static void cia_restore(int b)
 {
 	volatile u32 *p = b ? pte_ciab : pte_ciaa;
-	if (p) *p = rmode ? cia_pte_v[b] & ~3u : cia_pte_v[b];
+	if (p) *p = rmode ? MM_NEVER : cia_pte_v[b];         /* invalid: memmap.h MM_NEVER */
 }
 static void cus_restore(void)
 {
@@ -671,7 +671,8 @@ static inline __attribute__((always_inline)) void acc_range(u32 fa, u16 ssw, u32
 }
 
 /* The access fault contract (M68040 UM 8.4.6, Table 8-6; [PIT] 4.3): what acc_fault_c takes. Everything else goes to
- * the old vector (cart.S acc_orig: the program's or Kickstart's handler, else the crash record).
+ * the old vector (cart.S acc_orig: the program's or Kickstart's handler, else the crash record), and so does a fault
+ * that the fault-loop guard (acc_fault_c, below) finds coming back without its instruction completing.
  * - An ATC fault on a write, or on the read of a locked read-modify-write (LK), into the custom page, a CIA page,
  *   page 0, the private vector table or a page with nothing behind it: the pending write-backs completed (a
  *   misaligned one split by page, do_wb), or the instruction restarted with the page let through once and traced
@@ -681,7 +682,7 @@ static inline __attribute__((always_inline)) void acc_range(u32 fa, u16 ssw, u32
  * - A bus error (ATC 0) inside a range of cart.S fix_tab: resumed there (fix_fault).
  * - Test builds: Akiko's registers.
  * The page that faulted is FA's, or with MA the next one. */
-int acc_fault_c(u32 frame)
+static inline __attribute__((always_inline)) int acc_take(u32 frame)
 {
 	u16 fv = F16(6), ssw = F16(0x0C);
 	u32 fa = F32(0x14), i, lo, hi, ehi, pg, x;
@@ -837,11 +838,85 @@ int acc_fault_c(u32 frame)
 	return 1;
 }
 
+/* The fault-loop guard ([PIT] 4.3, X13; analysis/gap-plan.md P1b). A case the contract above gets wrong shows as the
+ * same access fault (PC, fault address, SSW) coming back for ever: a hang that the test suite saw only as a timeout.
+ * - A fault while the instruction it restarted is still traced (tracing, and T1 in the stacked SR: a restarted
+ *   instruction's trace exception comes after it completes) is that instruction's next fault; the same one LOOP_N
+ *   times in a row is given up (fault_loop). One instruction that traps on two pages faults twice, each time with
+ *   another address or SSW. trace_c, the instruction done, clears the count.
+ * - A fault taken with no trace armed (write-backs completed: RTE goes on after the writing instruction; a bus error
+ *   resumed by fix_tab) cannot be told from a loop that writes one register: the same one LOOP_PROBE times in a row
+ *   has the instruction at the stacked PC traced once. Its trace exception shows that it ran (a loop); the same
+ *   fault under the trace counts as above.
+ * Given up: the trace state dropped without replaying the instruction's writes (it made none), the count in
+ * faultloops_c (diag.h D_FAULT_LOOPS), the fault passed on to the old vector, and the crash record (crash.c
+ * crash_exc, also for a program's own handler) names it with PC, address and SSW. Cost on the path of a fault that
+ * arms a trace (every trapped write on qemu): a test of tracing before and after, and the count cleared in trace_c. */
+#define LOOP_N     16
+#define LOOP_PROBE 256
+static u32 lp_pc, lp_fa, lp_n;      /* the fault under the trace, its count */
+static u32 lq_pc, lq_fa, lq_n;      /* the fault taken with no trace armed, its count */
+static u16 lp_ssw, lq_ssw;
+static int tr_drop;                 /* trace_c from fault_loop: the traced instruction did not complete */
+u32 faultloops_c;
+extern u32 crash_loop_pc, crash_loop_n;   /* crash.c */
+#ifndef RELEASE
+u32 loop_test;                      /* development builds: a fault at this address is taken doing nothing, so that it
+                                     * comes back (bench/crashtest; diag.h D_LOOP_TEST); cleared when given up */
+#endif
+int trace_c(u32 frame);
+/* 1: the fault is the one before, the LOOP_N-th time in a row under the trace */
+static int __attribute__((noinline)) loop_seen(u32 frame)
+{
+	u32 pc = F32(2), fa = F32(0x14);
+	u16 ssw = F16(0x0C);
+	if ((F16(6) >> 12) != 7) return 0;
+	if (pc == lp_pc && fa == lp_fa && ssw == lp_ssw) return ++lp_n >= LOOP_N;
+	lp_pc = pc; lp_fa = fa; lp_ssw = ssw; lp_n = 1;
+	return 0;
+}
+static void __attribute__((noinline)) loop_probe(u32 frame)
+{
+	u32 pc = F32(2), fa = F32(0x14);
+	u16 ssw = F16(0x0C);
+	if (pc == lq_pc && fa == lq_fa && ssw == lq_ssw) {
+		if (++lq_n >= LOOP_PROBE) { lq_n = 0; trace_one(frame); }
+		return;
+	}
+	lq_pc = pc; lq_fa = fa; lq_ssw = ssw; lq_n = 1;
+}
+static int __attribute__((noinline)) fault_loop(u32 frame)
+{
+	faultloops_c++;
+#ifndef RELEASE
+	loop_test = 0;
+#endif
+	tr_drop = 1; (void)trace_c(frame); tr_drop = 0;
+	lp_pc = lq_pc = 0; lq_n = 0;
+	crash_loop_pc = F32(2); crash_loop_n = LOOP_N;
+	puts_("[mmu] fault loop given up: pc $"); hex(F32(2), 8); puts_(" addr $"); hex(F32(0x14), 8);
+	puts_(" ssw $"); hex(F16(0x0C), 4); puts_("\n");
+	return 0;
+}
+int acc_fault_c(u32 frame)
+{
+	int r;
+	if (tracing && (F16(0) & 0x8000) && loop_seen(frame)) return fault_loop(frame);
+#ifndef RELEASE
+	if (loop_test && F32(0x14) == loop_test && (F16(6) >> 12) == 7) r = 1;
+	else
+#endif
+	r = acc_take(frame);
+	if (r && !tracing) loop_probe(frame);
+	return r;
+}
+
 int trace_c(u32 frame)
 {
 	u32 i;
 	if (!tracing) return 0;
 	tracing = 0;
+	lp_n = 0;                                   /* the instruction completed (fault-loop guard) */
 	F16(0) = (u16)((F16(0) & 0x38ff) | trace_ipl);
 	/* every kind the instruction trapped for (one instruction can take several: a custom-page read
 	 * on VBR 0 and a write into page 0 or a CIA page) */
@@ -871,7 +946,7 @@ int trace_c(u32 frame)
 	if (cia_rd) {
 		int b;
 		for (b = 0; b < 2; b++) {
-			if ((cia_icr >> b) & 1) cia_icr_read(b);
+			if (((cia_icr >> b) & 1) && !tr_drop) cia_icr_read(b);
 			if ((cia_rd >> b) & 1) cia_restore(b);
 		}
 		cia_rd = cia_icr = 0;
@@ -882,7 +957,7 @@ int trace_c(u32 frame)
 		cia_tr = 0;
 		cia_restore(b);
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
-		cia_wrote(b, cia_tr_a, cia_tr_n);
+		if (!tr_drop) cia_wrote(b, cia_tr_a, cia_tr_n);
 	}
 	if (!cus_tr) {                               /* a read on VBR 0, or none */
 		if (rd_tr) { rd_tr = 0; cus_restore(); }
@@ -894,7 +969,7 @@ int trace_c(u32 frame)
 	 * write may read other cells (an INTREQ ack reads AUDxDAT, paula.c man_take) */
 	for (i = tr_lo; i < tr_hi; i++) {
 		u16 v = CR(i * 2), off = (u16)(i * 2), sent;
-		if (i >= ex_lo && i < ex_hi) { CW(off) = snap[i]; replay[i] = 1; }   /* as complete_wbs: the old value until custom_write */
+		if (i >= ex_lo && i < ex_hi) { CW(off) = snap[i]; replay[i] = !tr_drop || v != snap[i]; }   /* as complete_wbs: the old value until custom_write */
 		else if (strobe(off, &sent)) {
 			CW(off) = snap[i];
 			replay[i] = v != sent;
@@ -1091,11 +1166,11 @@ static const struct dx_ent dx_chip[] = {
 	DX_V(D_INTENA, intena, DG_CHIP), DX_V(D_INTREQ, intreq, DG_CHIP), DX_V(D_DMACON, dmacon, DG_CHIP), DX_V(D_ADKCON, adkcon, DG_CHIP),
 	DX_V(D_CHIPSET, chip_set, DG_CHIP), DX_V(D_BLITS, blits_c, DG_CHIP), DX_V(D_BIGBLITS, bigblits_c, DG_CHIP),
 	DX_V(D_WFAULTS, wfaults_c, DG_CHIP), DX_V(D_CMFAULTS, cmfaults_c, DG_CHIP), DX_V(D_TRFAULTS, trfaults_c, DG_CHIP),
-	DX_V(D_LOWFAULTS, lowfaults_c, DG_CHIP), DX_V(D_FIX_TEA, fix_tea_c, DG_CHIP),
+	DX_V(D_LOWFAULTS, lowfaults_c, DG_CHIP), DX_V(D_FIX_TEA, fix_tea_c, DG_CHIP), DX_V(D_FAULT_LOOPS, faultloops_c, DG_CHIP),
 	DX_V(D_DIRTY_N, dr_n, DG_CHIP), DX_V(D_PAL_GEN, pal_gen, DG_CHIP), DX_V(D_PTE_CUSTOM, pte_custom, DG_CHIP),
 	DX_V(D_MMU_PTR_NEXT, mt.p, DG_CHIP), DX_V(D_MMU_PT_NEXT, mt.next, DG_CHIP),
 #ifndef RELEASE
-	DX_S(D_TRAPS, trap_tab, DG_CHIP),
+	DX_S(D_TRAPS, trap_tab, DG_CHIP), DX_V(D_LOOP_TEST, loop_test, DG_CHIP),
 #endif
 };
 const struct dx_part dx_part_chip = { dx_chip, DX_N(dx_chip) };
