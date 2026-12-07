@@ -13,7 +13,10 @@
  * line at its horizontal position. The DMA writes the same registers, so DMA and manual mode are one
  * model: manual mode is the CPU or the copper writing them (CPU writes: spr_arm, chip.c).
  * Horizontal position: SPRxPOS bits 7-0 and SPRxCTL bit 0 in lores pixels; AGA adds SPRxCTL bit 4
- * (70 ns) and bit 3 (35 ns), ECS Denise bit 4 for sprites 0-3 (WinUAE drawing.cpp sprwrite).
+ * (70 ns) and bit 3 (35 ns), ECS Denise bit 4 for sprites 0-3 (WinUAE drawing.cpp sprwrite). The
+ * sprite is shown one lores pixel right of the display window position of that value (HRM
+ * "Horizontal Position"; the renderer's x0).
+ * ECS Denise super-hires: spr_ecs_shres.
  * Colours (HRM "Sprite Hardware"; AGA: BPLCON4 bits 7-4 ESPRM, bits 3-0 OSPRM; WinUAE drawing.cpp
  * denise_sprite_colour): pair k (sprites 2k, 2k+1) uses colours 17-19 + 4k, the even sprite in
  * front of the odd one; an attached pair (SPRxCTL bit 7 of the odd sprite) forms 4-bit pixels,
@@ -249,13 +252,93 @@ int spr_pixels(int m, const u8 *L, int w, int x0, int res, int pw, u16 con2, u16
 }
 
 /* CLXDAT bit 0, even with odd bitplanes: every plane enabled in ENBPx at its MVBPx value at one
- * pixel (no plane enabled: every pixel) */
-void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2)
+ * pixel (no plane enabled: every pixel). step: 1, or 4 for ECS Denise super-hires, where the first
+ * pixel of each lores pixel counts (WinUAE drawing.cpp denise_ecsshres_pixel). */
+void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2, int step)
 {
 	u8 en = (u8)((clx >> 6) & 63), mv = (u8)(clx & 63);
 	int k;
 	if (spr_clx & 1) return;
 	if (chip_aga) { en |= (u8)(clx2 & 0xC0); mv |= (u8)((clx2 & 3) << 6); }
 	mv &= en;
-	for (k = 0; k < w; k++) if (((L[k] ^ bplam) & en) == mv) { spr_clx |= 1; return; }
+	for (k = 0; k < w; k += step) if (((L[k] ^ bplam) & en) == mv) { spr_clx |= 1; return; }
+}
+
+/* The sprites of one line of an ECS Denise super-hires display (WinUAE drawing.cpp, mainline of
+ * 2026-11-29: denise_render_sprites_ecs_shres, do_shres_pix, denise_sprite_colour_ecsshres,
+ * denise_ecsshres_pixel, denise_ecsshres_pixel_sprite; HRM Appendix C "SuperHires Mode and Denise
+ * Color Registers", "SuperHires 70ns Sprite Positioning"). Denise works on a lores pixel at a time:
+ * its 4 playfield pixels p0-p3 and one sprite value for each half (p0-p1, p2-p3).
+ *   Sprites 0-3 have 70 ns pixels and positions (SPRxCTL bit 4). Sprites 4-7 keep lores pixels and
+ *   positions and show nothing; in everything else below they take part.
+ *   A sprite pixel in the first half, of any sprite and whatever its priority, clears p0 and p1; one
+ *   in the second half clears p0-p3.
+ *   Shown is the pair in front, 0-1 or 2-3, per playfield pixel: where that pixel (before it is
+ *   cleared) is not 0, only pairs below PF2P (BPLCON2 bits 5-3).
+ *   Colour: a 2-bit value of each half, the even sprite's, or the odd sprite's where that is 0 (an
+ *   attached pair: both ORed, in the first half only), the half's first pixel deciding, or its second
+ *   where the first shows no sprite. Register 16 + (second << 2) + first; the first half's pixels show
+ *   its upper 2 bits of each gun, the second half's the lower 2 bits (colour indexes 96 + n and
+ *   112 + n, vecs.c ecs_shres_pal).
+ *   Collisions: the sprites of the first half against p0 (before it is cleared).
+ * L: the line's playfield pixels (0-3), cleared here as above, or 0 (not drawn, no plane enabled for
+ * collisions: every playfield pixel counts as 0); w pixels (a multiple of 4) from L[0], a lores pixel
+ * boundary; x0, con2, clx, col, px, pc, max as spr_pixels. Returns the number of sprite pixels. */
+int spr_ecs_shres(int m, u8 *L, int w, int x0, u16 con2, u16 clx, int col, u16 *px, u8 *pc, int max)
+{
+	int n, k, hmin = MAXW, hmax = -1, nh = w >> 1, cnt = 0, p2 = (con2 >> 3) & 7;
+	u8 colmask = (u8)(0x55 | ((clx & 0x8000) ? 0x80 : 0) | ((clx & 0x4000) ? 0x20 : 0) | ((clx & 0x2000) ? 0x08 : 0) | ((clx & 0x1000) ? 0x02 : 0));
+	u8 en = (u8)((clx >> 6) & 63), mv = (u8)(clx & 63 & (clx >> 6)), vis = (u8)(p2 >= 2 ? 0xFF : p2 ? 0x0F : 0);
+	int att0 = (S[1].ctl & 0x80) != 0, att1 = (S[3].ctl & 0x80) != 0;
+	for (n = 0; n < 8; n++) {
+		struct spr *s = &S[n];
+		int h, b, bits, hw = n < 4 ? 1 : 2;           /* halves of a lores pixel per sprite pixel */
+		if (!((m >> n) & 1)) continue;
+		h = ((((s->pos & 0xFF) << 1) | (s->ctl & 1)) << 2) - x0;
+		h = (h >> 1) + (n < 4 && (s->ctl & 0x10) ? 1 : 0);
+		bits = s->wb * 8;
+		for (b = 0; b < bits; b++, h += hw) {
+			u32 v = ((s->a[b >> 3] >> (7 - (b & 7))) & 1) | (((s->b[b >> 3] >> (7 - (b & 7))) & 1) << 1);
+			int lo = h < 0 ? 0 : h, hi = h + hw - 1;
+			if (!v) continue;
+			if (hi >= nh) hi = nh - 1;
+			if (lo > hi) continue;
+			if (lo < hmin) hmin = lo;
+			if (hi > hmax) hmax = hi;
+			for (; lo <= hi; lo++) sv[lo] |= (u16)(v << (2 * n));
+		}
+	}
+	for (k = hmin >> 1; k <= hmax >> 1; k++) {
+		u16 s0 = sv[2 * k], s1 = sv[2 * k + 1];
+		u8 *p = L ? L + 4 * k : 0, q[4], f[4], h0, h1, a0 = 0, a1 = 0;
+		int j;
+		if (!(s0 | s1)) continue;
+		sv[2 * k] = sv[2 * k + 1] = 0;
+		for (j = 0; j < 4; j++) {
+			u8 v = (u8)(j < 2 ? s0 : s1);
+			f[j] = p ? p[j] & 3 : 0;
+			if (f[j]) v &= vis;
+			if (v & 0x0F) { q[j] = v & 0x0F; if (att0) { if (j < 2) a0 = 1; else a1 = 1; } }
+			else { q[j] = v >> 4; if (v && att1) { if (j < 2) a0 = 1; else a1 = 1; } }
+		}
+		if (col && s0) {
+			u8 c = 0;
+			for (n = 0; n < 8; n++) if ((s0 >> (2 * n)) & 3) c |= (u8)(1 << n);
+			c &= colmask;
+			spr_clx |= coltab[c];
+			if (c && (f[0] & en & 0xAA) == (mv & 0xAA)) {
+				spr_clx |= (u16)(grptab[c] << 4);
+				if ((f[0] & en & 0x55) == (mv & 0x55)) spr_clx |= grptab[c];
+			}
+		}
+		if (p) { p[0] = p[1] = 0; if (s1) p[2] = p[3] = 0; }
+		h0 = q[0] ? q[0] : q[1]; h1 = q[2] ? q[2] : q[3];
+		if (h0 | h1) {
+			u8 e1 = h0 & 3, o1 = h0 >> 2, e2 = h1 & 3, o2 = h1 >> 2, i1 = e1 ? e1 : o1, c;
+			if (a0 | a1) i1 |= o1;
+			c = (u8)(((e2 ? e2 : o2) << 2) + i1);
+			for (j = 0; j < 4; j++) if (q[j] && cnt < max) { px[cnt] = (u16)(4 * k + j); pc[cnt] = (u8)((j < 2 ? 96 : 112) + c); cnt++; }
+		}
+	}
+	return cnt;
 }

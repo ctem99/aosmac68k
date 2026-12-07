@@ -37,6 +37,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   sprites    bench: bench/sprtest draws all 8 sprites (DMA and manual mode, attached pairs,
              priorities, dual playfield, AGA colour banks); every display pixel of each phase and the
              CLXDAT values checked against bench/check_sprtest.py
+  shres      bench: bench/shrtest on the ECS chip set (qemu -append chipset=ecs) and on the AGA chip
+             set: super-hires colour registers, sprites, border, plane limits, AGA 8 planes and 35 ns
+             sprites; every pixel of the Mac screen of each phase and the CLXDAT values checked against
+             bench/check_shrtest.py
   release    rom: make RELEASE=1 (binaries and the single image pass the trace scan, tests/scan.py), the
              image boots to Workbench (screen against tests/ref/release) with no serial output
   hwprobe    rom: bench/hwprobe SYSTEM, CART, TEST and SCSI reports in S:Probe
@@ -1110,6 +1114,46 @@ def t_sprites(args, d):
     return 'phases %s: every pixel and CLXDAT as expected' % ','.join(str(ph) for ph, _ in shots)
 
 
+def t_shres(args, d):
+    """bench/shrtest (super-hires) once on the ECS chip set (qemu -append chipset=ecs: cart/vecs.c bootinfo)
+    and once on the AGA chip set: every pixel of the Mac screen of each phase and the CLXDAT values against
+    bench/check_shrtest.py's model"""
+    sys.path.insert(0, os.path.join(BOOT, 'bench'))
+    import check_shrtest as C
+    hdf = prep_hdf(args, d, [(os.path.join(OUT, 'shrtest'), 'c/shrtest')], ['Run >NIL: shrtest'])
+    notes = []
+    for chip in ('ecs', 'aga'):
+        aga = chip == 'aga'
+        sub = os.path.join(d, chip)
+        shots, clx = [], {}
+        with Q.Qemu('shres-' + chip, sub, bench_args(hdf) + ['-append', 'chipset=' + chip], bios=False, console='A') as q:
+            m = q.wait_log(r'\[shrtest\] start (\w+)', 150)
+            check(m, 'Not started: shrtest (%s)' % chip)
+            check(m.group(1) == chip, 'Not presented: chip set %s (shrtest found %s)' % (chip, m.group(1)))
+            for ph in C.PHASES[aga]:
+                m = q.wait_log(r'\[shrtest\] phase %d ready clxdat ([0-9a-f]{4})' % ph, 90)
+                check(m, 'Not reached: shrtest phase %d (%s)' % (ph, chip))
+                time.sleep(0.7)
+                p = os.path.join(sub, 'phase%d.ppm' % ph)
+                q.screendump(p)
+                shots.append((ph, p))
+                clx[ph] = [int(m.group(1), 16)]
+                if ph == 2:
+                    m = q.wait_log(r'\[shrtest\] phase 2 clxcon 1041 clxdat ([0-9a-f]{4})', 30)
+                    check(m, 'Not printed: CLXDAT with CLXCON $1041 (%s)' % chip)
+                    clx[2].append(int(m.group(1), 16))
+            check(q.wait_log(r'\[shrtest\] done', 60), 'Not completed: shrtest (%s)' % chip)
+            no_bad(q)
+        for ph, p in shots:
+            bad, n = C.check(p, aga, ph)
+            if bad:
+                raise Fail('Not matched: %s phase %d, %d of %d pixels (first X %d Y %d want %s got %s)' % ((chip, ph, len(bad), n) + bad[0]))
+            want = C.expected_clx(ph, aga)
+            check(clx[ph] == want, 'Not matched: %s phase %d CLXDAT %s (expected %s)' % (chip, ph, ' '.join('%04x' % v for v in clx[ph]), ' '.join('%04x' % v for v in want)))
+        notes.append('%s phases %s' % (chip.upper(), ','.join(str(ph) for ph, _ in shots)))
+    return '%s: every pixel and CLXDAT as expected' % '; '.join(notes)
+
+
 def t_release(args, d):
     rel = os.path.join(OUT, 'release')
     sh(['make', '-s', '-C', BOOT, '-j8', 'RELEASE=1', 'all', 'p96'])
@@ -2036,7 +2080,7 @@ def t_speed(args, d):
 
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
          ('sound', 'bench', t_sound), ('serial', 'rom', t_serial), ('joystick', 'bench', t_joystick),
-         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites),
+         ('multiview', 'rom', t_multiview), ('reboot', 'rom', t_reboot), ('sprites', 'bench', t_sprites), ('shres', 'bench', t_shres),
          ('release', 'rom', t_release), ('hwprobe', 'rom', t_hwprobe), ('profile', 'rom', t_profile),
          ('crash', 'rom', t_crash), ('diag', 'rom', t_diag), ('snapshot', 'rom', t_snapshot),
          ('floppy', 'rom', t_floppy), ('fdmenu', 'rom', t_fdmenu), ('ghost', 'rom', t_ghost), ('auto', 'rom', t_auto),
@@ -2071,8 +2115,8 @@ def main():
         print('Not started: no Workbench volume image (--hdf or TEST_HDF)'); return 2
     tests = [t for t in TESTS if not args.only or t[0] in args.only.split(',')]
     if not args.no_build:
-        print('build: make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test')
-        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'macfs', 'macfs-host', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'paulatest', 'traptest', 'cputest', 'shutdown', 'installer', 'wintest', 'vbrtest', 'chkautoinc-test'],
+        print('build: make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest shrtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test')
+        r = subprocess.run(['make', '-s', '-C', BOOT, '-j8', 'all', 'p96', 'macfs', 'macfs-host', 'audtest', 'sertest', 'paulaser', 'camdtest', 'macmidi', 'joytest', 'reboot', 'hwprobe', 'crashtest', 'fdhw', 'fdtest', 'floppy', 'sprtest', 'shrtest', 'paulatest', 'traptest', 'cputest', 'shutdown', 'installer', 'wintest', 'vbrtest', 'chkautoinc-test'],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if r.returncode:
             print(r.stdout[-2000:]); print('Not built: make exit %d' % r.returncode); return 1

@@ -119,6 +119,8 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
           -Wno-parentheses -Wno-pointer-sign -Wno-unused-variable -Wno-unused-function -Wno-incompatible-pointer-types \
           -Wno-return-type -Wno-implicit-function-declaration -Wno-missing-braces
 
+# cart.bin: -Os for the code that runs once or seldom (crash records, diagnostics, the RomTag patch,
+# the RTC, the ADF file search), so the cartridge fits below $F4DC00 (cart/link.ld)
 $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/m68k.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
@@ -132,8 +134,8 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) -c cart/akiko.c -o $(O)/akiko.o
 	$(CC) $(CFLAGS) -Os -c cart/crash.c -o $(O)/crash.o
 	$(CC) $(CFLAGS) -Os -c cart/diagrun.c -o $(O)/diagrun.o
-	$(CC) $(CFLAGS) -c cart/devices/romdev.c -o $(O)/romdev.o
-	$(CC) $(CFLAGS) -c cart/devices/battclock.c -o $(O)/battclock.o
+	$(CC) $(CFLAGS) -Os -c cart/devices/romdev.c -o $(O)/romdev.o
+	$(CC) $(CFLAGS) -Os -c cart/devices/battclock.c -o $(O)/battclock.o
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/devices/romtags.S -o $(O)/romtags.o
 	$(CC) $(CFLAGS) -c cart/devices/audio.c -o $(O)/audio.o
 	$(CC) $(CFLAGS) -c cart/devices/serial.c -o $(O)/serial.o
@@ -145,7 +147,7 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/drive.c -o $(O)/fd_drive.o
 	$(CC) $(CFLAGS) -c cart/floppy/mfm.c -o $(O)/fd_mfm.o
 	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/trackdisk.c -o $(O)/fd_td.o
-	$(CC) $(CFLAGS) -c cart/floppy/adffile.c -o $(O)/fd_adf.o
+	$(CC) $(CFLAGS) -Os -c cart/floppy/adffile.c -o $(O)/fd_adf.o
 	$(CC) $(CFLAGS) -c cart/floppy/fd_tag.S -o $(O)/fd_tag.o
 	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKAI) $(O)/cart.elf
@@ -275,6 +277,17 @@ out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
 	$(OBJCOPY) -O binary out/sprtest.elf out/sprtest.bin
 	$(PY) bench/mkhunk.py out/sprtest.bin $@
 .PHONY: sprtest
+
+# bench/shrtest: super-hires test (ECS Denise colour registers, sprites, border, plane limits; AGA 8
+# planes and 35 ns sprites); expected pixels in bench/check_shrtest.py
+shrtest: out/shrtest
+out/shrtest: bench/shrtest.c bench/mkhunk.py stage2.ld | out
+	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/shrtest.c -o out/shrtest.o
+	$(LD) --defsym BASE=0 -T stage2.ld -o out/shrtest.elf out/shrtest.o
+	$(CHKAI) out/shrtest.elf
+	$(OBJCOPY) -O binary out/shrtest.elf out/shrtest.bin
+	$(PY) bench/mkhunk.py out/shrtest.bin $@
+.PHONY: shrtest
 
 # bench/hwprobe: hardware probe and monitor (docs/diagnostics.md "Hardware probe"); several C files linked at 0,
 # one HUNK_CODE with RELOC32 (p96/elf2hunk.py). -fno-auto-inc-dec: m68k-elf-gcc 16.2 -O2 miscompiles
