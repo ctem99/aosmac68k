@@ -18,8 +18,9 @@ intena_off and intena_on (cart.S), and its writes to plain custom registers, the
 line drawing, display and beam setup, the vertical blank server), potgo.resource (POTGO), syscheck (BEAMCON0) and the
 ROM's trackdisk.device (DSKPT; the cartridge's own replaces it), one word each (the address $00DFFxxx becomes $00DFExxx, or the displacement from $DFF000 in an address register
 becomes the displacement - $1000). The sites are made by tests/kssites.py from cart/ks.rom (out/kssites.h); the hook
-checks Kickstart 40.063 and the sites' words first, and keeps a site whose register is not plain. The serial line
-"plain-register writes to the alias" gives the sites rewritten (00 at a ColdReboot).
+rewrites them at the first start of a Mac boot, only in the image whose checksum longword ($FFFFE8) they were found
+with, and keeps a site whose register is not plain. The serial line "plain-register writes to the alias" gives the
+sites rewritten (00 at a ColdReboot, -- for another image).
 
 ## Vector table and interrupts of programs
 
