@@ -77,7 +77,9 @@ S:User-Startup).
 `HWProbe SPEED` writes one line per value, `<item>: <value> <unit>`, timed on VIA1 timer 2 and the extension's
 tick count (bench/hwprobe/speed.c, its header lists the method per part). Parts named on the command line run alone;
 none named: all, VBR 0 last (the Amiga vector table stays at page 0 afterwards). Values: the tick's cost and share (the cost also with both caches off),
-one trapped custom-register and CIA write, a BLTAFWM write through the cells' writable alias $DFE000 (no trap; timed at
+one trapped custom-register and CIA write (again with the extension's "flush all" cell set, diag.h D_FLUSH_ALL: items
+"<write>, PFLUSHA in every path", the trap paths' descriptor changes flushed with PFLUSHA instead of PFLUSH (An) of the
+page; the VBR 0 reads likewise; analysis/gap-plan.md G2), a BLTAFWM write through the cells' writable alias $DFE000 (no trap; timed at
 IPL 7), the CPU time per word of an emulated blit (A to D copy, A, B and C to D cookie-cut), at IPL 7 an A-line
 exception with RTE through a private vector table, PFLUSHA and PFLUSH (An) each with the table walk after it, CPUSHA BC
 with clean caches and after 4 KB written, a VIA1 register read and write, the

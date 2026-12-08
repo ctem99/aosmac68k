@@ -205,14 +205,26 @@ static u32 wal_run(u32 n)
 	for (k = 0; k < 2; k++) { clk_start(&c); wloop(n, k ? 6 : 0, wal_v, 0); wal_t[k] = clk_poll(&c); }
 	return 0;
 }
+/* the extension's "flush all" cell (diag.h D_FLUSH_ALL, cart/chip.c atc_flush_n): set, every descriptor change of the
+ * trap paths flushes with PFLUSHA again instead of PFLUSH (An) of its page; the trapped writes and the VBR 0 reads are
+ * measured once more that way (analysis/gap-plan.md G2: the Quadra compares both in one start) */
+static int flush_all(u32 on)
+{
+	u32 a = dx_addr(D_FLUSH_ALL);
+	if (!a) return 0;
+	R32(a) = on ? R32(a) | 1 : R32(a) & ~1u;    /* bit 1: 24-bit user tables, the extension's own */
+	return 1;
+}
 static void sp_writes(void)
 {
 	static const u16 item[7] = { 0, S_SPI_W_INTENA, S_SPI_W_WORD, S_SPI_W_LONG, S_SPI_W_MOVEM, S_SPI_W_CIA, S_SPI_W_ALIAS };
 	static const u8 per[7] = { 1, 2, 1, 1, 1, 1, 1 };
-	u32 afwm = R32(0xDFF044), cpt = R32(0xDFF048), ddrb = R8(0xBFE301), t[7][REPS], k, r, n = 1000;
+	u32 afwm = R32(0xDFF044), cpt = R32(0xDFF048), ddrb = R8(0xBFE301), t[7][REPS], k, r, n = 1000, fa;
 	u16 keep = sv_set;
 	struct tw w;
 	head(S_SP_H_TRAP);
+	for (fa = 0; fa < 2; fa++) {
+	if (fa && !flush_all(1)) break;
 	for (r = 0; r < REPS; r++) {
 		tof();
 		Forbid();
@@ -229,7 +241,9 @@ static void sp_writes(void)
 		Permit();
 		for (k = 1; k < 6; k++) t[k][r] = t[k][r] > t[0][r] ? t[k][r] - t[0][r] : 0;      /* above the RAM loop of the same pass */
 	}
-	for (k = 1; k < 7; k++) val(item[k], c2ns(median(t[k], REPS), n * per[k]), S_SPU_NS_W);
+	if (fa) { (void)flush_all(0); for (k = 1; k < 6; k++) val2(item[k], S_SPK_FLALL, c2ns(median(t[k], REPS), n * per[k]), S_SPU_NS_W); }
+	else for (k = 1; k < 7; k++) val(item[k], c2ns(median(t[k], REPS), n * per[k]), S_SPU_NS_W);
+	}
 }
 
 /* ---- input events ---- */
@@ -760,8 +774,10 @@ static u32 vbr0_run(u32 n)
 static void sp_vbr0(void)
 {
 	u16 keep = sv_set;
-	u32 n = 1000, r, cia[REPS], cus[REPS];
+	u32 n = 1000, r, cia[REPS], cus[REPS], fa;
 	head(S_SP_H_VBR0);
+	for (fa = 0; fa < 2; fa++) {
+	if (fa && !flush_all(1)) break;
 	for (r = 0; r < REPS; r++) {
 		tof();
 		Forbid();
@@ -770,8 +786,15 @@ static void sp_vbr0(void)
 		cia[r] = vres[1] > vres[0] ? vres[1] - vres[0] : 0;
 		cus[r] = vres[2] > vres[0] ? vres[2] - vres[0] : 0;
 	}
-	val(S_SPI_V_CIA, c2ns(median(cia, REPS), n), S_SPU_NS_R);
-	val(S_SPI_V_CUS, c2ns(median(cus, REPS), n), S_SPU_NS_R);
+	if (fa) {
+		(void)flush_all(0);
+		val2(S_SPI_V_CIA, S_SPK_FLALL, c2ns(median(cia, REPS), n), S_SPU_NS_R);
+		val2(S_SPI_V_CUS, S_SPK_FLALL, c2ns(median(cus, REPS), n), S_SPU_NS_R);
+	} else {
+		val(S_SPI_V_CIA, c2ns(median(cia, REPS), n), S_SPU_NS_R);
+		val(S_SPI_V_CUS, c2ns(median(cus, REPS), n), S_SPU_NS_R);
+	}
+	}
 }
 
 /* ---- write forms ---- */

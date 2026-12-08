@@ -29,6 +29,13 @@ table", at address 0 as on a 68000.
   fault is in the crash report with a "Fault loop" line (diag.h D_FAULT_LOOPS counts them). Every invalid
   descriptor of the tables (the custom and CIA pages on VBR 0, empty table entries) carries the physical address
   $7FFFF000, which nothing maps (memmap.h MM_NEVER: MC68040 erratum 12).
+- A descriptor that the trap paths change (the custom, CIA, page-0 and vector-table pages) is flushed from the ATCs
+  by its own page, PFLUSH (An) once with DFC 1 (user entries) and once with DFC 5 (supervisor entries; M68000 PRM
+  6-35), the interrupted code's DFC put back; a descriptor rewritten with its old value is not flushed (cart/chip.c
+  atc_flush, pte_put; analysis/gap-plan.md G2). PFLUSHA stays with 24-bit user tables (every page below 16 MB has a
+  user alias), for a page with nothing behind it (its descriptor may be in the page table all empty spans share),
+  for more than 8 RTG pages at once (rtg_shadow), and while bit 0 of the diagnostic cell "flush all" (diag.h
+  D_FLUSH_ALL) is set: HWProbe SPEED sets it to measure both ways in one start.
 - At every exec cold start after a reset the extension quiets the VIAs and turns the SCC's interrupts off (WR9
   master enable, WR1 of both channels) before exec lowers the IPL: exec's own level 4 handler cannot clear an SCC
   interrupt that Paula's serial port or serial.device left on.

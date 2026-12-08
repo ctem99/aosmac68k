@@ -98,6 +98,9 @@ enum dx_id {
 	/* chip.c: access fault loops given up (the fault-loop guard, acc_fault_c); development builds: the address whose
 	 * fault is taken doing nothing, so that it comes back (bench/crashtest's loop step) */
 	D_FAULT_LOOPS, D_LOOP_TEST,
+	/* chip.c: not 0: every descriptor change of the trap paths flushes with PFLUSHA instead of PFLUSH (An) of its page
+	 * (analysis/gap-plan.md G2); bit 0 the cell's own (HWProbe SPEED measures both), bit 1 set with 24-bit user tables */
+	D_FLUSH_ALL,
 	D_COUNT
 };
 
