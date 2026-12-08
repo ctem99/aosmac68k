@@ -19,6 +19,8 @@
  *   band (every 64th line redrawn each frame; 0 rows when the renderer reads the M bits, analysis/gap-plan.md G3b)
  *   with its rows. On the lores screen last: the frames until a change drawn by the CPU into a bitplane shows on the
  *   Mac screen (cpu_shown); both also with the extension's rolling band cell set (diag.h D_RND_BAND: the A/B of G3b).
+ *   Then the CPU share the renderer takes with the screen changed each frame, with Display Updates every frame and
+ *   every second frame (rnd_share; analysis/gap-plan.md G7).
  *   Also on the lores screen: an unchanged and a full frame with both caches off (exec CacheControl), the cost a
  *   program that turns them off has ([PIT] C6: WHDLoad with NoMMU and a noncachable region); and the M-bit scan of
  *   its five planes (the extension's collector, diag.h D_FN_MOD_PAGES, cart/chip.c chip_mod_pages; analysis/gap-plan.md
@@ -439,6 +441,61 @@ static void rnd_band(int nm)
 	band_on(0);
 	if (ng) P(S_SP_RND, T(nm), T(S_SPK_STILL_BAND), c2us(median(gv, ng)), T(S_SPU_US_R));
 }
+/* The renderer's share of the CPU with the display changed each frame, with Display Updates every frame and every
+ * second frame (analysis/gap-plan.md G7: the extension's render divisor, diag.h D_RENDER_DIV, set for the measurement
+ * and put back): the counting loop of the tick part under Disable() (the VIA1 tick only, which holds the renderer)
+ * over 6 frames, writing the frame number (diag.h D_FRAMES) into the first long of SH_LINES lines in the middle of
+ * plane 0 at each new frame (their signatures change from one render to the next with either divisor; a whole frame
+ * redrawn takes the renderer longer than a frame in qemu, which would leave no time to share), against the same loop at IPL 7 (no interrupt and no new frame: nothing written) over 3 frames,
+ * doubled; the share lost, per mille, the median of REPS windows; the rows and renders of the windows beside it.
+ * BitMap (graphics/gfx.h): BytesPerRow +0, Rows +2, Planes +8; RastPort BitMap +4. */
+#define SH_LINES 32
+static u32 sh_fr, sh_bm;
+static u32 spin_chg(u32 clk)
+{
+	struct clk c;
+	u32 n = 0, x = 1, y = 3, i, f = R32(sh_fr), o, bpr = R16(sh_bm), rows = R16(sh_bm + 2), pl = R32(sh_bm + 8) + (rows - SH_LINES) / 2 * bpr;
+	clk_start(&c);
+	while (clk_poll(&c) < clk) {
+		for (i = 0; i < 64; i++) { x += y; y ^= x >> 3; }
+		n++;
+		if (R32(sh_fr) != f) {
+			f = R32(sh_fr);
+			for (o = 0; o < SH_LINES * bpr; o += bpr) R32(pl + o) = f;
+		}
+	}
+	sink = x + y;
+	return n;
+}
+static void rnd_share(u32 rp, int nm)
+{
+	static const u16 key[2] = { S_SPK_SHARE1, S_SPK_SHARE2 };
+	u32 a_div = dx_addr(D_RENDER_DIV), keep, div, k, n7, n, v[REPS];
+	u16 ks = sv_set;
+	struct rc a, b;
+	sh_fr = dx_addr(D_FRAMES); sh_bm = R32(rp + 4);
+	if (!a_div || !sh_fr || !sh_bm || R16(sh_bm + 2) < SH_LINES) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_NODIAG), T(S_SPK_SHARE1)); return; }
+	keep = R32(a_div);
+	for (div = 1; div <= 2; div++) {
+		R32(a_div) = div;
+		rc_get(&a);
+		for (k = 0; k < REPS; k++) {
+			tof();
+			Forbid();
+			sv_set = 0x2700; n7 = 2 * sv(spin_chg, 3 * FRAME); sv_set = ks;
+			Permit();
+			tof();                                   /* the frames the IPL 7 run held back drawn before the window */
+			Forbid();
+			Disable(); n = spin_chg(6 * FRAME); Enable();
+			Permit();
+			v[k] = n < n7 ? (u32)(((u64)1000 * (n7 - n)) / n7) : 0;
+		}
+		rc_get(&b);
+		P(S_SP_RND, T(nm), T(key[div - 1]), median(v, REPS), T(S_SPU_PM));
+		P(S_SP_RNDROWS, T(nm), T(key[div - 1]), b.rows - a.rows, b.n - a.n);
+	}
+	R32(a_div) = keep;
+}
 /* the unchanged and the full (moved) frame with both caches off, as in sp_render: three groups, the median group */
 static void rnd_nocache(u32 scr, int nm)
 {
@@ -670,6 +727,7 @@ static void sp_render(void)
 				if (f) P(S_SP_RND, T(name[m]), T(S_SPK_CPU_BAND), f, T(S_SPU_FRAMES));
 				else notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_TIMEOUT), T(S_SPK_CPU_BAND));
 			}
+			rnd_share(rp, name[m]);
 		}
 		INTU(-66, [XA0] = scr);
 	}

@@ -6,6 +6,9 @@
  * Boot settings (struct cfg): the built-in defaults (this build's chip set, all RAM, P96 on,
  * joystick layer off / CD32 layout / keypad keys, serial defaults), or the settings block when it
  * holds valid settings. Stage 2 hands them over in HWINFO format 3:
+ *   [14] Display Updates: the cartridge's render divisor (cart/vecs.c render_div), 1 the Amiga display
+ *        drawn onto the Mac screen every frame, 2 every second frame (the program's frames, interrupts
+ *        and beam position stay at 50 Hz);
  *   [17] bits 0-1 chip set (0 = the cartridge build's default, 1 OCS, 2 ECS, 3 AGA),
  *        bit 8 P96 Mac.card off, bit 9 joystick layer on at startup,
  *        bits 12-13 joystick layout (0 1 Button, 1 2 Buttons, 2 CD32),
@@ -45,23 +48,25 @@
  * last restarted the Mac for (0 = none; a second restart for the same mode is not tried) and
  * [13] ~(sum of [0..12]); version 3 adds [14] machine settings (bits 4-6 floppy drives, as HWINFO[17]
  * bits 20-22; bits 0-3 CPU Options as HWINFO[17] bits 24-27, bits 8-10 CPU Caches as HWX[6]; bits 13-15
- * chip RAM size, as HWINFO[17] bits 29-31; other bits 0) and [15] ~(sum of [0..14]); version 4 adds [48]
+ * chip RAM size, as HWINFO[17] bits 29-31; bit 16 Display Updates, 1 every second frame, from version 6;
+ * other bits 0) and [15] ~(sum of [0..14]); version 4 adds [48]
  * the automatic mask and [49] the Paula level (autocfg.h) with [50] ~([48] + [49]); version 5 has the
  * layout of version 4 and [9] bits 16-20 (MIDI Clock, Paula's serial port; in versions 1-4 they are 0
- * and the two settings are Automatic); a text tag at byte 64; from byte 256 the
+ * and the two settings are Automatic); version 6 has the layout of version 5 and [14] bit 16 (Display
+ * Updates; in versions 1-5 it is 0 and the setting is Automatic); a text tag at byte 64; from byte 256 the
  * Early Startup Control's file picker search choices ('PICK', cart/bootmenu/bootmenu.c PickRecord;
  * their own sum; also kept in the handoff page at $F7F700); from version 4 also [51] the profile it
  * was set from (Set As Default: 0 Automatic, 1-8 a profile; $FF none) and [52] ~[51]; [53] the
  * RAM layout's word as HWX[7] (bits 0-2 Picasso96 memory, bit 8 24-bit addressing; memmap.h) and [54]
  * ~[53].
  * Profiles: 8 blocks before the module table, profile n (1-8) at the settings block's LBA - 2 - n,
- * each a settings block of version 4 or 5 with the profile's name at byte 128 (NUL-terminated, at most 31
+ * each a settings block of version 4, 5 or 6 with the profile's name at byte 128 (NUL-terminated, at most 31
  * characters); a block without 'AOSC' is an empty slot. Anything else in that block (an image built before
  * the block existed: zeros) means "not saved".
  * One version sequence, every older version still read: 1 (base), 2 (Display Mode), 3 (machine word
  * [14]), 4 (automatic mask, Paula level, profile number; the RAM layout's word [53]/[54], valid only
- * when [54] = ~[53]), 5 (MIDI Clock and Paula's serial port in [9]; written by the Early Startup
- * Control, CFG_VERSION). The automatic mask's bits keep their meaning in every version (autocfg.h);
+ * when [54] = ~[53]), 5 (MIDI Clock and Paula's serial port in [9]), 6 (Display Updates in [14] bit 16;
+ * written by the Early Startup Control, CFG_VERSION). The automatic mask's bits keep their meaning in every version (autocfg.h);
  * settings a version does not hold are Automatic when it is read (cfg_load). */
 #ifndef BOOTCFG_H
 #define BOOTCFG_H
@@ -70,7 +75,8 @@ enum { MEM_MAX, MEM_8MB, MEM_CHIP };
 #define CFG_NOP96  1
 #define CFG_JOYON  2
 #define CFG_MAGIC  0x414F5343          /* 'AOSC' */
-#define CFG_VERSION 5
+#define CFG_VERSION 6
+#define CFG_UPD2   0x10000             /* block [14]: Display Updates every second frame (HWINFO[14] = 2) */
 #define CFG_SER    0x1FFF03            /* the serial bits kept (HWINFO[48], block [9]) */
 #define SRC_DEFAULT 0
 #define SRC_SAVED   1
@@ -87,7 +93,7 @@ struct cfg {
 	u8 keys[12];                      /* 11 used, raw ADB codes */
 	u32 ser;                          /* HWINFO[48] */
 	u32 disp, disp_try;               /* HWINFO[41]; block [12] */
-	u32 mach;                         /* block [14]: bits 4-6 floppy drives, 0-3 and 8-10 CPU Options, 13-15 chip RAM size */
+	u32 mach;                         /* block [14]: bits 4-6 floppy drives, 0-3 and 8-10 CPU Options, 13-15 chip RAM size, 16 Display Updates */
 	u32 autom, paula;                 /* block [48], [49] (autocfg.h) */
 	u32 memx;                         /* block [53]: HWX[7], the RAM layout's word (memmap.h) */
 };
@@ -97,6 +103,6 @@ void cfg_defaults(struct cfg *c, u32 def_chipset);
 int  cfg_load(u32 scsi_id, u32 lba, struct cfg *c);      /* 1 = a valid saved block, 0 = none, < 0 = read error */
 int  cfg_button(void);                                    /* Mac mouse button down (MBState) */
 int  cfg_numkey(void);                                    /* number key 1-8 held (KeyMap), else 0 */
-void cfg_hwinfo(const struct cfg *c, int src, u32 *hw);   /* fill HWINFO[17..21], [41] and [48] */
+void cfg_hwinfo(const struct cfg *c, int src, u32 *hw);   /* fill HWINFO[14], [17..21], [41] and [48] */
 int  cfg_mark(u32 scsi_id, u32 lba, u32 disp_try);         /* rewrite block [12]: 0 = written */
 #endif

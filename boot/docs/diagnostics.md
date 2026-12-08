@@ -93,7 +93,9 @@ every page written before it, analysis/gap-plan.md G3a and G3b; per mode a scrol
 a pixel each frame, and the first without the frame reuse, bit 1 of D_RND_BAND, with the renders reused, the rows
 moved and the rows of a reused frame unlike a full redraw), on the
 lores screen the frames until a change the CPU draws into a bitplane shows on the Mac screen (again with the rolling
-band cell set), last a lores screen with a copper gradient (a graphics.library user copper list: colour 0 every
+band cell set) and the CPU share lost while 32 of its lines change each frame (the tick part's counting loop under
+Disable(), the VIA1 tick and the renderer, over 6 frames against the loop at IPL 7), with Display Updates every frame
+and every second frame (diag.h D_RENDER_DIV set for the measurement; analysis/gap-plan.md G7), last a lores screen with a copper gradient (a graphics.library user copper list: colour 0 every
 second line to one of 128 colours, colour 1 every fourth line to one of 64; the renderer's frame CLUT in the 8-bit
 mode, analysis/gap-plan.md G6) with its unchanged frame and parts, a redrawn row and a full frame, Mac.card
 fill, copy, scroll, planar blit, text and pixel, macscsi.device CMD_READ and CMD_WRITE of 64 KB and 512 bytes, the
