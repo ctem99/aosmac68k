@@ -9,7 +9,9 @@ floppy.md. Serial Options: serial-midi.md. Index: ../README.md.
 Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
 button state over in HWINFO[22]): the fork of Kickstart 3.1's Early Startup Control (cart/bootmenu/,
 built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module) opens. Its own pages are unchanged; added: Hardware Options (Chip Set OCS/ECS/AGA, Memory: the
-setting in effect and Memory Options..., Floppy Options..., Picasso96 Enabled/Disabled, Paula (see "Paula levels"), Display Mode: Mac Default or one of the Mac
+setting in effect and Memory Options..., Floppy Options..., Picasso96 Enabled/Disabled, Paula (see "Paula levels"), Display Updates (Every Frame or Every Second Frame: how
+often the Amiga display is drawn onto the Mac screen, HWINFO[14], the cartridge's render divisor; the program's
+frames, interrupts and beam position stay at 50 Hz), Display Mode: Mac Default or one of the Mac
 video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory Options
 (reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
@@ -100,6 +102,7 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
 | MIDI Clock | per port the clock stage 2 measured on the TRxC pin (0.5, 1 or 2 MHz), else None |
 | Paula Serial | the printer port when only it has a MIDI interface, else the modem port |
 | Paula | the highest level within the CPU budget (Paula below) |
+| Display Updates | Every Frame |
 
 - State: the automatic mask in HWX[2] (handoff page $F7F900, autocfg.h: one bit per setting, AUTO_*;
   bits 16-23 for CPU Options). HWINFO and HWX hold the resolved values, so the cartridge needs no
@@ -113,8 +116,9 @@ Use). The resolution is one header for stage 2 and the menu (autocfg.h):
   read and written back); [25..26] the clock on the TRxC pin of the modem and the printer port in kHz
   (sccclk.h, before the first console text; a port with a MIDI interface gets no console text from
   stage 2).
-- Settings block version 5 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum
-  (version 4), and [9] bits 16-20, MIDI Clock and Paula Serial (version 5). Versions 1-4 stay valid;
+- Settings block version 6 (bootcfg.h): [48] automatic mask, [49] Paula level, [50] their check sum
+  (version 4), [9] bits 16-20, MIDI Clock and Paula Serial (version 5), and [14] bit 16, Display Updates
+  Every Second Frame (version 6). Versions 1-5 stay valid;
   their settings are manual choices, and the settings added since are Automatic.
 
 | Helper (bootmenu.c, "aosmac68k: Automatic") | Use |
@@ -165,7 +169,8 @@ Early Startup Control ▸ Profiles...: up to 8 named full configurations per dis
 every page, the automatic mask and the Paula level included), stored next to the settings block.
 
 - Disk: profile n (1-8) is the block at the settings block's LBA - 2 - n (mkimage.py reserves 8 blocks
-  before the module table). Each is a settings block of version 4 with its name at byte 128; a block
+  before the module table). Each is a settings block of version 4, 5 or 6 with its name at byte 128 (the settings a
+  version does not hold are Automatic, as stage 2 reads the settings block); a block
   without 'AOSC' is an empty slot.
 - The list shows "Automatic" (built in: every setting automatic; it cannot be renamed or deleted, so
   Rename and Delete are ghosted while it is selected), then the profiles by number. "(Default)" marks

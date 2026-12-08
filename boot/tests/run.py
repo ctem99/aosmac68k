@@ -23,9 +23,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              against tests/ref/wb_rom.ppm.gz, S:Boot.log on the boot partition with the console text
   wb_bench   bench: Workbench with Mac.card, no Alert or exception, screen against tests/ref/wb_bench
   menu       rom: Early Startup Control opened with the mouse button held (the menu module read from
-             the boot disk first; the capability table as stage 2 and the cartridge filled it); Hardware Options, Picasso96 Disabled, Memory Options (16 MB, Use),
-             Use, Boot; after the ColdReboot the settings line says Mac.card off and a 16 MB fast RAM
-             limit, the fast RAM total is 16 MB, and no SetSwitch follows; then a boot disk without
+             the boot disk first; the capability table as stage 2 and the cartridge filled it); Hardware Options, Picasso96 Disabled,
+             Display Updates Every Second Frame, Memory Options (16 MB, Use), Use, Boot; after the ColdReboot the settings
+             line says Mac.card off, a 16 MB fast RAM limit and display every second frame, the fast RAM total is 16 MB,
+             and no SetSwitch follows; then a boot disk without
              the module (module table cleared) with the button held: the log line, DH0 boots
   sound      bench: bench/audtest plays a 998.6 Hz tone for 1.00 s; qemu's WAV output checked for
              pitch (2 %) and duration (15 %)
@@ -71,9 +72,10 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
   hwtest     rom: D held: the hardware test without AmigaOS (hwtest/), Hardware test.txt, tones per channel,
              a key restarts the Mac
   auto       rom: a settings block from another machine (memory and display mode do not fit: Automatic),
-             the resolved Automatic entries, a manual choice undone by Optimal Settings
+             the resolved Automatic entries, a manual choice undone by Optimal Settings; a version 6 block
+             with Display Updates Every Second Frame
   profiles   rom: Profiles page (Save As, Delete, Rename), Optimal Settings; a Mac restart with key 1
-             held: profile 1 without the menu
+             held: profile 1 without the menu (its joystick layer and Display Updates)
   paula      rom: Paula Disabled, Minimum, Standard, Maximum (one boot each): bench/paulatest's segment A
              in qemu's WAV output (silent; 554.2 Hz; the filters' effect) and each level's CPU cost
   midi       rom: Serial Options: MIDI Clock and Paula Serial Automatic (None, Modem Port); MIDI Clock
