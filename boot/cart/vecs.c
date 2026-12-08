@@ -1806,12 +1806,13 @@ static void clut_rgb332(void)
 
 /* The frame CLUT (above): clut its entries, ht a hash from a colour to its entry + 1 (0: none), m0 the index -> entry
  * map at the first display line, map the one of the line being drawn (xm_nd: its indexes that differ from their own;
- * 0: the line's indexes are its pixels), fl the free entries (xm_build); xum the indexes the frame's lines can show
- * (xm_used) */
-struct xmt { u32 clut[256]; u16 ht[512]; u8 m0[256], map[256], fl[256]; };
+ * 0: the line's indexes are its pixels), fl the free entries (xm_build), dl the xm_dn indexes the moves changed since
+ * map was made (db: as bits), made when a line is drawn (xm_line; xm_fresh: map made this frame); xum the indexes the
+ * frame's lines can show (xm_used) */
+struct xmt { u32 clut[256]; u16 ht[512]; u8 m0[256], map[256], fl[256], dl[256], db[32]; };
 static struct xmt *xm;                  /* in ev_own, which the moves leave to it when they are in fast RAM (ev_alloc); else none */
 static u8 xum[32];
-static int xm_nd, xm_nd0, xm_ehb;
+static int xm_nd, xm_nd0, xm_ehb, xm_dn, xm_fresh;
 static u32 xm_key;                      /* xm_used: the setup of the line before (~0: none) */
 static __attribute__((noinline, optimize("Os"))) u16 *xm_at(u32 v)
 {
@@ -2776,18 +2777,35 @@ static __attribute__((noinline, optimize("Os"))) int xm_build(u32 nev)
 	for (n = 0, xm_nd0 = 0; n < 256; n++) xm_nd0 += x->m0[n] != n;
 	return 1;
 }
-/* a move to colour register reg (BPLCON3 c3) changed f: xmap follows, each index to its colour's entry, else (a
- * colour of the lines past the last shown one) to the first palette's */
-static __attribute__((noinline, optimize("Os"))) void xm_upd(const u32 *f, u32 reg, u16 c3)
+/* a move to colour register reg (BPLCON3 c3) changed the line palette: its index noted (dl, db) */
+static __attribute__((noinline, optimize("Os"))) void xm_mark(u32 reg, u16 c3)
 {
 	struct xmt *x = xm;
-	u32 n = ((reg - 0x180) >> 1) + ((u32)(c3 >> 13) & 7) * 32, v;
-	if (xm_ehb && n - 32 < 32) return;
-	for (v = f[n];; n += 32, v = half24(v)) {
-		u16 s = *xm_at(v);
-		u8 t = s ? (u8)(s - 1) : x->m0[n];
-		if (t != x->map[n]) { xm_nd += (t != n) - (x->map[n] != n); x->map[n] = t; }
-		if (!xm_ehb || n >= 32) break;
+	u32 n = ((reg - 0x180) >> 1) + ((u32)(c3 >> 13) & 7) * 32;
+	if (!(x->db[n >> 3] >> (n & 7) & 1)) { x->db[n >> 3] |= (u8)(1 << (n & 7)); x->dl[xm_dn++] = (u8)n; }
+}
+/* before a line is drawn: map made from m0 once a frame, then each noted index to its colour's entry in the line
+ * palette f, else (a colour of the lines past the last shown one) to the first palette's; frame 1: a new frame */
+static __attribute__((noinline, optimize("Os"))) void xm_line(const u32 *f, int frame)
+{
+	struct xmt *x = xm;
+	u32 n, v;
+	if (frame || !xm_fresh) {
+		for (n = 0; n < 32; n++) x->db[n] = 0;
+		if (frame) { xm_dn = 0; xm_fresh = 0; return; }
+		for (n = 0; n < 256; n++) x->map[n] = x->m0[n];
+		xm_nd = xm_nd0; xm_fresh = 1;
+	}
+	while (xm_dn) {
+		n = x->dl[--xm_dn];
+		x->db[n >> 3] &= (u8)~(1 << (n & 7));
+		if (xm_ehb && n - 32 < 32) continue;
+		for (v = f[n];; n += 32, v = half24(v)) {
+			u16 s = *xm_at(v);
+			u8 t = s ? (u8)(s - 1) : x->m0[n];
+			if (t != x->map[n]) { xm_nd += (t != n) - (x->map[n] != n); x->map[n] = t; }
+			if (!xm_ehb || n >= 32) break;
+		}
 	}
 }
 static __attribute__((noinline)) void map8(u8 *p, int n, const u8 *t) { for (; n > 0; n--, p++) *p = t[*p]; }
@@ -2978,7 +2996,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	/* line palette: one for the frame (refpal), or replayed from the frame's start when it changes */
 	lp = refpal;
 	if (s_multi) { for (i = 0; i < 256; i++) fpal[i] = pal0[i]; lp = fpal; pal_valid = 0; }
-	if (direct == 2) { for (i = 0; i < 256; i++) xm->map[i] = xm->m0[i]; xm_nd = xm_nd0; }
+	if (direct == 2) xm_line(fpal, 1);
 	palok = !s_multi && pal_valid && pal_key == dsig;
 	lay = 0;
 	rnd_copclk += clk_since(tc, kc);
@@ -3000,7 +3018,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 			else if (reg >= 0x180 && reg < 0x1C0) {
 				if (s_multi && aga_setcol(fpal, (u32)(reg - 0x180) >> 1, ev[e].val, r[0x106 >> 1], r[0x104 >> 1])) {
 					palok = 0;
-					if (direct == 2 && (int)y > firstp) xm_upd(fpal, reg, r[0x106 >> 1]);     /* the frame CLUT's map */
+					if (direct == 2 && (int)y > firstp) xm_mark(reg, r[0x106 >> 1]);     /* the frame CLUT's map */
 				}
 			}
 			else if (reg == 0x8E || reg == 0x90) dhv = 0;
@@ -3287,7 +3305,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 						if (dpf) { const u8 *t = dpf_map(c2, c3); for (k = pa; k < pb; k++) L[k] = t[L[k]]; }
 						else if (swiv) for (k = pa; k < pb; k++) if (L[k] & 0x10) L[k] = 0x10;
 						for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
-						if (direct == 2 && xm_nd) map8(L + pa, pb - pa, xm->map);     /* the frame CLUT: the line's colours */
+						if (direct == 2) { xm_line(fpal, 0); if (xm_nd) map8(L + pa, pb - pa, xm->map); }     /* the frame CLUT: the line's colours */
 						if (dec) dec8(L, w >> 1);
 					}
 					Li = L + cx + jx;

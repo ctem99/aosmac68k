@@ -7,7 +7,9 @@
  * the copper's WAIT rule (vecs.c copper_run): WAIT $FF07, then WAIT $FE,$DF, which the copper passes
  * at once (V7-V0 $FF is past $FE), and colour 1 blue ($00F) from line $FF; then WAIT $FF,$DF and WAIT
  * $10,$07, which waits for line $110, and colour 1 magenta ($F0F) from there. It takes the
- * display over 10 s after its start ("[wintest] shown" on the debug console, RTGINFO[8]), keeps it
+ * display over 10 s after its start ("[wintest] shown" on the debug console, RTGINFO[8], each such line
+ * written before the list it names is set: the renderer's "[vecs] frame" line, which the new list brings
+ * at its next frame, would otherwise fall into it), keeps it
  * 10 s, then shows a second frame for 10 s ("[wintest] wrapped"): a display window whose stop lies
  * below its start (DIWSTRT $2C81, DIWSTOP $2C21, then DIWHIGH $0100, which clears stop H8 and keeps
  * stop V8: stop $021, start $081, lines $2C-$12B; DIWHIGH $0000 would clear stop V8 as well and leave
@@ -159,17 +161,17 @@ __attribute__((section(".text.entry"))) int _start(void)
 	oldview = *(void **)((u8 *)gfx + 34);                                   /* gb_ActiView */
 	load_view(gfx, 0);
 	wait_tof(gfx); wait_tof(gfx);
-	CUSTL(0x080) = (u32)cop; CUST(0x088) = 0;
-	say("[wintest] shown\n");
+	say("[wintest] shown\n");                                              /* before the switch: the renderer's line */
+	CUSTL(0x080) = (u32)cop; CUST(0x088) = 0;                              /* on the new list comes after it */
 	dos_delay(dos, 10 * 50);
-	CUSTL(0x080) = (u32)cop2; CUST(0x088) = 0;
 	say("[wintest] wrapped\n");
+	CUSTL(0x080) = (u32)cop2; CUST(0x088) = 0;
 	dos_delay(dos, 10 * 50);
-	CUSTL(0x080) = (u32)cop3; CUST(0x088) = 0;
 	say("[wintest] gradient\n");
+	CUSTL(0x080) = (u32)cop3; CUST(0x088) = 0;
 	dos_delay(dos, 6 * 50);
-	CUSTL(0x080) = (u32)cop4; CUST(0x088) = 0;
 	say("[wintest] gradient, too many\n");
+	CUSTL(0x080) = (u32)cop4; CUST(0x088) = 0;
 	dos_delay(dos, 6 * 50);
 	CUSTL(0x080) = *(u32 *)((u8 *)gfx + 38); CUST(0x088) = 0;              /* gb_copinit */
 	load_view(gfx, oldview);
