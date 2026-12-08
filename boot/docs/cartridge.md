@@ -47,8 +47,8 @@ table", at address 0 as on a 68000.
   at once a frame (chip_mod_pages; below 2 MB of chip RAM also its mirrors, which have descriptors of their own);
   a plane's rows are looked up only where they reach another page. The pages a line layout shows are listed, so
   that a frame with the same layout reads only their descriptors and does no work per
-  line when none was written. The signatures (312 lines x 8 planes) and the page bitmaps are in exec memory
-  (MEMF_PUBLIC, about 11 KB, taken at the start with the copper's buffer; the cartridge has no room for them),
+  line when none was written. The signatures (312 lines x 8 planes), the page bitmaps and the line records of the frame reuse
+  for scrolling (below) are in exec memory (MEMF_PUBLIC, 39412 bytes, taken at the start with the copper's buffer; the cartridge has no room for them),
   and so is the renderer's line of 24-bit pixels (8 KB, behind the copper's moves in their fast RAM block, ev_alloc;
   without that block at the end of the cartridge's own move array). A new
   layout makes every signature unknown: a written page then draws its lines once. A full redraw takes no
@@ -61,6 +61,18 @@ table", at address 0 as on a 68000.
   descriptor after each: "[mmu] M bit after a read: clear, after a write: set (right)" on the console and in the
   RAM log, the result in the diagnostic cell D_MBIT_SELF (1 right, 2 no M after a read then a write, 3 M set by
   the read). qemu 11.1.2 gave 2 (issue 3486) until tests/qemu-m68k-tlb-modified.patch.
+- Frame reuse for scrolling (cart/vecs.c "Scrolling", scr_move): a frame whose display differs from the last drawn
+  one only in the plane pointers and BPLCON1 (ScrollVPort, a game's scroll) keeps its drawn rows. The frame's lines
+  are worked out twice: the first pass records each shown line (plane 0's bit address, a key of its mapping, its
+  advance), scr_move gives each field row the rows of the line before with the same key a whole number of rows
+  away and moves them in the frame buffer (MOVEM.L, top down then bottom up, so that no source is overwritten
+  first), or shifts them sideways when the address differs by less than the line's width (one fetch for all planes,
+  no HAM, no ECS super-hires, 8 bits a pixel or more), and the second pass draws only the exposed strip, the lines
+  with no source, and the lines a write, blit or sprite changed (M bits; the moved lines keep their row
+  signatures and sprite signatures). A new row mapping, a line layout change or the rolling band make it a full
+  redraw; the Mac.card display base (SetPanning) is not used, since a line spans no whole number of rows (256
+  lines on 480). D_RND_SCROLL and D_RND_SCRROWS count the reused renders and the moved rows; bit 1 of D_RND_BAND
+  turns the reuse off (HWProbe SPEED measures both).
 - At every exec cold start after a reset the extension quiets the VIAs and turns the SCC's interrupts off (WR9
   master enable, WR1 of both channels) before exec lowers the IPL: exec's own level 4 handler cannot clear an SCC
   interrupt that Paula's serial port or serial.device left on.

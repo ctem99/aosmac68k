@@ -1698,6 +1698,8 @@ enum {
 	S_DX_MBIT_SELF, S_DX_FN_MOD_PAGES, S_SPK_MSCAN, S_SPK_MSCANW,
 	/* G3b: the renderer on the M bits (diag.h D_RND_BAND, D_RND_MPAGES, D_RND_MLINES; SPEED's rolling band A/B) */
 	S_DX_RND_BAND, S_DX_RND_MPAGES, S_DX_RND_MLINES, S_SPK_STILL_BAND, S_SPK_CPU_BAND,
+	/* frame reuse for scrolling (diag.h D_RND_SCROLL, D_RND_SCRROWS; SPEED's scrolling frames per mode) */
+	S_DX_RND_SCROLL, S_DX_RND_SCRROWS, S_SPK_SCROLL, S_SPK_SCROLLX, S_SPK_SCROLLOFF, S_SPU_ROWS, S_SP_RNDREUSE, S_SPU_US_F, S_SPK_SCROLLNO,
 	S__COUNT
 };
 extern const char *const str_tab[S__COUNT];
