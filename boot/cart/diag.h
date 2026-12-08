@@ -105,6 +105,9 @@ enum dx_id {
 	 * M set by a read, 0 not run) and the modified-page collector u32 chip_mod_pages(u32 lo, u32 hi, u32 *bm),
 	 * supervisor mode (analysis/gap-plan.md G3a) */
 	D_MBIT_SELF, D_FN_MOD_PAGES,
+	/* vecs.c: the renderer on the M bits (analysis/gap-plan.md G3b): not 0 the rolling band instead (A/B), the written
+	 * pages it found and the lines it drew for a changed row signature */
+	D_RND_BAND, D_RND_MPAGES, D_RND_MLINES,
 	D_COUNT
 };
 

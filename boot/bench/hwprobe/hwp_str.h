@@ -1696,6 +1696,8 @@ enum {
 	S_DX_FLUSH_ALL, S_SPK_FLALL,
 	/* G3a: M bits (diag.h D_MBIT_SELF, D_FN_MOD_PAGES; SPEED's M-bit scan of the lores screen) */
 	S_DX_MBIT_SELF, S_DX_FN_MOD_PAGES, S_SPK_MSCAN, S_SPK_MSCANW,
+	/* G3b: the renderer on the M bits (diag.h D_RND_BAND, D_RND_MPAGES, D_RND_MLINES; SPEED's rolling band A/B) */
+	S_DX_RND_BAND, S_DX_RND_MPAGES, S_DX_RND_MLINES, S_SPK_STILL_BAND, S_SPK_CPU_BAND,
 	S__COUNT
 };
 extern const char *const str_tab[S__COUNT];

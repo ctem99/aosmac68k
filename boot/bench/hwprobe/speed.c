@@ -14,8 +14,9 @@
  *   of an unchanged frame, of a redrawn row above it, and of a full frame (a moved one: what a frame
  *   drawn into a buffer and then shown, as chunky-to-planar games do, costs). Of an unchanged frame also its
  *   parts (D_RND_COPCLK, D_RND_BANDCLK, D_RND_BANDROWS): the copper run and the signatures, and the rolling
- *   band (every 64th line redrawn each frame) with its rows. On the lores screen last: the frames until a change
- *   drawn by the CPU into a bitplane shows on the Mac screen (cpu_shown).
+ *   band (every 64th line redrawn each frame; 0 rows when the renderer reads the M bits, analysis/gap-plan.md G3b)
+ *   with its rows. On the lores screen last: the frames until a change drawn by the CPU into a bitplane shows on the
+ *   Mac screen (cpu_shown); both also with the extension's rolling band cell set (diag.h D_RND_BAND: the A/B of G3b).
  *   Also on the lores screen: an unchanged and a full frame with both caches off (exec CacheControl), the cost a
  *   program that turns them off has ([PIT] C6: WHDLoad with NoMMU and a noncachable region); and the M-bit scan of
  *   its five planes (the extension's collector, diag.h D_FN_MOD_PAGES, cart/chip.c chip_mod_pages; analysis/gap-plan.md
@@ -307,7 +308,7 @@ static u32 fb_sum(u32 a, u32 n) { u32 s = 0; for (n >>= 2; n--; a += 4) s += R32
 /* A change drawn by the CPU, no blitter: 64 lines of plane 0 written at once (8 bytes each, in the middle of the
  * line) on a screen of colour 0, with colours 0 and 1 apart; the frames until every Mac row under those lines
  * shows it (RTGINFO[1] framebuffer, [2] bytes per row, [4] height). The rolling band of the renderer draws every
- * 64th line each frame (cart/vecs.c), so 64 frames; a change the renderer sees at once, 1. The rows of a line
+ * 64th line each frame (cart/vecs.c), so 64 frames; the M bits of the written pages (G3b) show it at once, 1. The rows of a line
  * from the display's bitplane lines (diag.h D_FIRSTP, D_LASTP: the screen from its first line), two rows less
  * at each end of the 64 lines. 0 = not seen within 160 frames. */
 #define LAT_N 128
@@ -373,6 +374,31 @@ static void rnd_mscan(u32 rp, int nm)
 	}
 	P(S_SP_RND, T(nm), T(S_SPK_MSCAN), c2us(median(v[0], REPS)), T(S_SPU_US_R));
 	P(S_SP_RND, T(nm), T(S_SPK_MSCANW), c2us(median(v[1], REPS)), T(S_SPU_US_R));
+}
+/* the extension's rolling band (diag.h D_RND_BAND, cart/vecs.c "Render policy"): set, the renderer redraws every 64th
+ * line each frame instead of reading the M bits of the bitplane pages (analysis/gap-plan.md G3b: the Quadra compares
+ * both in one start); 0: the cell is not there */
+static u32 band_on(u32 on)
+{
+	u32 a = dx_addr(D_RND_BAND);
+	if (a) R32(a) = on;
+	return a;
+}
+/* an unchanged frame with the rolling band, as in sp_render: three groups of four frames, the median group */
+static void rnd_band(int nm)
+{
+	u32 g, i, gv[3], ng = 0;
+	struct rc a, b;
+	if (!band_on(1)) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_NODIAG), T(S_SPK_STILL_BAND)); return; }
+	for (i = 0; i < 2; i++) GFX(-270);
+	for (g = 0; g < 3; g++) {
+		rc_get(&a);
+		for (i = 0; i < 4; i++) GFX(-270);
+		rc_get(&b);
+		if (b.n != a.n) gv[ng++] = (b.clk - a.clk) / (b.n - a.n);
+	}
+	band_on(0);
+	if (ng) P(S_SP_RND, T(nm), T(S_SPK_STILL_BAND), c2us(median(gv, ng)), T(S_SPU_US_R));
 }
 /* the unchanged and the full (moved) frame with both caches off, as in sp_render: three groups, the median group */
 static void rnd_nocache(u32 scr, int nm)
@@ -479,10 +505,17 @@ static void sp_render(void)
 		if (!m) {
 			u32 f;
 			rnd_nocache(scr, name[m]);                /* before cpu_shown clears the screen */
+			rnd_band(name[m]);
 			rnd_mscan(rp, name[m]);
 			f = cpu_shown(scr, rp, h);
 			if (f) P(S_SP_RND, T(name[m]), T(S_SPK_CPU), f, T(S_SPU_FRAMES));
 			else notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_TIMEOUT), T(S_SPK_CPU));
+			if (band_on(1)) {
+				f = cpu_shown(scr, rp, h);
+				band_on(0);
+				if (f) P(S_SP_RND, T(name[m]), T(S_SPK_CPU_BAND), f, T(S_SPU_FRAMES));
+				else notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_TIMEOUT), T(S_SPK_CPU_BAND));
+			}
 		}
 		}
 		INTU(-66, [XA0] = scr);
