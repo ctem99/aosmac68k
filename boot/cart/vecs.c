@@ -453,7 +453,7 @@ void cia_write(int b, u32 reg, u8 v)
 }
 
 void vecs_render(void);
-static void ev_alloc(void);
+static void ev_alloc(void), sig_alloc(void);
 static void fill_screen(u16 c12);
 static void clut_rgb332(void);
 static int clut_own;                /* AGA build, 8-bit DAFB video: the cartridge loads the CLUT itself */
@@ -1614,6 +1614,7 @@ COLD void vecs_init(void)
 	puts_("[vecs] MMU on: custom-chip writes trapped (D2), blitter emulated\n");
 	add_fast_ram();                /* fast RAM is mapped now */
 	ev_alloc();                    /* room for the copper's moves of a frame */
+	sig_alloc();                   /* the renderer's row signatures */
 	joy_hook();                    /* joystick layer: lowlevel.library ReadJoyPort (adb.c) */
 	vbr_set(30, (u32)l6_handler);            /* level-6 autovector (VIA1 in GLUE A/UX mode) */
 	if (have_hw) vbr_set(25, (u32)l6_handler);   /* level 1: VIA1 if GLUE stayed in classic mode */
@@ -1765,20 +1766,30 @@ static int nplanes(u16 c0, u16 fm);
 #define MAXEV 2048                      /* one 256-colour AGA viewport alone is ~530 moves */
 #define EV_BIG 10880                    /* moves in fast RAM (ev_alloc): 64 KB */
 struct cev { u16 line, reg, val; };
-static struct cev ev_own[MAXEV];
+static struct cev ev_own[MAXEV] __attribute__((aligned(4)));
 static struct cev *ev_buf = ev_own;   /* read into a local (ev) by its users: a global pointer is loaded again at every use */
 static u32 ev_max = MAXEV, cop_c2;
+/* the renderer's line of 24-bit pixels (vecs_render, MAXW + 16 longs): behind the moves in the fast RAM of ev_alloc,
+ * else at the end of ev_own (fewer moves then); none before ev_alloc, when there is no frame buffer to draw into */
+#define RGBL_N 2064
+static u32 *rgbl;
 
 /* The copper's moves of a frame. A list that races the beam without WAITs (copper chunky: Alien
  * Breed 3D's view, 8438 moves a frame) needs more room than the cartridge has: 64 KB of fast RAM
  * (exec AllocMem, LVO -198: d0 size, d1 MEMF_PUBLIC | MEMF_FAST), else the cartridge's own array. */
-static void ev_alloc(void)
+static u32 exec_alloc(u32 size, u32 req)
 {
-	register u32 d0 __asm__("d0") = EV_BIG * sizeof(struct cev);
-	register u32 d1 __asm__("d1") = 0x0005;
+	register u32 d0 __asm__("d0") = size;
+	register u32 d1 __asm__("d1") = req;
 	register u32 a6 __asm__("a6") = *(volatile u32 *)4;
 	__asm__ volatile("jsr -198(%%a6)" : "+d"(d0), "+d"(d1) : "a"(a6) : "a0", "a1", "memory", "cc");
-	if (d0) { ev_buf = (struct cev *)d0; ev_max = EV_BIG; }
+	return d0;
+}
+static void ev_alloc(void)
+{
+	u32 m = exec_alloc(EV_BIG * sizeof(struct cev) + RGBL_N * 4, 0x0005);
+	if (m) { ev_buf = (struct cev *)m; ev_max = EV_BIG; rgbl = (u32 *)(m + EV_BIG * sizeof(struct cev)); }
+	else { ev_max = (sizeof ev_own - RGBL_N * 4) / sizeof(struct cev); rgbl = (u32 *)((u32)ev_own + sizeof ev_own - RGBL_N * 4); }
 }
 
 /* Beam time of the copper (WinUAE custom.cpp generate_copper): it reads a word in each cycle of one
@@ -2009,6 +2020,7 @@ static void ham_line(const u8 *idx, int n, int ham8, const u32 *p24, u32 *out)
 
 #define MAXSP 1024                              /* visible sprite pixels in one line (8 sprites x 64 x 2 hires pixels) */
 #define MAXW 2048                                /* pixels in one fetched line (super-hires overscan is < 1500) */
+_Static_assert(RGBL_N == MAXW + 16 && (EV_BIG * 6) % 4 == 0 && (MAXEV * 6) % 4 == 0, "rgbl (ev_alloc)");
 
 /* Planar -> chunky, 32 pixels at a time: a long of each plane (planes p0, p0 + step, ... below
  * planes; the others 0), transposed as a bit matrix by 5 rounds of merges. A merge swaps a bit of
@@ -2079,10 +2091,159 @@ static const u8 *dpf_map(u16 c2, u16 c3)
 
 /* Render policy (dirty lines): a full redraw when the display setup changes (copper moves or the
  * display/colour registers); otherwise only lines whose bitplane data a blit wrote (dr_lo/dr_hi
- * from chip.c), the rows under the pointer's old and new position, and a rolling band of every
- * 64th line (CPU writes to bitplanes show within 64 frames) instead of a whole-screen redraw
- * once a second, which stalled everything for one long frame. */
+ * from chip.c), the rows under the pointer's old and new position, and the lines whose bitplane
+ * bytes the CPU changed (analysis/gap-plan.md G3b): the 68040 sets M in a page descriptor at the
+ * first write through the page (M68040 UM 3.2.2.3), so each frame the M bits of the chip RAM pages
+ * under the displayed plane rows are read and cleared (chip.c chip_mod_pages, every page once a
+ * frame, and its mirrors below 2 MB), and a line with a plane row in a written page is drawn when
+ * that row's signature (struct rsig, 32 bits per line and plane) changed: a page of a 40-byte plane
+ * holds 102 lines, one CPU-drawn byte redraws one. A line drawn for another reason, or in a full
+ * frame, takes no signature: its signatures are marked unknown (rsig ok) when its page was
+ * written, and the next write into it draws the line once. A new line layout (sig, the field:
+ * map_key) makes every signature unknown. Without M bits (the start's self-check failed: chip.c
+ * mbit_self not 1), without exec memory for struct rsig, or with the diagnostic cell D_RND_BAND
+ * set (A/B on the Quadra): a rolling band of every 64th line instead (CPU writes to bitplanes
+ * show within 64 frames), not a whole-screen redraw once a second, which stalled everything for
+ * one long frame. */
 static u32 last_sig, roll;
+u32 rnd_band;                                   /* diag.h D_RND_BAND: 1 the rolling band, also with M bits */
+u32 rnd_mpages, rnd_mlines;                     /* diag.h D_RND_MPAGES, D_RND_MLINES: written pages found, lines they drew */
+#define PG_BITS 2048                            /* chip RAM pages (8 MB) */
+#define PL_MAX 256                              /* pages a line layout shows, listed (struct rsig pl) */
+/* in exec memory (sig_alloc; the cartridge has no room for it): none, the rolling band */
+struct rsig {
+	u32 sig[312][8];                            /* row signature per line and plane (9984 bytes) */
+	u32 chk[PG_BITS / 32], mod[PG_BITS / 32];   /* this frame: pages looked at, found written */
+	u16 pl[PL_MAX];                             /* the pages the line layout map_key shows (chip RAM page numbers) */
+	u32 pl_n, pl_ok, rec;                       /* listed; the list is whole for map_key; listing this frame */
+	u8 ok[312];                                 /* the line's signatures are those of its bytes */
+};
+static struct rsig *rsg;
+static u32 map_key;
+static u32 exec_alloc(u32 size, u32 req);
+static COLD void sig_alloc(void)
+{
+	rsg = (struct rsig *)exec_alloc(sizeof(struct rsig), 0x0001);      /* MEMF_PUBLIC: fast RAM first */
+	if (!rsg) puts_("[vecs] no memory for the row signatures: rolling band\n");
+}
+/* chip RAM page k (a page number below the chip RAM size) written since the renderer looked at it last: its M bit
+ * and those of its mirrors (chip RAM below 2 MB, memmap.h: separate descriptors) read and cleared; noted in chk and
+ * mod, listed while g->rec */
+static __attribute__((optimize("Os"))) void pg_look(struct rsig *g, u32 k, u32 cs)
+{
+	u32 b = 1u << (k & 31), top = cs < 0x00200000u ? 0x00200000u : cs, al;
+	g->chk[k >> 5] |= b;
+	for (al = k << 12; al < top; al += cs)
+		if (chip_mod_pages(al, al + 1, 0)) g->mod[k >> 5] |= b;
+	if (g->mod[k >> 5] & b) rnd_mpages++;
+	if (g->rec) { if (g->pl_n < PL_MAX) g->pl[g->pl_n] = (u16)k; g->pl_n++; }
+}
+/* 1: a page of the chip RAM bytes [a, a + n) was written since the renderer looked at it last (n > 0); each page
+ * looked at once a frame */
+static __attribute__((optimize("Os"))) int pg_written(struct rsig *g, u32 a, u32 n, u32 cs)
+{
+	u32 pg = a >> 12, pe = (a + n - 1) >> 12, np = cs >> 12, top = cs < 0x00200000u ? 0x00200000u : cs, k, b;
+	int w = 0;
+	for (; pg <= pe; pg++) {
+		k = pg & (np - 1);                      /* chip RAM sizes are powers of two (memmap.h mm_chip_bytes) */
+		if (pg >= (top >> 12) || k >= PG_BITS) continue;
+		b = 1u << (k & 31);
+		if (!(g->chk[k >> 5] & b)) pg_look(g, k, cs);
+		if (g->mod[k >> 5] & b) w = 1;
+	}
+	return w;
+}
+/* the planes of a line (bit p) whose row, or either field row when interlaced (ys 2; shf: the other row above), lies
+ * in a written page. A plane's rows move on by adv1 (odd planes adv2) bytes a line, so the answer holds until a row
+ * reaches another page: lm_next, the first line at which one can (a line outside the window does not move the rows
+ * on, which only makes it early); a copper move sets lm_next 0 (vecs_render). */
+static int lm_next;
+/* lines until byte b, moving on by adv bytes a line, is in another page */
+static __attribute__((optimize("Os"))) u32 pg_steps(u32 b, s32 adv)
+{
+	return adv > 0 ? ((((b >> 12) + 1) << 12) - b + (u32)adv - 1) / (u32)adv : ((b & 0xFFFu) + (u32)-adv) / (u32)-adv;
+}
+static __attribute__((noinline, optimize("Os"))) u32 line_mod(struct rsig *g, const u32 *pt, int planes, int words, s32 m1, s32 m2,
+                                                             s32 adv1, s32 adv2, int ys, int shf, u32 cs, int y)
+{
+	u32 mp = 0, nb = (u32)words * 2, p, f, a, k, nx = 0x7FFFFFFFu;
+	for (p = 0; p < (u32)planes; p++) {
+		s32 adv = (p & 1) ? adv2 : adv1;
+		a = pt[p] & chip_mask;
+		for (f = 0; f < (u32)ys; f++) {
+			if (f) { u32 bpr = (u32)(words * 2 + ((p & 1) ? m2 : m1)) / 2; a = shf ? a - bpr : a + bpr; }
+			if (pg_written(g, a, nb, cs)) mp |= 1u << p;
+			if (!adv) continue;
+			k = pg_steps(a, adv); if (k < nx) nx = k;
+			k = pg_steps(a + nb - 1, adv); if (k < nx) nx = k;
+		}
+	}
+	lm_next = nx > 0x7FFFu ? 0x7FFF : y + (int)nx;
+	return mp;
+}
+static u32 row_sig(u32 a, u32 n, u32 h);
+/* line y of a frame that looks at its pages (vecs_render): 1 to draw it. A line drawn anyway (draw) with a plane row
+ * in a written page takes no signature: unknown from here; one not drawn compares the signatures of those rows (of
+ * every plane when they were unknown: drawn) */
+static __attribute__((noinline, optimize("Os"))) int line_m(struct rsig *g, int y, int draw, const u32 *pt, int planes, int words,
+                                                           s32 m1, s32 m2, s32 adv1, s32 adv2, int ys, int shf, u32 cs)
+{
+	static u32 lmp;                             /* the planes of the line before (line_mod) */
+	u32 mp, nb = (u32)words * 2, a, p, h;
+	if (y >= lm_next) lmp = line_mod(g, pt, planes, words, m1, m2, adv1, adv2, ys, shf, cs, y);
+	mp = lmp;
+	if (!mp) return draw;
+	if (draw) { g->ok[y] = 0; return 1; }
+	if (!g->ok[y]) { mp = (1u << planes) - 1; g->ok[y] = 1; draw = 1; }
+	for (p = 0; p < (u32)planes; p++) if (mp & (1u << p)) {
+		a = pt[p] & chip_mask;
+		h = row_sig(a, nb, 2166136261u);
+		if (ys == 2) { u32 bpr = (u32)(words * 2 + ((p & 1) ? m2 : m1)) / 2; h = row_sig(shf ? a - bpr : a + bpr, nb, h); }
+		if (h != g->sig[y][p]) { g->sig[y][p] = h; draw = 1; }
+	}
+	if (draw) rnd_mlines++;
+	return draw;
+}
+/* at the first displayed line: a new line layout (mk, map_key) makes every signature unknown and its page list
+ * unknown; a frame that is not a full redraw then lists the pages anew, looking at them line by line (1). The same
+ * layout with its page list whole looks at the listed pages at once: 1 when one was written (the lines then look at
+ * the bitmap only), 0 when none was (no line needs a look). A full redraw draws every line anyway: no line looks at
+ * its pages (0), the listed ones (of the old layout when it is new) are looked at, their M bits cleared, and a
+ * written one makes every signature unknown; with no list the M bits stay for the next frame that is not a full
+ * redraw (a program that shows a new buffer each frame pays nothing for the M bits). */
+static __attribute__((optimize("Os"))) u32 pg_list(struct rsig *g, u32 cs)
+{
+	u32 i, k, any = 0;
+	for (i = 0; i < g->pl_n; i++) {
+		k = g->pl[i];
+		if (!(g->chk[k >> 5] & (1u << (k & 31)))) pg_look(g, k, cs);
+		any |= g->mod[k >> 5] & (1u << (k & 31));
+	}
+	return any;
+}
+static __attribute__((optimize("Os"))) int pg_frame(struct rsig *g, u32 mk, u32 cs, int full)
+{
+	u32 i;
+	g->rec = 0;
+	if (mk != map_key) {
+		/* a full redraw shows the pages of the old layout's list as they are now (a moved screen shows mostly the
+		 * same pages): their M bits cleared, so that the list made at the next frame finds only later writes */
+		if (full && g->pl_ok) (void)pg_list(g, cs);
+		map_key = mk; for (i = 0; i < 312; i++) g->ok[i] = 0; g->pl_ok = 0;
+	}
+	if (!g->pl_ok) { if (full) return 0; g->pl_n = 0; g->rec = 1; return 1; }
+	if (!pg_list(g, cs)) return 0;
+	if (full) { for (i = 0; i < 312; i++) g->ok[i] = 0; return 0; }
+	return 1;
+}
+/* signature of n bytes at a (even; n even): rotate and xor, so that one changed long always changes it */
+static __attribute__((noinline)) u32 row_sig(u32 a, u32 n, u32 h)
+{
+	const volatile u32 *q = (const volatile u32 *)a;
+	for (n >>= 1; n >= 2; n -= 2) h = ((h << 5) | (h >> 27)) ^ *q++;
+	if (n) h = ((h << 5) | (h >> 27)) ^ *(const volatile u16 *)q;
+	return h;
+}
 /* VIA clocks since t0 (T2) at tick count k0: T2 wraps after 65536 clocks, the wraps from the ticks of 200
  * clocks that went by (as the tick's rnd_clk) */
 static u32 clk_since(u16 t0, u32 k0)
@@ -2091,7 +2252,6 @@ static u32 clk_since(u16 t0, u32 k0)
 	return d16 + (((ticks_c - k0) * 200 - d16 + 32768) & 0xFFFF0000u);
 }
 static u32 spr_lsig[320];                       /* sprite content signature per line (sprite.c spr_sig) */
-static u8 dline[320];
 
 static u32 sig_add(u32 h, u32 v) { return (h ^ v) * 16777619u; }
 
@@ -2241,7 +2401,6 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	static u32 last_esig, last_gen, last_dsig, dsig, s_bg24, pal_key;
 	static int pal_valid, clut_chk;
 	static u32 raw32[MAXW / 4 + 8];         /* one line of chunky pixels (colour indexes), 32-bit aligned */
-	static u32 rgbl[MAXW + 16];             /* one line of 24-bit pixels (HAM) */
 	static u32 fpal[256], pal0[256], refpal[256], pal[256];
 	static u16 spx[MAXSP];
 	static u8 spc[MAXSP];
@@ -2249,7 +2408,8 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	u32 nev, e = 0, y, p, i, cop = CRL(0x080), pt[8], sig = 2166136261u, esig = 2166136261u;
 	u32 dlo[32], dhi[32], bgpx;
 	const u32 *lp;
-	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb;
+	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb, mb, mq = 0;
+	u32 cs = MREC->chip;
 	int lace_frame = 0, shf = 0, firstp, lastp, hl = 1;
 	/* the line layout (worked out again after a copper write; lay 0), kept from line to line: lay 1
 	 * bitplanes, lay 2 none */
@@ -2368,7 +2528,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	}
 	firstp = s_firstp; lastp = s_lastp;
 	renders++;
-	if (!fb) return;
+	if (!fb || !rgbl) return;
 	direct = clut_own && !s_ham && !s_multi;
 	if (clut_own && (clut_chk || direct != last_direct || !clut_valid)) {
 		if (direct) clut_load(refpal); else clut_rgb332();
@@ -2381,6 +2541,14 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	last_direct = direct; last_dsig = dsig;
 	if (full) { last_sig = sig; rnd_full++; }
 	roll = (roll + 1) & 63;
+	/* modified pages or the rolling band (Render policy, above) */
+	mb = mbit_self == 1 && !rnd_band && rsg;
+	{
+		static int last_mb = -1;
+		if (mb != last_mb) { last_mb = mb; map_key = 0; puts_(mb ? "[vecs] renderer: modified pages (M bits)\n" : "[vecs] renderer: rolling band\n"); }
+	}
+	if (mb) for (i = 0; i < PG_BITS / 32; i++) { rsg->chk[i] = 0; rsg->mod[i] = 0; }
+	lm_next = 0;
 	/* take the blitter's dirty ranges (we run inside the VIA tick, where no Amiga code and so no
 	 * blit runs; chip.c adds them at IPL 7) */
 	nd = dr_n;
@@ -2403,7 +2571,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		int row, rowe, draw, dpf, swiv, sm, out, band, sp;
 		u32 lsig;
 		while (e < nev && ev[e].line <= y) {
-			lay = 0;
+			lay = 0; lm_next = 0;
 			u16 reg = ev[e].reg;
 			r[reg >> 1] = ev[e].val;
 			if (reg >= 0xE0 && reg < 0x100) { p = (reg - 0xE0) >> 2; pt[p] = ((u32)r[(0xE0 >> 1) + 2 * p] << 16) | r[(0xE2 >> 1) + 2 * p]; }
@@ -2482,6 +2650,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 			hl = (firstp >= 0 && lastp >= firstp) ? lastp - firstp + 1 : hfirst;
 			oy = (lace_frame && 2 * hl <= (int)fbh) ? ((int)fbh - 2 * hl) / 2 : -1;
 			{ static int last_oy = -2; if (oy != last_oy) { last_oy = oy; fill_px(bgpx); full = 1; } }   /* bars: no leftovers */
+			if (mb) mq = pg_frame(rsg, sig_add(sig, (u32)shf + 1), cs, full);    /* the lines look at their pages (mq) */
 			if (chip_aga) {         /* the fetch layout of the first display line, when it changes */
 				static u32 lastlay;
 				u32 lay = sig_add(sig_add(sig_add(sig_add(bplcon0, r[0x1FC >> 1]), ((u32)ddfstrt << 16) | ddfstop), ((u32)words << 16) | (u16)mod1), ((u32)skip << 16) | (u32)w);
@@ -2499,17 +2668,18 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		row = (((int)y - vfirst) * (int)fbh) / hfirst;
 		rowe = (((int)y - vfirst + 1) * (int)fbh) / hfirst;
 		if (oy >= 0) { row = oy + 2 * ((int)y - vfirst); rowe = row + 2; }
-		draw = full || dline[y];
+		draw = full;
 		if (!draw && nd)
 			for (p = 0; p < (u32)planes && !draw; p++) {
 				u32 a = pt[p] & chip_mask, b = a + (u32)words * 2, k;
 				if (ys == 2) { u32 bpr = (u32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2; if (shf) a -= bpr; else b += bpr; }
 				for (k = 0; k < (u32)nd; k++) if (a < dhi[k] && b > dlo[k]) { draw = 1; break; }
 			}
+		if (mq) draw = line_m(rsg, (int)y, draw, pt, planes, words, mod1, mod2, adv1, adv2, ys, shf, cs);
 		lsig = sm ? spr_sig(sm) : 0;                     /* what the sprites show on this line */
 		sp = lsig != spr_lsig[y];
 		if (sp) spr_lsig[y] = lsig;
-		band = !draw && !sp && (y & 63) == roll;         /* the rolling band alone */
+		band = !mb && !draw && !sp && (y & 63) == roll;  /* the rolling band alone */
 		sp = sp && !draw;                                /* the sprites alone */
 		draw = draw || sp || band;
 		if (rowe > (int)fbh) rowe = (int)fbh;
@@ -2618,7 +2788,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 					Li = L + cx;
 					if (r1 - r0 >= 2) {                                     /* rgbl: free outside HAM */
 						if (fbdepth == 8 && clut_direct && xs == 1) { src = Li; nb = wd; }
-						else nb = line_px((u8 *)rgbl, (int)sizeof rgbl, wd, xs, Li, 0, pal);
+						else nb = line_px((u8 *)rgbl, RGBL_N * 4, wd, xs, Li, 0, pal);
 					}
 				}
 				for (rr = r0; rr < r1; rr++) {
@@ -2636,7 +2806,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		for (p = 0; p < (u32)planes; p++) pt[p] += (p & 1) ? adv2 : adv1;
 	}
 	rnd_lineclk += clk_since(tc, kc);
-	for (i = 0; i < 320; i++) dline[i] = 0;
+	if (mb && rsg->rec) rsg->pl_ok = rsg->pl_n <= PL_MAX;       /* the layout's pages listed */
 	for (i = 0; i < MAXROWS / 32; i++) {
 		u32 gone = full ? rows_shown[i] & ~rows_now[i] : 0, k;
 		for (k = 0; gone; k++, gone >>= 1) if (gone & 1) fill_rows(i * 32 + k, i * 32 + k + 1, bgpx);
@@ -2658,7 +2828,8 @@ static const struct dx_ent dx_vecs[] = {
 	DX_V(D_FRAMES, frames_c, DG_RENDER), DX_V(D_TICKS, ticks_c, DG_RENDER), DX_V(D_RENDERS, renders, DG_RENDER),
 	DX_V(D_RND_CLK, rnd_clk, DG_RENDER), DX_V(D_RND_ROWS, rnd_rows, DG_RENDER), DX_V(D_RND_FULL, rnd_full, DG_RENDER),
 	DX_V(D_RND_MAX, rnd_max, DG_RENDER), DX_V(D_RND_COPCLK, rnd_copclk, DG_RENDER), DX_V(D_RND_LINECLK, rnd_lineclk, DG_RENDER),
-	DX_V(D_RND_BANDROWS, rnd_bandrows, DG_RENDER), DX_V(D_RND_BANDCLK, rnd_bandclk, DG_RENDER), DX_V(D_RND_SPRLINES, rnd_sprlines, DG_RENDER), DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
+	DX_V(D_RND_BANDROWS, rnd_bandrows, DG_RENDER), DX_V(D_RND_BANDCLK, rnd_bandclk, DG_RENDER), DX_V(D_RND_SPRLINES, rnd_sprlines, DG_RENDER),
+	DX_V(D_RND_BAND, rnd_band, DG_RENDER), DX_V(D_RND_MPAGES, rnd_mpages, DG_RENDER), DX_V(D_RND_MLINES, rnd_mlines, DG_RENDER), DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
 	DX_V(D_CLUT_OWN, clut_own, DG_RENDER), DX_V(D_CLUT_DIRECT, clut_direct, DG_RENDER), DX_V(D_FB, fb, DG_RENDER),
 	DX_V(D_FBROW, fbrow, DG_RENDER), DX_V(D_FBW, fbw, DG_RENDER), DX_V(D_FBH, fbh, DG_RENDER), DX_V(D_FBDEPTH, fbdepth, DG_RENDER),
 	DX_V(D_COP_C2, cop_c2, DG_RENDER), DX_V(D_LASTCOP, lastcop, DG_RENDER), DX_V(D_LASTC2, lastc2, DG_RENDER),

@@ -1964,6 +1964,9 @@ const char *const str_tab[S__COUNT] = {
 	[S_DX_MBIT_SELF] = "M bit self-check (1 right, 2 no M after a read then a write, 3 M after a read)",
 	[S_DX_FN_MOD_PAGES] = "Modified-page collector function",
 	[S_SPK_MSCAN] = "M-bit scan per frame", [S_SPK_MSCANW] = "M-bit scan per frame, every page written",
+	[S_DX_RND_BAND] = "Rolling band instead of the M bits (A/B)", [S_DX_RND_MPAGES] = "Written bitplane pages found (M bits)",
+	[S_DX_RND_MLINES] = "Lines drawn for a changed row signature",
+	[S_SPK_STILL_BAND] = "unchanged, rolling band", [S_SPK_CPU_BAND] = "CPU-drawn change shown after, rolling band",
 	[S_D5_NOCON] = "No interactive console to confirm from: shown for %u s, then the previous timing back; frame period %u us (%q Hz)\n",
 };
 
@@ -2156,6 +2159,7 @@ const unsigned short dx_label[D_COUNT] = {
 	[D_FIX_TEA] = S_DX_FIX_TEA, [D_FAULT_LOOPS] = S_DX_FAULT_LOOPS, [D_LOOP_TEST] = S_DX_LOOP_TEST,
 	[D_FLUSH_ALL] = S_DX_FLUSH_ALL,
 	[D_MBIT_SELF] = S_DX_MBIT_SELF, [D_FN_MOD_PAGES] = S_DX_FN_MOD_PAGES,
+	[D_RND_BAND] = S_DX_RND_BAND, [D_RND_MPAGES] = S_DX_RND_MPAGES, [D_RND_MLINES] = S_DX_RND_MLINES,
 };
 
 /* custom register names by offset / 2 (hardware/custom.h) */

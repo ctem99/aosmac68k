@@ -39,8 +39,24 @@ table", at address 0 as on a 68000.
   mmu_enable sets bit 1 of that cell.
 - Modified pages (analysis/gap-plan.md G3a): chip_mod_pages(lo, hi, bm) reads the M bits of the page descriptors
   of [lo, hi), marks the pages whose M was set in a bitmap, clears M and flushes those pages (more than 8 at once:
-  PFLUSHA), so that the next write sets M again. The renderer (G3b) is to find the bitplane pages the CPU wrote
-  with it; bench/traptest and HWProbe SPEED reach it through the diagnostic table (D_FN_MOD_PAGES). At every start,
+  PFLUSHA), so that the next write sets M again; bench/traptest and HWProbe SPEED reach it through the diagnostic
+  table (D_FN_MOD_PAGES).
+- The renderer on the M bits (analysis/gap-plan.md G3b; cart/vecs.c "Render policy"): a line is drawn in a frame
+  that is not a full redraw when a blit wrote its rows (dr_lo/dr_hi), its sprites changed, or one of its plane rows
+  lies in a chip RAM page written since the last frame and that row's 32-bit signature changed. Each page is looked
+  at once a frame (chip_mod_pages; below 2 MB of chip RAM also its mirrors, which have descriptors of their own);
+  a plane's rows are looked up only where they reach another page. The pages a line layout shows are listed, so
+  that a frame with the same layout reads only their descriptors and does no work per
+  line when none was written. The signatures (312 lines x 8 planes) and the page bitmaps are in exec memory
+  (MEMF_PUBLIC, about 11 KB, taken at the start with the copper's buffer; the cartridge has no room for them),
+  and so is the renderer's line of 24-bit pixels (8 KB, behind the copper's moves in their fast RAM block, ev_alloc;
+  without that block at the end of the cartridge's own move array). A new
+  layout makes every signature unknown: a written page then draws its lines once. A full redraw takes no
+  signatures and looks at no line's pages; it clears the M bits of the old layout's listed pages. The rolling band
+  (every 64th line each frame) is used instead when the start's M bit check failed, without that memory, or while
+  the diagnostic cell D_RND_BAND is not 0 (HWProbe SPEED measures both); D_RND_MPAGES and D_RND_MLINES count the
+  written pages found and the lines drawn for a changed signature. A CPU write into a bitplane shows at the next
+  frame instead of within 64. At every start,
   after the MMU is on, mbit_check clears M on the page at $BFF000, reads it, writes the value back and reads the
   descriptor after each: "[mmu] M bit after a read: clear, after a write: set (right)" on the console and in the
   RAM log, the result in the diagnostic cell D_MBIT_SELF (1 right, 2 no M after a read then a write, 3 M set by
