@@ -1692,6 +1692,8 @@ enum {
 	S_DX_FIX_TEA, S_PD_TEA, S_PD_O_TEA,
 	/* P1b: the fault-loop guard (diag.h D_FAULT_LOOPS, D_LOOP_TEST) */
 	S_DX_FAULT_LOOPS, S_DX_LOOP_TEST,
+	/* G2: warm ATC (diag.h D_FLUSH_ALL; SPEED's trapped writes and VBR 0 reads again with it set) */
+	S_DX_FLUSH_ALL, S_SPK_FLALL,
 	S__COUNT
 };
 extern const char *const str_tab[S__COUNT];

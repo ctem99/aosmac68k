@@ -1959,6 +1959,8 @@ const char *const str_tab[S__COUNT] = {
 	[S_PD_O_TEA] = "bus error count",
 	[S_DX_FAULT_LOOPS] = "Access fault loops given up",
 	[S_DX_LOOP_TEST] = "Fault loop test address",
+	[S_DX_FLUSH_ALL] = "Flush all (PFLUSHA in the trap paths)",
+	[S_SPK_FLALL] = "PFLUSHA in every path",
 	[S_D5_NOCON] = "No interactive console to confirm from: shown for %u s, then the previous timing back; frame period %u us (%q Hz)\n",
 };
 
@@ -2149,6 +2151,7 @@ const unsigned short dx_label[D_COUNT] = {
 	[D_RND_BANDCLK] = S_DX_RND_BANDCLK, [D_RND_SPRLINES] = S_DX_RND_SPRLINES,
 	[D_LOWFAULTS] = S_DX_LOWFAULTS, [D_IRQ_UNEXP] = S_DX_IRQ_UNEXP, [D_VBR_AMIGA] = S_DX_VBR_AMIGA,
 	[D_FIX_TEA] = S_DX_FIX_TEA, [D_FAULT_LOOPS] = S_DX_FAULT_LOOPS, [D_LOOP_TEST] = S_DX_LOOP_TEST,
+	[D_FLUSH_ALL] = S_DX_FLUSH_ALL,
 };
 
 /* custom register names by offset / 2 (hardware/custom.h) */

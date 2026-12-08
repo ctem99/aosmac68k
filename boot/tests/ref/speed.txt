@@ -1,14 +1,20 @@
 # commit: 83284e08dcb5 with uncommitted changes
 # qemu: 11.1.2 + 8 patches, build e8f19efff050
+# G2 warm ATC (branch on bugs 06fd597e4a55, the same qemu): the trapped writes and VBR 0 reads and their "PFLUSHA in every path" values from the branch's run; under -icount a per-page flush costs instructions (10 against 2 for PFLUSHA) while the soft-TLB refill it saves is not timed (host clock: 66-72 % less)
 Tick cost: 18317 ns per tick
 Tick share: 71 per mille
 Interrupt share: 84 per mille
 Tick cost, caches off: 18317 ns per tick
-INTENA write: 16711 ns per write
-BLTAFWM word write: 16154 ns per write
-BLTAFWM long write: 18866 ns per write
-BLTAFWM MOVEM write: 19092 ns per write
-CIA-A DDRB write: 9802 ns per write
+INTENA write: 16748 ns per write
+INTENA write, PFLUSHA in every path: 16276 ns per write
+BLTAFWM word write: 16627 ns per write
+BLTAFWM word write, PFLUSHA in every path: 16138 ns per write
+BLTAFWM long write: 18963 ns per write
+BLTAFWM long write, PFLUSHA in every path: 18494 ns per write
+BLTAFWM MOVEM write: 18997 ns per write
+BLTAFWM MOVEM write, PFLUSHA in every path: 18508 ns per write
+CIA-A DDRB write: 12417 ns per write
+CIA-A DDRB write, PFLUSHA in every path: 11666 ns per write
 BLTAFWM word write through the alias: 0 ns per write
 Blitter copy, A to D: 3205 ns per word
 Blitter cookie-cut, A, B and C to D: 3820 ns per word
@@ -89,5 +95,7 @@ Trapped writes per second, window drag: 308 writes
 Workbench pointer move: 217 us per move
 Workbench drawer opened, first opening: 59189 us
 Workbench drawer opened, later openings: 55976 us
-CIA-A PRA read: 6363 ns per read
-VHPOSR read: 7815 ns per read
+CIA-A PRA read: 7876 ns per read
+CIA-A PRA read, PFLUSHA in every path: 7349 ns per read
+VHPOSR read: 8923 ns per read
+VHPOSR read, PFLUSHA in every path: 8386 ns per read

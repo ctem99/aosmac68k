@@ -397,29 +397,72 @@ static int tracing;
  * cia_icr_read). The Kickstart's own ICR reads go through the read-clear stubs (cart.S); a program
  * on VBR 0 reads the cells: WHDLoad's Kickstart emulation (kick31: cia.resource reads ICR again
  * until no enabled flag is left) looped in its level 2 server for ever on a flag that stayed set. */
+/* Warm ATC (analysis/gap-plan.md G2): a descriptor the trap paths change is flushed from the ATCs by its own page,
+ * not with PFLUSHA, so that the entries of every other page stay (the tick's, the interrupted program's): each table
+ * search a PFLUSHA makes necessary costs about 25 clocks (UM 10.5, PTESTR/W with four-clock memory). PFLUSH (An)
+ * invalidates "the entry in each address translation cache" (instruction and data) for An and the function code in
+ * DFC: 1 or 2 the user entries, 5 or 6 the supervisor ones, 0, 3, 4 and 7 undefined (M68000 PRM 6-35, PFLUSH for the
+ * MC68040). ATC entries are tagged with FC2 (UM figure 3-9), so a page is flushed twice, DFC 1 and DFC 5, and the DFC
+ * of the interrupted code is put back. PFLUSHA instead: with 24-bit user tables (mmu_a24: every page below 16 MB has a
+ * user alias in every 16 MB, mmu_user_tables: bit 1 of flush_all, set by mmu_enable), above ATC_FEW pages at once,
+ * and while bit 0 of the diagnostic cell "flush all" (diag.h D_FLUSH_ALL) is set, so that one start can measure both
+ * (HWProbe SPEED). Cost: per page two MOVEC to DFC
+ * (7 clocks each) and two PFLUSH (11 each), once a MOVEC from DFC (11) and back (7), against PFLUSHA (11) and the
+ * table searches after it (UM 10.5): ATC_FEW pages (306 clocks) cost what 12 table searches after a PFLUSHA cost
+ * (computed). qemu flushes the page in every MMU index for PFLUSH (An) and its whole TLB for PFLUSHA (target/m68k
+ * helper.c HELPER(pflush): tlb_flush_page, tlb_flush). */
+u32 flush_all;                       /* diag.h D_FLUSH_ALL: bit 0 the cell's own (HWProbe SPEED), bit 1 mmu_a24 */
+#define ATC_FEW 8
+static inline __attribute__((always_inline)) void atc_flush(u32 a)
+{
+	u32 dfc, fu = 1, fs = 5;
+	if (flush_all) { __asm__ volatile("nop\n\tpflusha" ::: "memory"); return; }
+	__asm__ volatile("nop\n\tmovec %%dfc,%0\n\tmovec %2,%%dfc\n\tpflush (%1)\n\tmovec %3,%%dfc\n\tpflush (%1)\n\tmovec %0,%%dfc"
+	                 : "=&d"(dfc) : "a"(a), "d"(fu), "d"(fs) : "memory");
+}
+/* pages pg[0..n), n > 0 */
+static void atc_flush_n(const u32 *pg, u32 n)
+{
+	u32 dfc, fu = 1, fs = 5, a;
+	if (flush_all || n > ATC_FEW) { __asm__ volatile("nop\n\tpflusha" ::: "memory"); return; }
+	__asm__ volatile("nop\n\tmovec %%dfc,%0" : "=d"(dfc) :: "memory");
+	while (n--) {
+		a = *pg++;
+		__asm__ volatile("movec %1,%%dfc\n\tpflush (%0)\n\tmovec %2,%%dfc\n\tpflush (%0)" :: "a"(a), "d"(fu), "d"(fs) : "memory");
+	}
+	__asm__ volatile("movec %0,%%dfc" :: "d"(dfc) : "memory");
+}
+/* descriptor d of page a set to v, the page flushed. Unchanged (U and M aside: the CPU's own bits): no flush, since
+ * every change is flushed and the ATC holds no entry that differs from the descriptor */
+static inline __attribute__((always_inline)) void pte_put(volatile u32 *d, u32 v, u32 a)
+{
+	if (!((*d ^ v) & ~0x18u)) return;
+	*d = v;
+	atc_flush(a);
+}
 static void cia_restore(int b)
 {
 	volatile u32 *p = b ? pte_ciab : pte_ciaa;
-	if (p) *p = rmode ? MM_NEVER : cia_pte_v[b];         /* invalid: memmap.h MM_NEVER */
+	if (p) pte_put(p, rmode ? MM_NEVER : cia_pte_v[b], b ? 0x00BFD000 : 0x00BFE000);   /* invalid: memmap.h MM_NEVER */
 }
 static void cus_restore(void)
 {
-	*pte_custom = rmode ? PTE_CUS_INV : PTE_CUS_WP;
+	pte_put(pte_custom, rmode ? PTE_CUS_INV : PTE_CUS_WP, 0x00DFF000);
 	cia_restore(0); cia_restore(1);
-	__asm__ volatile("nop\n\tpflusha" ::: "memory");
 }
 /* on = a program runs on VBR 0; called by the tick and after writes into page 0 (supervisor) */
+static int rm_pend;                 /* rmode changed while an instruction was traced: trace_c puts the pages right */
 void custom_rmode(int on)
 {
 	if (on == rmode || !pte_custom) return;
 	rmode = on;
 	if (on && low_free && pte_low && !low_tr && !vbr_virt0) {
 		vbr_low_enter();                              /* the cartridge's handlers into the guarded cells */
-		*pte_low |= 4u;
 		low_free = 0;
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		pte_put(pte_low, *pte_low | 4u, 0);
 	}
 	if (!tracing) cus_restore();
+	else rm_pend = 1;
 }
 /* page 0 writable: the vector table of a program on the virtual VBR 0 (vbr.c vbr_movec), which the
  * CPU does not use */
@@ -427,8 +470,7 @@ void low_open(void)
 {
 	if (!pte_low) return;
 	low_free = 1;
-	*pte_low &= ~4u;
-	__asm__ volatile("nop\n\tpflusha" ::: "memory");
+	pte_put(pte_low, *pte_low & ~4u, 0);
 }
 /* bytes [a, a + n) of vbr_tab written (in the cells now, through the alias): each long touched goes
  * to the Amiga table, the slot gets its value from snap back (vbr.c vbr_wrote) */
@@ -708,8 +750,7 @@ static inline __attribute__((always_inline)) int acc_take(u32 frame)
 			rdfaults_c++;
 			if ((F16(0) & 0x0700) >= 0x0600) cia_live();   /* no tick at IPL 6-7: CIA timers, INTREQ (vecs.c) */
 			beam_live();
-			*pte_custom = PTE_CUS_WP;
-			__asm__ volatile("nop\n\tpflusha" ::: "memory");
+			pte_put(pte_custom, PTE_CUS_WP, 0x00DFF000);
 			rd_tr = 1;
 			trace_one(frame);
 			return 1;
@@ -722,8 +763,7 @@ static inline __attribute__((always_inline)) int acc_take(u32 frame)
 		if ((F16(0) & 0x0700) >= 0x0600) cia_live();   /* no tick at IPL 6-7: the timers as they stand (vecs.c) */
 		x = acc_n((ssw >> 5) & 3);
 		if ((cia == 1 ? 0x00BFED01u : 0x00BFDD00u) - (x == 16 ? fa & ~15u : fa) < x) cia_icr |= cia;
-		*(cia == 1 ? pte_ciaa : pte_ciab) = cia_pte_v[cia - 1];
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		pte_put(cia == 1 ? pte_ciaa : pte_ciab, cia_pte_v[cia - 1], pg);
 		cia_rd |= cia;
 		trace_one(frame);
 		return 1;
@@ -739,8 +779,7 @@ static inline __attribute__((always_inline)) int acc_take(u32 frame)
 			__asm__ volatile("movec %%vbr, %0" : "=d"(i));
 			if (i != 0) {
 				low_free = 1;
-				*pte_low &= ~4u;
-				__asm__ volatile("nop\n\tpflusha" ::: "memory");
+				pte_put(pte_low, *pte_low & ~4u, 0);
 				puts_("[vecs] page 0 written above the vectors: writable until VBR 0\n");
 				/* WHDLoad clears and loads the installed program's memory from 0 before it sets VBR 0:
 				 * its MOVEC to VBR near this code are rerouted now (vbr.c), so VBR 0 is virtual from the start */
@@ -755,8 +794,7 @@ static inline __attribute__((always_inline)) int acc_take(u32 frame)
 		__asm__ volatile("movec %%vbr, %0" : "=d"(i));
 		low_tr = i == 0 ? 2 : 1;
 		if (i == 0) __asm__ volatile("movec %0, %%vbr" :: "d"((u32)vbr_tab));
-		*pte_low &= ~4u;
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		pte_put(pte_low, *pte_low & ~4u, 0);
 		trace_one(frame);
 		return 1;
 	}
@@ -768,8 +806,7 @@ static inline __attribute__((always_inline)) int acc_take(u32 frame)
 		if (wbs_done(frame, ssw)) return 1;
 		for (i = 0; i < 256; i++) vbr_snap[i] = vbr_w[i];
 		vbr_tr = 1;
-		*pte_vbr &= ~4u;
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		pte_put(pte_vbr, *pte_vbr & ~4u, pg);
 		trace_one(frame);
 		return 1;
 	}
@@ -787,8 +824,7 @@ static inline __attribute__((always_inline)) int acc_take(u32 frame)
 			cia_rd |= cia;
 		}
 		cia_tr = cia; cia_tr_a = lo; cia_tr_n = hi - lo;
-		*(cia == 1 ? pte_ciaa : pte_ciab) = cia_pte_v[cia - 1] & ~4u;
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		pte_put(cia == 1 ? pte_ciaa : pte_ciab, cia_pte_v[cia - 1] & ~4u, pg);
 		trace_one(frame);
 		return 1;
 	}
@@ -800,6 +836,8 @@ static inline __attribute__((always_inline)) int acc_take(u32 frame)
 		for (i = 0; i < 1024; i++) ((volatile u32 *)MM_SCRATCH_PAGE)[i] = 0;
 		void_tr = mm_slot(&mt, pg, 0);
 		*void_tr = scratch_phys | MM_CB;
+		/* PFLUSHA: the descriptor may be in the page table that every empty 256 KB span shares (memmap.h mm_void),
+		 * so other logical pages use it too */
 		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		trace_one(frame);
 		return 1;
@@ -831,8 +869,7 @@ static inline __attribute__((always_inline)) int acc_take(u32 frame)
 	if (ssw & 0x1000) { tr_lo = 0; tr_hi = 256; }
 	else { tr_lo = ex_lo; tr_hi = (((hi - 1) & 0xFFF) >> 1) + 1; if (tr_hi > 256) tr_hi = 256; }
 	for (i = tr_lo; i < tr_hi; i++) { u16 sent; snap[i] = CR(i * 2); if ((i < ex_lo || i >= ex_hi) && strobe(i * 2, &sent)) CW(i * 2) = sent; }
-	*pte_custom = PTE_CUS_RW;                    /* table page noncachable serialized: in RAM now */
-	__asm__ volatile("nop\n\tpflusha" ::: "memory");
+	pte_put(pte_custom, PTE_CUS_RW, 0x00DFF000);   /* table page noncachable serialized: in RAM now */
 	cus_tr = 1;
 	trace_one(frame);                            /* T1 + IPL 7 for the one instruction */
 	return 1;
@@ -924,8 +961,7 @@ int trace_c(u32 frame)
 	(void)akiko_traced();                       /* test builds: the Akiko trace is one of the kinds too */
 #endif
 	if (low_tr) {
-		*pte_low |= 4u;
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		pte_put(pte_low, *pte_low | 4u, 0);
 		if (low_tr == 2) __asm__ volatile("movec %0, %%vbr" :: "d"(0));
 		i = low_tr;
 		low_tr = 0;
@@ -934,14 +970,13 @@ int trace_c(u32 frame)
 	}
 	if (vbr_tr) {
 		vbr_tr = 0;
-		*pte_vbr |= 4u;
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		pte_put(pte_vbr, *pte_vbr | 4u, (u32)vbr_tab & ~0xFFFu);
 		vbr_took((u32)vbr_tab, 1024);
 	}
 	if (void_tr) {
 		*void_tr = zero_phys | MM_CB | MM_WP;
 		void_tr = 0;
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
+		__asm__ volatile("nop\n\tpflusha" ::: "memory");                /* the shared page table: as above */
 	}
 	if (cia_rd) {
 		int b;
@@ -950,21 +985,20 @@ int trace_c(u32 frame)
 			if ((cia_rd >> b) & 1) cia_restore(b);
 		}
 		cia_rd = cia_icr = 0;
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 	}
 	if (cia_tr) {
 		int b = cia_tr - 1;
 		cia_tr = 0;
 		cia_restore(b);
-		__asm__ volatile("nop\n\tpflusha" ::: "memory");
 		if (!tr_drop) cia_wrote(b, cia_tr_a, cia_tr_n);
 	}
-	if (!cus_tr) {                               /* a read on VBR 0, or none */
-		if (rd_tr) { rd_tr = 0; cus_restore(); }
-		return 1;
-	}
-	cus_tr = 0; rd_tr = 0;
-	cus_restore();
+	/* the custom page as rmode has it; the CIA pages too after an rmode change during the instruction (else they are
+	 * as rmode has them: cia_rd and cia_tr above) */
+	if (rm_pend) { rm_pend = 0; cus_restore(); }
+	else if (cus_tr || rd_tr) pte_put(pte_custom, rmode ? PTE_CUS_INV : PTE_CUS_WP, 0x00DFF000);
+	rd_tr = 0;
+	if (!cus_tr) return 1;                       /* a read on VBR 0, or none */
+	cus_tr = 0;
 	/* two passes: every strobe cell gets its value back before any replay, since a replayed
 	 * write may read other cells (an INTREQ ack reads AUDxDAT, paula.c man_take) */
 	for (i = tr_lo; i < tr_hi; i++) {
@@ -1141,16 +1175,19 @@ void rtg_shadow(int full)
 {
 	static u32 shown, pend;
 	u32 src = RTGINFO[13], n = RTGINFO[14], fbp = RTGINFO[1], a, lo = src & ~0xFFFu, hi = src + n, pg[RS_MAX], k = 0, i;
+	u32 fl[ATC_FEW], nf = 0;     /* the pages whose M was set: flushed (atc_flush_n: PFLUSHA above ATC_FEW) */
 	if (!RTGINFO[11] || !src || !n || !fbp) return;
 	if (src != shown || full) { shown = src; pend = lo; }
 	for (a = lo; a < hi && k < RS_MAX; a += 0x1000) {
 		volatile u32 *d = mm_slot(&mt, a, 0);
 		if (!d) continue;
-		if (a >= pend || (*d & 0x10)) { *d &= ~0x10u; pg[k++] = a; if (a >= pend) pend = a + 0x1000; }
+		if (*d & 0x10) { *d &= ~0x10u; if (nf < ATC_FEW) fl[nf] = a; nf++; pg[k++] = a; }
+		else if (a >= pend) pg[k++] = a;
+		if (a >= pend) pend = a + 0x1000;
 	}
 	if (pend >= hi) pend = 0xFFFFFFFFu;
 	if (!k) return;
-	__asm__ volatile("nop\n\tpflusha" ::: "memory");
+	if (nf) atc_flush_n(fl, nf);
 	for (i = 0; i < k; i++) {
 		u32 s = pg[i] < src ? src : pg[i], e = pg[i] + 0x1000 > hi ? hi : pg[i] + 0x1000;
 		volatile u32 *f = (volatile u32 *)(fbp + (s - src));
@@ -1168,7 +1205,7 @@ static const struct dx_ent dx_chip[] = {
 	DX_V(D_WFAULTS, wfaults_c, DG_CHIP), DX_V(D_CMFAULTS, cmfaults_c, DG_CHIP), DX_V(D_TRFAULTS, trfaults_c, DG_CHIP),
 	DX_V(D_LOWFAULTS, lowfaults_c, DG_CHIP), DX_V(D_FIX_TEA, fix_tea_c, DG_CHIP), DX_V(D_FAULT_LOOPS, faultloops_c, DG_CHIP),
 	DX_V(D_DIRTY_N, dr_n, DG_CHIP), DX_V(D_PAL_GEN, pal_gen, DG_CHIP), DX_V(D_PTE_CUSTOM, pte_custom, DG_CHIP),
-	DX_V(D_MMU_PTR_NEXT, mt.p, DG_CHIP), DX_V(D_MMU_PT_NEXT, mt.next, DG_CHIP),
+	DX_V(D_MMU_PTR_NEXT, mt.p, DG_CHIP), DX_V(D_MMU_PT_NEXT, mt.next, DG_CHIP), DX_V(D_FLUSH_ALL, flush_all, DG_CHIP),
 #ifndef RELEASE
 	DX_S(D_TRAPS, trap_tab, DG_CHIP), DX_V(D_LOOP_TEST, loop_test, DG_CHIP),
 #endif

@@ -11,11 +11,15 @@
  *     INTENA AUD3 on) reaches it as an autovector, at IPL 4.
  * "cputest INFO": one line instead, "[cputest] AttnFlags $xxxx CacheControl $xxxxxxxx" (exec
  * ExecBase +296; CacheControl(0, 0) gives the cache bits), for the CPU Options test; with REBOOT
- * also ColdReboot on the cartridge's second boot of the session (HWINFO[13] = 2).
+ * also ColdReboot on the cartridge's second boot of the session (HWINFO[13] = 2), once the mouse button
+ * is held (CIA-A PRA bit 6 low; at most 500 frames, about 10 s): the CPU Options test presses it when
+ * the INFO line appears, and a press that came after the reboot had begun was seen by neither boot,
+ * so the menu did not open (tests/run.py t_cpumenu; the faster the reboot, the more often).
  * Built by "make cputest" (bench/), position independent, one hunk, no relocations. */
 typedef unsigned short u16;
 typedef unsigned int u32;
 
+#include "../cart/diag.h"
 #define RTGINFO ((volatile u32 *)0x00F7F100)
 static void say(const char *s) { if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(s); }
 static void hx(u32 v, int n) { if (RTGINFO[9]) ((void (*)(u32, int))RTGINFO[9])(v, n); }
@@ -105,12 +109,26 @@ static u32 exec2(int lvo, u32 d0v, u32 d1v)
 	return d0;
 }
 
+static volatile u32 *dx_cell(unsigned id)
+{
+	const struct dx_tab *t = (const struct dx_tab *)RTGINFO[DX_SLOT];
+	u32 p, i;
+	if (!t || t->magic != DX_MAGIC) return 0;
+	for (p = 0; p < t->nparts && p < 8; p++)
+		for (i = 0; i < t->part[p].n; i++)
+			if (t->part[p].ent[i].id == id) return (volatile u32 *)t->part[p].ent[i].addr;
+	return 0;
+}
+
 static int info(int reboot)
 {
 	u16 af = *(volatile u16 *)(*(volatile u32 *)4 + 296);
 	u32 cc = exec2(-648, 0, 0);                         /* CacheControl(0, 0): the cache bits */
 	say("[cputest] AttnFlags $"); hx(af, 4); say(" CacheControl $"); hx(cc, 8); say("\n");
 	if (reboot && *(volatile u32 *)0x00F7F034 == 2) {   /* HWINFO[13]: the cartridge's boot count */
+		volatile u32 *fr = dx_cell(D_FRAMES);
+		u32 f0 = fr ? *fr : 0;
+		while ((*(volatile unsigned char *)0x00BFE001 & 0x40) && fr && *fr - f0 < 500) ;
 		say("[cputest] ColdReboot\n");
 		exec2(-726, 0, 0);
 	}
