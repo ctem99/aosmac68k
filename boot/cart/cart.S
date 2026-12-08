@@ -108,7 +108,13 @@ rt_init:
  * at IPL 4: sp on a volume table, its saved sp 148 bytes below the table, its level 6 handler
  * using 80 of them) has room for no more than the hardware would put there. The access fault
  * frame (format 7, 60 bytes; M68040 User's Manual 8.4.6) is already more than a 68000 stacks. */
-.macro ISTACKM tmp
+.macro ISTACKM tmp, slot
+#ifndef RELEASE
+	bset	#0, ist_busy + \slot
+	beq.s	6f
+	addq.l	#1, ist_reent + 4 * \slot
+6:
+#endif
 	move.l	%sp, \tmp
 	cmp.l	#istack, %sp
 	blo.s	8f
@@ -116,7 +122,17 @@ rt_init:
 	bls.s	9f
 8:	lea	istack + ISTACK_SIZE, %sp
 9:	move.l	\tmp, -(%sp)
+#ifndef RELEASE
+	bclr	#0, ist_busy + \slot
+#endif
 .endm
+/* Nesting counter per ISTACKM slot (development builds; analysis/pitfalls.md 4.5): ist_busy[slot] is set from
+ * before the save into the slot to after the push of its value, ist_reent[slot] counts the entries that found it
+ * set, that is a nested entry of the same handler that overwrote the slot before the outer one pushed it (slots:
+ * 0 l6_sp, 1 acc_sp, 2 trace_sp, 3 scc_sp). The handlers below cannot do that: each raises the IPL to 7
+ * at its first instruction or is entered at its level, and no instruction of the window faults; the counter is
+ * for new handlers on the shared stack (vbr.c istack_check reports a change, docs/cartridge.md "Interrupt
+ * stack"). Below the frame the stack is filled with a pattern and its lowest 64 bytes are a canary (vbr.c). */
 	.equ	ISTACK_SIZE, 16384
 /* FIRSTINSN pc, ipl: an interrupt taken before the first instruction of acc_fault or trace_hook (an
  * exception leaves the IPL where it was, and the CPU takes a pending interrupt at that instruction
@@ -135,7 +151,7 @@ rt_init:
 
 	.globl	l6_handler
 l6_handler:
-	ISTACKM	l6_sp				/* interrupted stack: the frame alone (SR 0, PC 2, format/vector 6) */
+	ISTACKM	l6_sp, 0			/* interrupted stack: the frame alone (SR 0, PC 2, format/vector 6) */
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)		/* istack: 16 | the interrupted sp */
 	lea	VIA1, %a0
 	move.b	vIFR(%a0), %d0
@@ -444,7 +460,7 @@ goaway:
 	.globl	acc_fault, acc_orig
 acc_fault:
 	ori.w	#0x0700, %sr
-	ISTACKM	acc_sp
+	ISTACKM	acc_sp, 1
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
 	move.l	16(%sp), -(%sp)			/* the frame */
 	jsr	acc_fault_c
@@ -524,7 +540,7 @@ fix_tab:
 	.globl	trace_hook, trace_orig
 trace_hook:
 	ori.w	#0x0700, %sr
-	ISTACKM	trace_sp
+	ISTACKM	trace_sp, 2
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
 	move.l	16(%sp), -(%sp)			/* the frame */
 	jsr	trace_c
@@ -737,7 +753,7 @@ l5_handler:
 	.globl	scc_irq
 scc_irq:
 	move.w	#0x2700, %sr
-	ISTACKM	scc_sp
+	ISTACKM	scc_sp, 3
 	movem.l	%d0-%d1/%a0-%a1, -(%sp)
 	move.l	16(%sp), %a1
 	moveq	#0, %d0
@@ -819,6 +835,11 @@ l6_sp:		.long	0			/* ISTACKM: the interrupted sp of each handler */
 acc_sp:		.long	0
 trace_sp:	.long	0
 scc_sp:		.long	0
+#ifndef RELEASE
+	.globl	ist_reent
+ist_reent:	.long	0, 0, 0, 0		/* ISTACKM: entries that found their slot in use, per slot */
+ist_busy:	.byte	0, 0, 0, 0		/* ISTACKM: bit 0 set while the slot holds the interrupted sp */
+#endif
 	.globl	disp_bit, disp_vec, disp_prog
 disp_bit:	.word	0
 disp_vec:	.word	0

@@ -160,6 +160,49 @@ table", at address 0 as on a 68000.
   fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
   installed through vbr_tab, loops.
 
+### Interrupt stack
+
+The handlers' 16 KB stack (cart/vbr.c istack, cart.S ISTACK and ISTACKM) is checked in every build
+(analysis/gap-plan.md P6; analysis/pitfalls.md 4.5):
+
+- Fill and canary: every exec cold start fills it with $4953544B ("ISTK", vecs_early, before a handler runs on
+  it); its lowest 64 bytes are the canary. Every 256th VIA1 tick (65 ms) compares the canary's highest and lowest
+  longs, and every 4096th (about 1 s) cart/vbr.c istack_check compares all of it. A changed canary is an
+  overflow, which has already written over the data below the stack (vbr.c's tables): "[istack] overflow" in the
+  RAM log, diag.h D_ISTACK_OVER counts it, the crash capture records an "Interrupt stack overflow" entry (once per
+  2 s; no registers: the tick finds it, not an instruction), and the canary is set again for the next one. No MMU
+  guard page below: a fault while the CPU stacks an exception frame is a double bus fault, and the 68040 halts
+  until reset with nothing recorded (M68040 UM 7.6.3).
+- Deepest use (D_ISTACK_DEEP, bytes; the heartbeat's " is"): from the top down to the lowest long that no longer
+  holds the pattern, found from the last mark down, 1 KB at a time, at the 1 s check (a scan of all 16 KB every
+  second moved the speed set's Paula mixer value by 9 %). In qemu: 1628 bytes after traps and wb_bench, 1688 after
+  serial (tests/run.py shows it), a tenth of the stack.
+- ISTACKM slots (development builds): each handler that keeps the interrupted sp in a long of its own (l6_sp,
+  acc_sp, trace_sp, scc_sp) sets a bit from before it saves sp there to after it pushed it onto istack; an entry
+  that finds the bit set counts in cart.S ist_reent (D_ISTACKM_REENT), and the 1 s check logs "[istack] ISTACKM
+  slot entered while in use" when a count changes. That entry has overwritten the slot before the outer one
+  pushed it, which then returns to the wrong stack. The handlers below cannot do it (none lowers the IPL, no
+  instruction of the window faults); the count is there for a new handler on the shared stack (the Line-A
+  handler, G5). Cost: 3 instructions per entry; in the speed set the trapped writes 1-4 %, the tick 0.6 %.
+- tests/run.py counts an "[istack]" line as a failure in every test that looks for alerts and exceptions; the
+  crash test writes over the canary (bench/crashtest step 1c, through D_ISTACK) and reads the entry back.
+
+The handlers on istack (cart/vecs.c install_diag and vecs_init, cart/chip.c; vectors as the CPU numbers them):
+
+| Mac level, vector | Handler (cart.S) | IPL at entry | ISTACKM slot | May nest |
+|---|---|---|---|---|
+| Access fault, 2 | acc_fault (from the start of the write trap; exc_hook before) | the faulting code's; 7 from its first instruction | acc_sp | an interrupt before the first instruction (FIRSTINSN: it dispatches nothing into the Amiga level); after the push only an access fault of acc_fault_c itself ([PIT] X8: a write-back into a trapped page) |
+| Trace, 9 | trace_hook | the traced code's; 7 from its first instruction | trace_sp | an interrupt before the first instruction (FIRSTINSN) |
+| Level 6, 30 (GLUE A/UX mapping): VIA1 tick, ADB | l6_handler | 6 (the CPU) | l6_sp | level 7 only, through no slot; the Amiga handler it dispatches runs on the interrupted stack at its own level, after the push, and takes the next tick |
+| Level 1, 25 (Mac boot, GLUE classic mapping): VIA1 | l6_handler | 1 | l6_sp | levels 2-7, through other slots or none |
+| Level 4, 28: SCC (serial.device) | scc_irq | 4; 7 from its first instruction | scc_sp | levels 5-7 before the first instruction |
+| Level 5, 29: sound chip | l5_handler | 5; 7 from its first instruction | none (ISTACK, a register) | levels 6-7 before the first instruction |
+| Levels 2-3, 26-27 (Mac boot): Mac devices | macirq_hook | 2 or 3 | none (ISTACK) | yes |
+| Exceptions 3, 5-8, 10 (Line-A), 11, 14, 24 (spurious), 31 (level 7) | exc_hook | unchanged | none (ISTACK) | yes |
+| Illegal instruction, 4 | movec_hook | unchanged | none (ISTACK) | yes |
+
+The other slots of vbr_tab lead to the Amiga table (cart.S vbr_stubs) without touching istack.
+
 ## WHDLoad
 
 `python3 -I amiga/whdload.py <hdf>` sets two WHDLoad options on a volume image: NoMMU in
