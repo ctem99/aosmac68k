@@ -254,15 +254,16 @@ void vbr_init(void)
 }
 
 /* Line-A sites (analysis/gap-plan.md G5a; cart.S aline_hook, docs/cartridge.md "Line-A sites"). A site is a write
- * "move.w/move.l Dn/An/#imm,d16(Am)" or "...,abs.l" whose opcode word became an A-line word $A000-$A3FF (bits 2-0
- * Am, 6-3 the source register, D0-D7 0-7 and A0-A7 8-15, 7 an immediate source, 8 long, 9 abs.l); its extension
- * words stay, so the instruction keeps its length. The set: AL_N entries of two longs in vbr_tab's page behind the
+ * "move.w/move.l Dn/An/#imm/d16(As),d16(Am)" or "...,abs.l" whose opcode word became an A-line word $A000-$A7FF (bits
+ * 2-0 Am, 6-3 the source register, D0-D7 0-7 and A0-A7 8-15, 7 an immediate source, 8 long, 9 abs.l, 10 a d16(As)
+ * source with As in bits 5-3, G5b); its extension words stay, so the instruction keeps its length. Kickstart's sites
+ * (vecs.c ks_aline) are not in the set: the handler takes an A-line word in the image as one. The set: AL_N entries of two longs in vbr_tab's page behind the
  * 256 slots (write protected like them; the cartridge writes through vbr_w), {pc, A-line word << 16 | the original
  * opcode word}, at (pc >> 1 ^ pc >> 9) & (AL_N - 1) or the next free one after it; 0 is an empty entry, AL_GONE a
  * removed site (a search goes on past it). Emptied at every cold start (vbr_init). */
 #define AL_GONE 1u
 u32 aline_n, aline_sites;               /* writes carried out by cart.S aline_hook; sites in the set */
-static u16 al_word(u16 op)
+u16 al_word(u16 op)
 {
 	u32 w = (op >> 12) == 2 ? 0x100 : 0, dm = (op >> 6) & 7, dr = (op >> 9) & 7, sm = (op >> 3) & 7, sr = op & 7;
 	if ((op >> 12) != 2 && (op >> 12) != 3) return 0;        /* MOVE.L, MOVE.W */
@@ -270,14 +271,25 @@ static u16 al_word(u16 op)
 	else if (dm == 7 && dr == 1) w |= 0x200;                   /* abs.l */
 	else return 0;
 	if (sm <= 1) w |= (sm * 8 + sr) << 3;                      /* Dn, An */
+	else if (sm == 5) w |= 0x400 | sr << 3;                    /* d16(As) */
 	else if (sm == 7 && sr == 4) w |= 0x80;                    /* #imm */
 	else return 0;
 	return (u16)(0xA000 | w);
 }
+/* the MOVE whose A-line word w is (al_word's inverse; vecs.c ks_aline reads Kickstart's original words back) */
+u16 al_orig(u16 w)
+{
+	u32 op = w & 0x100 ? 0x2000 : 0x3000;
+	op |= w & 0x200 ? 0x03C0 : (w & 7u) << 9 | 0x140;
+	op |= w & 0x400 ? 0x28 | ((w >> 3) & 7) : w & 0x80 ? 0x3C : (w >> 3) & 15;
+	return (u16)op;
+}
 /* u32 aline_site(pc, on), supervisor mode (diag.h D_FN_ALINE): on = 1 makes the write at pc a site, 0 puts its
  * opcode word back. 1 done (or already so), 0 not: not a form above, not in RAM a program owns (vecs_prog_ram), the
  * opcode word the last word of a page (an A-line word there is not taken at once when the next page is not resident:
- * analysis/possibilities.md 1.1, M68040 UM 3.5), or the set full. Both caches pushed after a change. */
+ * analysis/possibilities.md 1.1, M68040 UM 3.5), or the set full. Both caches pushed after a change. Kickstart's
+ * sites have no entry (vecs.c ks_aline, analysis/gap-plan.md G5b; cart.S aline_hook takes an A-line word in the
+ * image as one). */
 COLD u32 aline_site(u32 pc, u32 on)
 {
 	volatile u32 *s = vbr_w + AL_SET / 4;

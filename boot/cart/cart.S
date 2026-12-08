@@ -348,6 +348,20 @@ super_vbr:			/* void super_vbr(u32 table) */
 	rts
 1:	movec	%d0, %vbr
 	rte
+	.globl	super_fn
+super_fn:			/* u32 super_fn(u32 (*fn)(u32), u32 arg): fn(arg) in supervisor mode */
+	move.l	4(%sp), %a0
+	move.l	8(%sp), %d0
+	movem.l	%a5-%a6, -(%sp)
+	move.l	4.w, %a6
+	lea	1f(%pc), %a5
+	jsr	-30(%a6)
+	movem.l	(%sp)+, %a5-%a6
+	rts
+1:	move.l	%d0, -(%sp)
+	jsr	(%a0)
+	addq.l	#4, %sp
+	rte
 	.globl	super_flush
 super_flush:			/* void super_flush(void): push and invalidate both caches */
 	movem.l	%a5-%a6, -(%sp)
@@ -554,15 +568,17 @@ trace_hook:
 	rts
 
 /* Line-A sites (vector 10; analysis/gap-plan.md G5a, docs/cartridge.md "Line-A sites"): a write "move.w/move.l
- * Dn/An/#imm,d16(Am)" or "...,abs.l" whose opcode word vbr.c aline_site replaced by an A-line word ($A000-$A3FF;
- * bits 2-0 Am, 6-3 the source register (D0-D7 0-7, A0-A7 8-15), 7 an immediate source, 8 long, 9 abs.l), its
+ * Dn/An/#imm/d16(As),d16(Am)" or "...,abs.l" whose opcode word vbr.c aline_site replaced by an A-line word ($A000-$A7FF;
+ * bits 2-0 Am, 6-3 the source register (D0-D7 0-7, A0-A7 8-15), 7 an immediate source, 8 long, 9 abs.l, 10 a d16(As)
+ * source with As in bits 5-3, read here in supervisor mode; analysis/gap-plan.md G5b), its
  * extension words kept, is carried out here instead of through the write trap: a format 0 frame of 8 bytes on the
  * interrupted stack instead of the access fault's 60. The stacked PC, the A-line word's address (as
  * bench/hwprobe/speed.c aline_h has it), is looked up in the site set (vbr.c: {pc, A-line word << 16 | the original word} per site in vbr_tab's page, hashed
  * (pc >> 1 ^ pc >> 9) & (AL_N - 1), probed onwards; 0 ends a search, 1 is a removed site); the word at the PC must be
  * the entry's. The operands: the source register from the registers saved here (a7: USP, or the sp before the frame),
  * the immediate and the address from the extension words; the frame's PC steps past them, and N and Z of the
- * stacked SR are set as the MOVE sets them, V and C cleared, X kept. A plain register (chip.c cus_plain) at an even
+ * stacked SR are set as the MOVE sets them, V and C cleared, X kept. A PC in the Kickstart image ($F80000-$FFFFFF) needs
+ * no entry: an A-line word $A000-$A7FF there is one of vecs.c ks_aline's sites (analysis/gap-plan.md G5b). A plain register (chip.c cus_plain) at an even
  * address of the custom page is written through the cells' alias $DFE000, the whole write; one with side effects
  * goes to custom_write (a long as two words); any other write to chip.c aline_wb, which completes it as the trap
  * completes a write-back. An A-line word that is not a site goes on to exc_hook as it came, at the IPL it came with. IPL 7 from
@@ -577,6 +593,10 @@ aline_hook:
 	movem.l	%d0-%d7/%a0-%a6, -(%sp)		/* r[0-14]; 64(sp): the interrupted sp, where the frame is */
 	move.l	64(%sp), %a0
 	move.l	2(%a0), %d0			/* PC: the A-line word */
+	move.l	%d0, %a2
+	cmp.l	#0x00F80000, %d0
+	bhs.s	.Lal_hi
+.Lal_hash:
 	move.l	%d0, %d1
 	lsr.l	#1, %d1
 	move.l	%d1, %d2
@@ -591,31 +611,62 @@ aline_hook:
 	beq.w	.Lal_pass
 	addq.l	#1, %d1
 	bra.s	.Lal_find
+.Lal_hi:
+	cmp.l	#0x01000000, %d0
+	bhs.s	.Lal_hash
+	move.w	(%a2)+, %d1			/* Kickstart's sites (vecs.c ks_aline): no entry, any A-line word $A000-$A7FF */
+	move.w	%d1, %d2			/* in the image is one (it has none of its own) */
+	and.w	#0xF800, %d2
+	cmp.w	#0xA000, %d2
+	bne.w	.Lal_pass
+	bra.s	.Lal_take
 .Lal_hit:
 	lea	(%a1, %d1.l*8), %a1		/* the entry */
-	move.l	%d0, %a2
 	move.w	(%a2)+, %d1			/* the A-line word; a2: the extension words */
 	cmp.w	4(%a1), %d1
 	bne.w	.Lal_pass
+.Lal_take:
 	btst	#5, (%a0)			/* S of the stacked SR */
 	bne.s	1f
 	move.l	%usp, %a3
 	move.l	%a3, 60(%sp)
 	bra.s	2f
 1:	addq.l	#8, 60(%sp)			/* the sp before the frame (format 0: 8 bytes) */
-2:	btst	#7, %d1
+2:	btst	#10, %d1
+	bne.s	.Lal_mem
+	btst	#7, %d1
 	bne.s	3f
 	move.w	%d1, %d2
 	lsr.w	#3, %d2
 	and.w	#15, %d2
 	move.l	(%sp, %d2.w*4), %d2		/* the source register */
-	bra.s	5f
+	bra.s	.Lal_dst
 3:	btst	#8, %d1
 	bne.s	4f
 	move.w	(%a2)+, %d2			/* #imm, word */
-	bra.s	5f
+	bra.s	.Lal_dst
 4:	move.l	(%a2)+, %d2			/* #imm, long */
-5:	btst	#9, %d1
+	bra.s	.Lal_dst
+.Lal_mem:					/* d16(As), As in bits 5-3: read here, in supervisor mode */
+	move.w	%d1, %d2
+	lsr.w	#3, %d2
+	and.w	#7, %d2
+	move.l	32(%sp, %d2.w*4), %a3		/* As */
+	adda.w	(%a2)+, %a3			/* + d16 */
+	tst.l	mmu_a24				/* from user mode with 24-bit addressing: the low 24 bits (chip.c aline_wb) */
+	beq.s	1f
+	btst	#5, (%a0)
+	bne.s	1f
+	move.l	%a3, %d2
+	and.l	#0x00FFFFFF, %d2
+	move.l	%d2, %a3
+1:	btst	#8, %d1
+	bne.s	2f
+	move.w	(%a3), %d2
+	bra.s	.Lal_dst
+2:	move.l	(%a3), %d2
+.Lal_dst:
+	btst	#9, %d1
 	bne.s	6f
 	moveq	#7, %d3
 	and.w	%d1, %d3

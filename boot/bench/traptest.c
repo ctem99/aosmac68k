@@ -40,12 +40,14 @@
  * M must be clear; the same with a write of the value read right after the read: M must be set. 16 times each (an
  * interrupt that flushes the ATC between the read and the write would hide a wrong result once, not 16 times). With
  * it the result of the extension's own check at the start (diag.h D_MBIT_SELF). Then the Line-A sites (analysis/gap-plan.md
- * G5a; cart/cart.S aline_hook, cart/vbr.c aline_site): six writes of this program made sites through the diagnostic
+ * G5a; cart/cart.S aline_hook, cart/vbr.c aline_site): eight writes of this program made sites through the diagnostic
  * table (diag.h D_FN_ALINE, in supervisor mode), each run in user mode and checked by the cells it wrote: BLTAFWM by
  * "move.w d1,$44(a0)" (N and Z of the CCR after it as MOVE sets them), BLTCPT by a long, INTENA off by "move.w
  * #$4000,$9A(a0)" and on again by "move.w #$C000,$DFF09A" (INTENAR: custom_write ran), BLTBPT by "move.l
- * #imm,$4C(a0)", BLTALWM from an address register; the first with a0 pointing into RAM (the plain write), and in
- * supervisor mode; the extension's count of Line-A writes (D_ALINE_N) grown by each; on VBR 0 (the CPU's vector
+ * #imm,$4C(a0)", BLTALWM from an address register, BLTAFWM by "move.w 2(a1),$44(a0)" (a d16(As) source, G5b: N of the
+ * CCR) and BLTBPT by "move.l -4(a1),$4C(a0)"; the first with a0 pointing into RAM (the plain write), and in
+ * supervisor mode; the extension's count of Line-A writes (D_ALINE_N) grown by at least the nine of the first six
+ * (Kickstart's own sites, G5b, may run in an interrupt meanwhile); on VBR 0 (the CPU's vector
  * table is page 0, its slot $28 guarded by the extension: cart/vbr.c vbr_guard_low) the first site again, and
  * another A-line word, which reaches the handler written at $28 (passed on); exec's handler goes back as the VBR 0
  * view of $28 (read from vbr_tab's page, cart/vecs.h VBR_EXEC); last the sites put back, their opcode words as
@@ -502,7 +504,7 @@ static u32 mbit_user(void)
 	return set[1] << 16 | set[0];
 }
 
-/* Line-A sites: six subroutines 16 bytes apart from al_base, each a write and "move.w ccr,d0; rts"; al_call(k, a0, v)
+/* Line-A sites: eight subroutines 16 bytes apart from al_base, each a write and "move.w ccr,d0; rts"; al_call(k, a0, v)
  * runs subroutine k with a0 and d1 = a1 = v and returns the CCR after the write. al_vbr0() in supervisor mode at IPL
  * 7 on VBR 0: site 0 with $2468 into BLTAFWM, then the A-line word $A123 with al_h0 written at $28; bit 0: BLTAFWM
  * $2468, bit 1: al_h0 reached. */
@@ -543,6 +545,14 @@ __asm__(
 "	move.w	%a1, 0x46(%a0)\n"			/* 5: BLTALWM */
 "	move.w	%ccr, %d0\n"
 "	rts\n"
+"	.balignw 16, 0x4E71\n"
+"	move.w	2(%a1), 0x44(%a0)\n"			/* 6: BLTAFWM from d16(As) */
+"	move.w	%ccr, %d0\n"
+"	rts\n"
+"	.balignw 16, 0x4E71\n"
+"	move.l	-4(%a1), 0x4C(%a0)\n"			/* 7: BLTBPT from d16(As) */
+"	move.w	%ccr, %d0\n"
+"	rts\n"
 "al_vbr0:	movem.l	%d2-%d7/%a2-%a6, -(%sp)\n"
 "	move.l	4.w, %a6\n"
 "	lea	1f(%pc), %a5\n"
@@ -581,13 +591,13 @@ __asm__(
 static u32 aline_test(void)
 {
 	u32 fn = dx_addr(D_FN_ALINE), nc = dx_addr(D_ALINE_N), base, k, ok = 0, r = 0, n0, c, c2;
-	unsigned short o[6], buf[2];
+	unsigned short o[8], buf[2], m[4] = { 0x0123, 0x8765, 0x4321, 0 };
 	if (!fn || !nc) return ~0u;
 	__asm__ volatile("lea al_base(%%pc), %0" : "=a"(base));
-	for (k = 0; k < 6; k++) o[k] = R16(base + 16 * k);
-	for (k = 0; k < 6; k++) { sc_arg[0] = fn; sc_arg[1] = base + 16 * k; sc_arg[2] = 1; ok += supcall(); }
-	for (k = 0; k < 6; k++) if ((R16(base + 16 * k) & 0xFC00) != 0xA000) ok = 0;
-	if (ok == 6) r |= 1;
+	for (k = 0; k < 8; k++) o[k] = R16(base + 16 * k);
+	for (k = 0; k < 8; k++) { sc_arg[0] = fn; sc_arg[1] = base + 16 * k; sc_arg[2] = 1; ok += supcall(); }
+	for (k = 0; k < 8; k++) if ((R16(base + 16 * k) & 0xF800) != 0xA000) ok = 0;
+	if (ok == 8) r |= 1;
 	n0 = R32(nc);
 	c = al_call(0, 0xDFF000, 0x8001);
 	if (R16(0xDFF044) == 0x8001) r |= 2;
@@ -609,12 +619,16 @@ static u32 aline_test(void)
 	sc_arg[0] = (u32)al_call; sc_arg[1] = 0; sc_arg[2] = 0xDFF000; sc_arg[3] = 0x7777;
 	(void)supcall();
 	if (R16(0xDFF044) == 0x7777) r |= 512;
-	if (R32(nc) - n0 == 9) r |= 1024;
+	if (R32(nc) - n0 >= 9) r |= 1024;
+	c = al_call(6, 0xDFF000, (u32)m);
+	if (R16(0xDFF044) == 0x8765 && (c & 0x0F) == 0x08) r |= 1 << 14;
+	(void)al_call(7, 0xDFF000, (u32)(m + 2));
+	if (R32(0xDFF04C) == 0x01238765) r |= 1 << 15;
 	k = al_vbr0();
 	r |= (k & 3) << 11;
-	for (k = 0, ok = 0; k < 6; k++) { sc_arg[0] = fn; sc_arg[1] = base + 16 * k; sc_arg[2] = 0; ok += supcall(); }
-	for (k = 0; k < 6; k++) if (R16(base + 16 * k) != o[k]) ok = 0;
-	if (ok == 6) r |= 1 << 13;
+	for (k = 0, ok = 0; k < 8; k++) { sc_arg[0] = fn; sc_arg[1] = base + 16 * k; sc_arg[2] = 0; ok += supcall(); }
+	for (k = 0; k < 8; k++) if (R16(base + 16 * k) != o[k]) ok = 0;
+	if (ok == 8) r |= 1 << 13;
 	return r;
 }
 
@@ -673,7 +687,7 @@ int _start(void)
 		}
 	}
 	{
-		static char al[] = "[traptest] Line-A: sites made ?, BLTAFWM word ?, N and Z ?, long ?, INTENA off ?, on ?, immediate long ?, An source ?, RAM ?, supervisor mode ?, writes counted ?; on VBR 0: site ?, another A-line word to the handler at $28 ?; sites put back ?\n";
+		static char al[] = "[traptest] Line-A: sites made ?, BLTAFWM word ?, N and Z ?, long ?, INTENA off ?, on ?, immediate long ?, An source ?, RAM ?, supervisor mode ?, writes counted ?; on VBR 0: site ?, another A-line word to the handler at $28 ?; sites put back ?; d16(As) source: word ?, long ?\n";
 		char *p;
 		r = aline_test();
 		if (r == ~0u) say("[traptest] Line-A: no Line-A function in the diagnostic table\n");

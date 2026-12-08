@@ -1014,8 +1014,9 @@ def t_traps(args, d):
     each by its bytes (qemu has no write-back slots, MA or LK); the M bit (analysis/gap-plan.md G3a): the extension's
     check at the start right (cart/chip.c mbit_check), and in user mode on a chip RAM page through the collector
     (chip_mod_pages): clear after a read 16 of 16 times, set after a read then a write 16 of 16; Line-A sites
-    (analysis/gap-plan.md G5a, cart/cart.S aline_hook): six writes made sites, each right by the cells it wrote (a plain
-    register, INTENA through custom_write, word, long, immediate, an address register, the CCR, RAM, supervisor mode),
+    (analysis/gap-plan.md G5a, cart/cart.S aline_hook): eight writes made sites, each right by the cells it wrote (a plain
+    register, INTENA through custom_write, word, long, immediate, an address register, a d16(As) source word and long
+    (G5b), the CCR, RAM, supervisor mode),
     counted, on VBR 0 too (slot $28 guarded) with another A-line word passed on to the handler at $28, put back; after a SERPER write on the Mac ROM start (console on
     SCC channel B) the program goes on (devices/serial.c macser_irq, Tx IP reset by RR0)"""
     import re
@@ -1063,19 +1064,20 @@ def t_traps(args, d):
         check(int(m.group(2)) == 0, 'Not clear: M after a read alone in user mode (%s of 16)' % m.group(2))
         check(int(m.group(3)) == 16, 'Not set: M after a read then a write in user mode (%s of 16; qemu issue 3486, tests/qemu-m68k-tlb-modified.patch)' % m.group(3))
         al = ['sites made', 'BLTAFWM word', 'N and Z', 'long', 'INTENA off', 'on', 'immediate long', 'An source', 'RAM',
-              'supervisor mode', 'writes counted', 'site on VBR 0', 'another A-line word to the handler at $28 on VBR 0', 'sites put back']
+              'supervisor mode', 'writes counted', 'site on VBR 0', 'another A-line word to the handler at $28 on VBR 0', 'sites put back',
+              'd16(As) source word', 'd16(As) source long']
         m = q.wait_log(r'\[traptest\] Line-A: (?:sites made (\w), BLTAFWM word (\w), N and Z (\w), long (\w), INTENA off (\w), on (\w), '
                        r'immediate long (\w), An source (\w), RAM (\w), supervisor mode (\w), writes counted (\w); on VBR 0: site (\w), '
-                       r'another A-line word to the handler at \$28 (\w); sites put back (\w)|no Line-A function)', 30)
+                       r'another A-line word to the handler at \$28 (\w); sites put back (\w); d16\(As\) source: word (\w), long (\w)|no Line-A function)', 30)
         check(m and m.group(1), 'Not run: traptest Line-A step (cart/cart.S aline_hook, diag.h D_FN_ALINE)')
-        bad = [al[i] for i in range(14) if m.group(i + 1) != 'y']
+        bad = [al[i] for i in range(16) if m.group(i + 1) != 'y']
         check(not bad, 'Not right: Line-A %s' % ', '.join(bad))
         check(q.wait_log(r'SERPER written, 50 frames later', 30), 'Not run on: traptest after its SERPER write (SCC interrupt storm)')
         check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
         time.sleep(3)
         no_bad(q)
         use = istack_use(q)
-    return ('interrupt stack deepest %s bytes; ' % use) + 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap; MOVE16, TAS, a long across a page start, MOVEM.W of ICR right; M bit right at the start and in user mode (16 of 16); Line-A sites right (14 checks)' % below
+    return ('interrupt stack deepest %s bytes; ' % use) + 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap; MOVE16, TAS, a long across a page start, MOVEM.W of ICR right; M bit right at the start and in user mode (16 of 16); Line-A sites right (16 checks)' % below
 
 
 def t_windows(args, d):
@@ -1140,7 +1142,13 @@ def t_reboot(args, d):
         time.sleep(3)
         no_bad(q)
         check('[bootmenu] menu module' not in q.log(), 'Loaded: menu module without the mouse button')
-    return 'second boot reached Workbench, no menu module loaded'
+        # Kickstart's Line-A sites (analysis/gap-plan.md G5b, cart/vecs.c ks_aline): made at each start, their original
+        # words put back first at the second (exec runs on its own Line-A handler until vecs_init)
+        made = re.findall(r'Kickstart writes made Line-A sites: (\S+)', q.log())
+        back = re.findall(r'Line-A words put back: (\S+)', q.log())
+        check(len(made) >= 2 and made[0] == made[1] and made[0] not in ('00', '--'), 'Not made at both starts: Kickstart Line-A sites %s' % made)
+        check(len(back) >= 2 and back[0] == '00' and back[1] == made[0], 'Not put back at the second start: Line-A words %s (sites %s)' % (back, made))
+    return 'second boot reached Workbench, no menu module loaded, %d Kickstart Line-A sites made at both starts, put back at the second' % int(made[0], 16)
 
 
 def t_sprites(args, d):

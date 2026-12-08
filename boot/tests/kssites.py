@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """kssites.py: the Kickstart 40.063 write sites to plain custom registers that cart/vecs.c patch_plain rewrites to the
-cells' writable alias $DFE000 (analysis/gap-plan.md G4), as the C table cart/kssites.h.
+cells' writable alias $DFE000 (analysis/gap-plan.md G4), and the write sites to the custom page that vecs.c ks_aline makes
+Line-A sites (G5b), as the C tables of out/kssites.h.
 
 usage: python3 -I tests/kssites.py [--rom cart/ks.rom] [-o cart/kssites.h] [--list]
   --rom   the Kickstart image (cart/ks.rom, Kickstart 40.063)
   -o      the header to write (default: standard output)
-  --list  the sites as text instead of the header
+  --list  the sites as text instead of the header (kind abs, d16 or al)
 
 A plain register is one that custom_write (cart/chip.c) only stores: its cell is the whole write, so a write through
 the alias $DFE000 does what the trapped write does, with no trap. The set here is the complement of custom_write's
@@ -18,6 +19,13 @@ Two forms, each a change of one word, the instruction's last (same length, flags
 - d16(An): "move/clr ..., d16(An)" where An is the custom base on every path to the instruction: d16 becomes
   d16 - $1000. Found by following the code (branches both ways, calls that keep An) from each "lea $DFF000,An" until
   An is written; only the regions in REGIONS, each read in the disassembly (m68k-elf-objdump), are taken.
+Line-A sites (the opcode word becomes an A-line word at each start, cart/vbr.c aline_ks; cart.S aline_hook carries the
+write out): "move.w/move.l Dn/An/#imm/d16(As),..." (cart/vbr.c al_word) that the alias rewrite leaves on the trap:
+- to $00DFFxxx, a register with side effects (the DISABLE and ENABLE sites excepted: patch_intena makes them stubs);
+- to d16(An), a custom register, An unchanged from a root: in the REGIONS and CALLS the registers with side effects,
+  from AL_ROOTS every register. The handler takes the address at each write and completes a write elsewhere too, so
+  these need no proof of An, only the evidence that the writes go to the custom page.
+Not taken: an opcode word that is the last word of a page (aline_site refuses it), the other forms (CLR, (An) source).
 Needs m68k-elf-objdump."""
 import argparse, re, subprocess, sys
 
@@ -41,6 +49,17 @@ CALLS = {0xF9C2AC: 'bsr $F9C51E (A4)', 0xF9C3A6: 'bsr $F9C584 (A4)', 0xF9C4BE: '
 # when its allocation fails), F8DE24/F8DE2A, F8DF68 (A0 from a structure).
 # Each region is checked: a word anywhere in the image that, read as a branch, leads into a region (other than from a
 # region with the same An) must lead to no site; else the generation stops.
+# Line-A roots: the instruction after which An is taken as pointing into the custom page, as read in the disassembly and
+# seen in G1's site log of the speed set (out/tests/speed/sites.txt); An is followed as in a region, until written
+AL_ROOTS = {
+    0xF8BF94: ('a3', 'sprite setup: lea $DFF000,a3, then SPRxPOS/SPRxCTL through a3 stepping by 8 (site log $F8BFA2, $F8BFA8)'),
+    0xF9C182: ('a4', 'blitter: A4 from $F9C26C, which returns without setting it when its allocation fails (site log $F9C1D6-$F9C242)'),
+}
+# graphics.library's display setup at $F8DC84 (link a5,#-36): its local -20(a5) is set to $DFF000 at $F8DC98 and written
+# nowhere else in it; each "movea.l -20(a5),a0" is a root (site log $F8DCD6, $F8DE0C-$F8DE70, $F8DF18, $F8DF70)
+AL_FRAME = (0xF8DC84, 0xF8DF8C, 0xF8DC98)
+for _a in (0xF8DCD2, 0xF8DDE4, 0xF8DDEC, 0xF8DE20, 0xF8DE3E, 0xF8DE6C, 0xF8DE9C, 0xF8DF14, 0xF8DF64, 0xF8DF6C):
+    AL_ROOTS[_a] = ('a0', 'movea.l -20(a5),a0 in the display setup at $F8DC84')
 LINE = re.compile(r'^\s*([0-9a-f]+):\t([0-9a-f ]+?)\s*\t(\S+)\s*(.*)$')
 CC = ('cc', 'cs', 'eq', 'ne', 'ge', 'gt', 'le', 'lt', 'hi', 'ls', 'mi', 'pl', 'vc', 'vs')
 
@@ -110,6 +129,7 @@ def writes(ins, An):
     """the instruction changes An"""
     n, mn, ops = ins
     o, rn = split_ops(ops), '%fp' if An == 'a6' else '%' + An
+    if mn.startswith('cmp') or mn.startswith('tst'): return False
     if mn.startswith('movem') and len(o) == 2 and '@' not in o[1] and re.match(r'^%(a|d|fp|sp)', o[1]):
         return An in reglist(o[1])
     if (mn == 'exg' or mn.startswith('link') or mn.startswith('unlk')) and rn in ops: return True
@@ -256,6 +276,48 @@ def abs_sites(d):
     return out
 
 
+def al_word(op):
+    """the A-line word of a MOVE (cart/vbr.c al_word): bits 2-0 Am, 6-3 the source register (D0-D7 0-7, A0-A7 8-15) or
+    5-3 As, 7 an immediate source, 8 long, 9 abs.l, 10 a d16(As) source; 0: not a form"""
+    w, dm, dr, sm, sr = 0x100 if op >> 12 == 2 else 0, (op >> 6) & 7, (op >> 9) & 7, (op >> 3) & 7, op & 7
+    if op >> 12 not in (2, 3): return 0
+    if dm == 5: w |= dr
+    elif dm == 7 and dr == 1: w |= 0x200
+    else: return 0
+    if sm <= 1: w |= (sm * 8 + sr) << 3
+    elif sm == 5: w |= 0x400 | sr << 3
+    elif sm == 7 and sr == 4: w |= 0x80
+    else: return 0
+    return 0xA000 | w
+
+
+def al_sites(d, roots, seen, g4):
+    """the Line-A sites {pc: (mn, ops, kind)}: abs.l to a register with side effects, d16(An) from the roots (root,
+    start, An, every register); g4: the alias rewrite's sites (their last words), left to it"""
+    rom, out = d.rom, {}
+    W = lambda a: int.from_bytes(rom[a - BASE:a - BASE + 2], 'big')
+    for x in range(0, len(rom) - 4, 2):          # abs.l: decoded at each occurrence of the address
+        if rom[x] == 0x00 and rom[x + 1] == 0xDF and rom[x + 2] & 0xF0 == 0xF0:
+            off = int.from_bytes(rom[x + 2:x + 4], 'big') & 0xFFF
+            for back in (2, 4, 6):
+                a = BASE + x - back
+                i = d.get(a)
+                if not i or i[0] != back + 4 or not al_word(W(a)) & 0x200: continue
+                if plain(off, 'l' if al_word(W(a)) & 0x100 else 'w'): continue
+                if rom[x - back:x + 4] in (bytes.fromhex('33FC400000DFF09A'), bytes.fromhex('33FCC00000DFF09A')): continue
+                out[a] = (i[1], i[2], 'abs')
+    for root, start, An, every in roots:
+        S = region(d, start, An, seen)[1]
+        for a in S:
+            n, mn, ops = d.ins[a]
+            w = al_word(W(a))
+            if not w or w & 0x200 or 'a%d' % (w & 7) != An or a + n - 2 in g4: continue
+            off = W(a + n - 2)
+            if off >= 0x200 or off & 1: continue
+            if every or not plain(off, 'l' if w & 0x100 else 'w'): out[a] = (mn, ops, 'd16')
+    return {a: v for a, v in out.items() if a & 0xFFE != 0xFFE}
+
+
 def main():
     ap = argparse.ArgumentParser(description='Kickstart plain-register write sites for cart/vecs.c patch_plain')
     ap.add_argument('--rom', default='cart/ks.rom')
@@ -298,8 +360,26 @@ def main():
                     raise SystemExit('kssites: region $%X: $%X (%s %s) runs on into $%X, before a site' % (root, p, i[1], i[2], x))
     for s in abs_sites(d): sites[s[0]] = s
     order = sorted(sites)
+    # Line-A sites; the display setup's local holds $DFF000 from AL_FRAME[2] on, written nowhere else in the function
+    lo, hi, setter = AL_FRAME
+    i = d.get(setter)
+    if not i or i[1] != 'movel' or i[2] != '#14675968,%a5@(-20)': raise SystemExit('kssites: no move.l #$DFF000,-20(a5) at $%X' % setter)
+    d.run(lo, hi)
+    for x in sorted(k for k in d.ins if lo <= k < hi):
+        n, mn, ops = d.ins[x]
+        if x != setter and (split_ops(ops)[-1:] == ['%a5@(-20)'] or 'a5' in ops and x not in (lo, hi - 4) and (mn.startswith('link') or mn.startswith('unlk'))):
+            raise SystemExit('kssites: $%X (%s %s) writes -20(a5) or a5 in the display setup' % (x, mn, ops))
+    alroots = [(root, start, An, False) for root, start, An in roots]
+    for r in sorted(AL_ROOTS):
+        i, An = d.get(r), AL_ROOTS[r][0]
+        if not i or not (i[1] == 'lea' and i[2] == '0xdff000,%' + An or i[1].startswith('bsr') or i[1] == 'moveal' and i[2] == '%a5@(-20),%' + An and lo < r < hi):
+            raise SystemExit('kssites: Line-A root $%X: %s' % (r, i and i[1] + ' ' + i[2]))
+        alroots.append((r, r + i[0], An, True))
+    al = al_sites(d, alroots, seen, set(order))
+    alo = sorted(al)
     if a.list:
-        text = ''.join('%06X %-4s %-6s %s\n' % (w - BASE, sites[w][3], sites[w][1], sites[w][2]) for w in order)
+        rows = [(w, sites[w][3], sites[w][1], sites[w][2]) for w in order] + [(w, 'al', al[w][0], al[w][1]) for w in alo]
+        text = ''.join('%06X %-4s %-6s %s\n' % (w - BASE, k, mn, ops) for w, k, mn, ops in sorted(rows))
     else:
         enc, prev = [], BASE
         for w in order:
@@ -319,9 +399,24 @@ def main():
                 'static const u8 ks_site[%d] = {\n%s\n};\n') % (
             len(order), sum(1 for w in order if sites[w][3] == 'abs'), sum(1 for w in order if sites[w][3] == 'd16'),
             len(order), int.from_bytes(rom[0x7FFE8:0x7FFEC], 'big'), len(enc), rows(enc, '0x%02X', 16))
+        enc, prev, h = [], BASE, 0
+        for w in alo:
+            k = (w - prev) // 2
+            assert 1 <= k < 0x1000000, hex(w)
+            enc += [k] if k < 256 else [0, k >> 16, k >> 8 & 0xFF, k & 0xFF]
+            h = (h * 31 + int.from_bytes(rom[w - BASE:w - BASE + 2], 'big')) & 0xFFFFFFFF
+            prev = w
+        text += ('/* The Line-A sites (analysis/gap-plan.md G5b), %d of them (%d abs.l, %d d16(An)), for vecs.c ks_aline: writes to\n'
+                 ' * the custom page in a form of vbr.c al_word that the alias rewrite leaves on the trap. ks_al: per site, in address\n'
+                 ' * order, the distance in words from the site before (the first from $F80000) to its opcode word: one byte 1-255,\n'
+                 ' * else 0 and the distance in three bytes. KS_AL_SUM: the original opcode words in that order, h = h * 31 + word. */\n'
+                 '#define KS_AL_N   %d\n#define KS_AL_SUM 0x%08Xu\n'
+                 'static const u8 ks_al[%d] = {\n%s\n};\n') % (
+            len(alo), sum(1 for w in alo if al[w][2] == 'abs'), sum(1 for w in alo if al[w][2] == 'd16'),
+            len(alo), h, len(enc), rows(enc, '0x%02X', 16))
     if a.o:
         open(a.o, 'w').write(text)
-        print('kssites: %d sites -> %s' % (len(order), a.o))
+        print('kssites: %d sites, %d Line-A sites -> %s' % (len(order), len(alo), a.o))
     else:
         sys.stdout.write(text)
 
