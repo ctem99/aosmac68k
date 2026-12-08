@@ -113,7 +113,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              SERPER write the program goes on (no SCC interrupt storm)
   windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen;
              copper WAITs past line 255 (VP at or below the line passed at once); a window whose stop
-             lies below its start (DIWHIGH clears stop H8) open to the line's end
+             lies below its start (DIWHIGH clears stop H8) open to the line's end; copper gradients of
+             192 colours shown exact (frame CLUT), of 512 through RGB332
   vbr0       bench: bench/vbrtest as C:WHDLoad: MOVEC VBR rerouted, VBR 0 virtual, a trap on a page-0 stack
   cpumenu    rom: Early Startup Control, CPU Options: 68000 (AttnFlags 0, caches off, after the reboot;
              cputest INFO), then 68040 (Equipped) again (68040 AttnFlags, both caches on)

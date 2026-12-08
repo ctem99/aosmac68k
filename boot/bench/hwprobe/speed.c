@@ -26,7 +26,9 @@
  *   written into each page before it (every page found, its M cleared, the pages flushed).
  *   Per mode also the scrolling frames (rnd_scroll): a taller bitmap moved by ScrollVPort a line, then a pixel, each
  *   frame (the extension reuses the drawn rows: cart/vecs.c "Scrolling"), the first also without the reuse (the A/B),
- *   and the rows of a reused frame unlike a full redraw of it.
+ *   and the rows of a reused frame unlike a full redraw of it. Last a lores screen with a copper gradient (rnd_grad: 192
+ *   colours down the frame, which the extension's 8-bit mode shows through its frame CLUT, analysis/gap-plan.md G6):
+ *   the unchanged and the moved frames.
  * - Tick: also its cost with both caches off.
  * - Write forms (FORMS): one write of each form into the custom page (BLTCON0-BLTBPTL cells, $DFF040-$DFF04F) and
  *   into page 0 (vectors 252-255, $3F0-$3FF), with every other interrupt held (Disable): the bytes against the
