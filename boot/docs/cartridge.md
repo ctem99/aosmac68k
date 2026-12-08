@@ -48,7 +48,7 @@ table", at address 0 as on a 68000.
   a plane's rows are looked up only where they reach another page. The pages a line layout shows are listed, so
   that a frame with the same layout reads only their descriptors and does no work per
   line when none was written. The signatures (312 lines x 8 planes), the page bitmaps and the line records of the frame reuse
-  for scrolling (below) are in exec memory (MEMF_PUBLIC, 39412 bytes, taken at the start with the copper's buffer; the cartridge has no room for them),
+  for scrolling (below) and the lines' CLXDAT keys (below) are in exec memory (MEMF_PUBLIC, 40660 bytes, taken at the start with the copper's buffer; the cartridge has no room for them),
   and so is the renderer's line of 24-bit pixels (8 KB, behind the copper's moves in their fast RAM block, ev_alloc;
   without that block at the end of the cartridge's own move array). A new
   layout makes every signature unknown: a written page then draws its lines once. A full redraw takes no
@@ -73,6 +73,18 @@ table", at address 0 as on a 68000.
   redraw; the Mac.card display base (SetPanning) is not used, since a line spans no whole number of rows (256
   lines on 480). D_RND_SCROLL and D_RND_SCRROWS count the reused renders and the moved rows; bit 1 of D_RND_BAND
   turns the reuse off (HWProbe SPEED measures both).
+- CLXDAT bit 0 (bitplane collision) from every shown line, also the lines a frame does not draw: with no plane
+  enabled in CLXCON the first shown line sets it; else a line not drawn adds what its pixels gave when last looked
+  at (a key of its plane pointers, layout and CLXCON per line, in exec memory), and a line with no such look is
+  looked at without being drawn, until one matches. Before, a frame that drew no line (the M bits, G3b) left it clear.
+- Display window edges (cart/vecs.c vecs_render): a horizontal stop at or below the start, or past 455, is not met
+  after the start on the line (the counter runs from 2 to 455 lores pixels; the window flip-flop set where it equals
+  the start, cleared where it equals the stop: Minimig Denise.v, WinUAE drawing.cpp calchdiw), so the window runs
+  to the line's end, and on the lines after its first also from 2 up to the stop (past 455: the whole line), shown
+  where that part lies in fetched pixels (the closed part between as colour 0). A screen wider than its display
+  gets such a stop: Intuition's DIWSTOP past $1FF, its H8 cleared by DIWHIGH (HWProbe SPEED's scrolling screens:
+  DIWSTRT $2C81, DIWSTOP $390A, DIWHIGH $0100). The " diw " of the "[vecs] frame" line also shows DIWHIGH, the
+  "[vecs] aga line" DIWSTRT/DIWSTOP of the first shown line.
 - At every exec cold start after a reset the extension quiets the VIAs and turns the SCC's interrupts off (WR9
   master enable, WR1 of both channels) before exec lowers the IPL: exec's own level 4 handler cannot clear an SCC
   interrupt that Paula's serial port or serial.device left on.

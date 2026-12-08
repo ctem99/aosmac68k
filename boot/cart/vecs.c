@@ -2126,6 +2126,7 @@ struct rsig {
 	u8 uact[624];                               /* per field row: SA_* | SA_WR */
 	u32 tsig[312][8];                           /* the signatures before the moves */
 	u8 tok[312];
+	u32 pfk[312];                              /* CLXDAT bit 0: the key of the line's pixels when last looked at, bit 1 their match (0: unknown) */
 };
 static struct rsig *rsg;
 static u32 map_key;
@@ -2134,6 +2135,7 @@ static COLD void sig_alloc(void)
 {
 	rsg = (struct rsig *)exec_alloc(sizeof(struct rsig), 0x0001);      /* MEMF_PUBLIC: fast RAM first */
 	if (!rsg) puts_("[vecs] no memory for the row signatures: rolling band\n");
+	else { u32 i; for (i = 0; i < 312; i++) rsg->pfk[i] = 0; }
 }
 /* chip RAM page k (a page number below the chip RAM size) written since the renderer looked at it last: its M bit
  * and those of its mirrors (chip RAM below 2 MB, memmap.h: separate descriptors) read and cleared; noted in chk and
@@ -2570,6 +2572,22 @@ static __attribute__((noinline, optimize("Os"))) u32 scr_move(struct rsig *g, in
 	}
 	return rows;
 }
+/* CLXDAT bit 0 for a shown line of vecs_render while CLXCON enables planes: 1 when the line is to be looked at
+ * (its key in pf_pk); 0 when the last look at the same pixels holds (rsg pfk; spr_clx bit 0 set when they matched).
+ * fresh: the line is drawn whole (its bytes may have changed). Out of vecs_render's line loop: its registers. */
+static u32 pf_pk;
+static __attribute__((noinline, optimize("Os"))) int pf_test(const u16 *r, const u32 *pt, int planes, u32 a, u32 b, u32 c, u32 y, int fresh)
+{
+	u32 cl2 = chip_aga ? r[0x10E >> 1] : 0, pk = sig_add(sig_add(sig_add(((u32)r[0x098 >> 1] << 16) | cl2, a), b), c), k;
+	int p;
+	for (p = 0; p < planes; p++) pk = sig_add(pk, pt[p] & chip_mask);
+	pf_pk = pk = (pk & ~3u) | 1;
+	if (!rsg || fresh) return 1;
+	k = rsg->pfk[y];
+	if ((k & ~2u) != pk) return 1;
+	if (k & 2) spr_clx |= 1;
+	return 0;
+}
 /* vecs_render is built for size (the cartridge's room); its per-pixel loops are in the functions it
  * calls, built for speed */
 __attribute__((optimize("Os"))) void vecs_render(void)
@@ -2589,14 +2607,14 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	u32 dlo[32], dhi[32], bgpx;
 	const u32 *lp;
 	struct lrec *lw;
-	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb, mb, mq = 0, sc, pass, kd, recd = 0, scx;
+	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb, mb, mq = 0, sc, pass, kd, recd = 0, scx, pfl, pfq;
 	u32 cs = MREC->chip;
 	int lace_frame = 0, shf = 0, firstp, lastp, hl = 1;
 	/* the line layout (worked out again after a copper write; lay 0), kept from line to line: lay 1
 	 * bitplanes, lay 2 none */
 	u16 bplcon0 = 0, diwstrt, diwstop, ddfstrt = 0, ddfstop = 0, c1, dh = 0;
 	int lay, planes = 0, res = 0, mult, bw, words = 0, w = 0, wd = 0, cx = 0, vstart = 0, vstop = 0, hstart = 0, hstop, xs = 1, ox = 0;
-	int skip = 0, skip2 = 0, cut = 0, ham = 0, ehb = 0, dec = 0;
+	int skip = 0, skip2 = 0, cut = 0, ham = 0, ehb = 0, dec = 0, hg0 = 0, hg1 = 0, hgf = 0;
 	s32 adv1 = 0, adv2 = 0;
 	s16 mod1 = 0, mod2 = 0;
 	u16 dmac, tc = t2_now(), tb = 0;
@@ -2649,7 +2667,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 			if (cop != lastcop || cop_c2 != lastc2 || bplcon0 != lastcon || (nev != lastn && (renders & 63) == 0)) {
 				puts_("[vecs] frame "); hex(frames_c, 6); puts_(" cop "); hex(cop, 8); puts_(" cop2 "); hex(cop_c2, 8);
 				puts_(" moves "); hex(nev, 3); puts_(" bplcon0 "); hex(bplcon0, 4);
-				puts_(" diw "); hex(t[0x8E >> 1], 4); puts_("/"); hex(t[0x90 >> 1], 4);
+				puts_(" diw "); hex(t[0x8E >> 1], 4); puts_("/"); hex(t[0x90 >> 1], 4); puts_("/"); hex(t[0x1E4 >> 1], 4);
 				puts_(" col0 "); hex(bg, 4); puts_(" blits "); hex(blits_c, 5); puts_("\n");
 			}
 			lastcop = cop; lastc2 = cop_c2; lastcon = bplcon0; lastn = nev;
@@ -2760,7 +2778,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	for (pass = sc ? 0 : 1; pass < 2; pass++) {
 	lw = rsg && (!pass || full) ? rsg->lr[lr_cur] : 0;          /* the lines recorded: a reused frame, a full redraw */
 	if (lw) { recd = 1; for (y = 0; y < 312; y++) lw[y].f = 0; }
-	kd = 1; scx = lw || sc;
+	kd = 1; scx = lw || sc; pfl = pass; pfq = 0;
 	for (y = 0; y < 312; y++) {
 		int row, rowe, draw, dpf, swiv, sm, out, band, sp, st;
 		u32 lsig;
@@ -2809,12 +2827,36 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 					dl = (dl | ((c1 >> 8) & 3) | (((c1 >> 10) & 3) << 6)) & ((64 << bw) - 1);
 					dl2 = (dl2 | ((c1 >> 12) & 3) | (((c1 >> 14) & 3) << 6)) & ((64 << bw) - 1);
 				}
-				b0 = (hstart - 2 * (int)ddfstrt - lead - 1) * 4;
-				skip = (b0 - dl) / (4 >> res); skip2 = (b0 - dl2) / (4 >> res);
-				w = (hstop - hstart) * mult;
-				cut = 0;
-				if (skip < 0) { w += skip; cut = -skip; skip2 += cut; skip = 0; }
-				if (skip + w > words * 16) w = words * 16 - skip;
+				/* A stop at or below the start, or past 455, is not met after the start on the line: the horizontal
+				 * counter runs from 2 to 455 lores pixels, the window flip-flop is set where it equals the start and
+				 * cleared where it equals the stop, never at a line's end (Minimig Denise.v; WinUAE drawing.cpp
+				 * calchdiw). A screen wider than its display gets such a stop (DIWSTOP past $1FF, its H8 cleared by
+				 * DIWHIGH). The window then runs from the start to the line's end (limited by the fetch below), and on
+				 * the lines after its first also from 2 up to the stop (a stop past 455: the whole line). When that
+				 * part reaches fetched pixels, the layout starts at 2 (hs) and the closed part between is shown as
+				 * colour 0 (window pixels [hg0, hg1) from hs; on the window's first line [0, hgf)). A start past 455
+				 * never opens it. */
+				{
+					int hs = hstart, he = hstop;
+					hg0 = hg1 = hgf = 0;
+					if (hstop <= hstart || hstop > 455) {
+						int hi = hstop > 455 ? 456 : hstop;
+						he = hstart > 455 ? hstart : 456;
+						if (he > hs && (hi - 2 * (int)ddfstrt - lead - 1) * 4 > (dl < dl2 ? dl : dl2)) {
+							hs = 2;
+							hgf = (hstart - 2) * mult;
+							if (hi < 456) { hg0 = (hi - 2) * mult; hg1 = hgf; }
+						}
+					}
+					b0 = (hs - 2 * (int)ddfstrt - lead - 1) * 4;
+					skip = (b0 - dl) / (4 >> res); skip2 = (b0 - dl2) / (4 >> res);
+					w = (he - hs) * mult;
+					cut = 0;
+					if (skip < 0) { w += skip; cut = -skip; skip2 += cut; skip = 0; }
+					if (skip + w > words * 16) w = words * 16 - skip;
+					if (hgf) { hg0 -= cut; hg1 -= cut; hgf -= cut; }        /* from the first shown pixel (L[0]) */
+					hstart = hs;                                              /* the sprites' x0 below */
+				}
 				ham = is_ham(bplcon0, planes); ehb = is_ehb(bplcon0, r[0x104 >> 1], planes);
 				/* output: super-hires wider than the screen is shown 2:1; lores is doubled when it fits;
 				 * anything still wider than the screen is cropped evenly on both sides */
@@ -2855,7 +2897,8 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 					puts_("[vecs] aga line "); hex(y, 3); puts_(" bplcon0 "); hex(bplcon0, 4); puts_(" fmode "); hex(r[0x1FC >> 1], 4);
 					puts_(" ddf "); hex(ddfstrt, 4); puts_("/"); hex(ddfstop, 4); puts_(" words "); hex((u32)words, 2);
 					puts_(" mod "); hex((u16)mod1, 4); puts_(" skip "); hex((u32)skip, 3); puts_(" w "); hex((u32)w, 3);
-					puts_(" pt "); hex(pt[0], 6); puts_(" "); hex(pt[1], 6); puts_(" diwh "); hex(dhv ? dh : 0xffff, 4);
+					puts_(" pt "); hex(pt[0], 6); puts_(" "); hex(pt[1], 6);
+					puts_(" diw "); hex(diwstrt, 4); puts_("/"); hex(diwstop, 4); puts_(" diwh "); hex(dhv ? dh : 0xffff, 4);
 					puts_(" con1 "); hex(c1, 4); puts_(" con3 "); hex(r[0x106 >> 1], 4); puts_(" con4 "); hex(r[0x10C >> 1], 4);
 					puts_(direct ? " clut direct\n" : clut_own ? " clut rgb332\n" : "\n");
 				}
@@ -2880,7 +2923,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 				kk = planes > 1 && adv1 != adv2 ? 0 : h | 1;
 				kd = 0;
 			}
-			q->o = ((pt[0] & chip_mask) << 3) + (u32)skip; q->k = kk; q->a = adv1 * 8; q->ox = (u16)ox; q->wm = (u16)(wd * xs);
+			q->o = ((pt[0] & chip_mask) << 3) + (u32)skip; q->k = hgf > 0 && (int)y == vstart ? 0 : kk;   /* a closed part of its own: not reused */ q->a = adv1 * 8; q->ox = (u16)ox; q->wm = (u16)(wd * xs);
 			q->f = (u8)(LF_SHOWN | (xs == 2 ? LF_X2 : 0) | (dec ? LF_DEC : 0)
 			            | ((skip == skip2 || planes < 2) && !ham && !(res == 2 && chip_ecs && !chip_aga) ? LF_ONE : 0));
 		}
@@ -2903,10 +2946,21 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		if (st) { if (draw) st = 0; else draw = 1; }     /* the exposed strip alone (Scrolling) */
 		if (rowe > (int)fbh) rowe = (int)fbh;
 		out = draw && row >= 0 && rowe > row;
+		/* CLXDAT bit 0 (sprite.c spr_bplcol) from every shown line, also the lines not drawn: no plane enabled in
+		 * CLXCON, every pixel matches; else a line not drawn whose pixels were looked at before (pfk: their key and
+		 * whether they matched) adds what they gave, any other is looked at (pfq: whole, without drawing it when not
+		 * out), until one matches (pfl 0) */
+		if (pfl) {
+			u16 cl = r[0x098 >> 1], cl2 = chip_aga ? r[0x10E >> 1] : 0;
+			if (spr_clx & 1) pfl = 0;                      /* found: no more looking this frame */
+			else if (!(cl & 0x0FC0) && !(cl2 & 0xC0)) { spr_clx |= 1; pfl = 0; }
+			else if (pf_test(r, pt, planes, ((u32)bplcon0 << 16) | r[0x10C >> 1], ((u32)(u16)skip << 16) | (u16)skip2,
+			                 ((u32)(u16)w << 16) | ((u32)shf << 1), y, out && !st)) { pfq = 1; st = 0; }
+		}
 		if ((out && sp) || (!out && sm)) rnd_sprlines++;
 		if (band && out) { tb = t2_now(); kb = ticks_c; }
 		/* a line with sprites is gone through even when it is not redrawn: their collisions */
-		if (out || sm) {
+		if (out || sm || pfq) {
 			int eshr = res == 2 && chip_ecs && !chip_aga;     /* ECS Denise super-hires (ecs_shres_line) */
 			int rr, half, nh = ys == 2 ? 2 : 1, pw, x0, en, need, nb, bpp = fbdepth == 8 ? 1 : fbdepth == 16 ? 2 : 4;
 			/* the shown pixels [jx, jx + jn) drawn, from the fetched pixels [pa, pb) after skip: the line, or the
@@ -2914,6 +2968,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 			int jx = 0, jn = wd, pa = 0, pb = w;
 			u16 c2 = r[0x104 >> 1], c3 = r[0x106 >> 1], c4 = r[0x10C >> 1], clx = r[0x098 >> 1], clx2 = r[0x10E >> 1];
 			u8 am;
+			if (out && !pfq && rsg) rsg->pfk[y] = 0;          /* drawn, not looked at: unknown */
 			dpf = (bplcon0 & 0x0C00) == 0x0400 && !eshr;  /* BPLCON0 DBLPF; without effect in ECS super-hires (WinUAE drawing.cpp setbplmode) */
 			am = chip_aga && !dpf ? (u8)(c4 >> 8) : 0;       /* BPLAM (not in dual playfield) */
 			u32 x32 = am * 0x01010101u;
@@ -2975,14 +3030,20 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 							raw[skip + k] ^= am;
 						}
 					}
+					if (hgf > 0) {                          /* the window's closed part: colour 0 */
+						int g0 = (int)y == vstart ? 0 : hg0, g1 = (int)y == vstart ? hgf : hg1;
+						if (g0 < 0) g0 = 0;
+						if (g1 > w) g1 = w;
+						for (k = g0; k < g1; k++) raw[skip + k] = 0;
+					}
 				}
 				if (eshr) {
 					/* the sprites first: they clear playfield pixels, which then count as 0 in CLXDAT
 					 * bit 0; that bit sees the first pixel of each lores pixel (sprite.c spr_ecs_shres) */
 					if (sm) nsp = spr_ecs_shres(sm, need ? raw + skip : 0, w, x0, c2, clx, half == 0, spx, spc, MAXSP);
-					if (half == 0) { if (need) spr_bplcol(raw + skip, w, 0, clx, clx2, 4); else spr_clx |= 1; }
+					if (half == 0) { if (need) spr_bplcol(raw + skip, w, 0, clx, clx2, 4); else spr_clx |= 1; if (pfq && rsg) rsg->pfk[y] = pf_pk | (u32)(spr_clx & 1) << 1; }
 				} else {
-					if (half == 0) { if (need) spr_bplcol(raw + skip + pa, pb - pa, am, clx, clx2, 1); else spr_clx |= 1; }
+					if (half == 0) { if (need) spr_bplcol(raw + skip + pa, pb - pa, am, clx, clx2, 1); else spr_clx |= 1; if (pfq && rsg) rsg->pfk[y] = pf_pk | (u32)(spr_clx & 1) << 1; }
 					if (sm) nsp = spr_pixels(sm, need ? raw + skip : 0, w, x0, res, pw, c2, c4, clx, clx2, dpf, need ? am : 0, half == 0, spx, spc, MAXSP);
 				}
 				if (!out) break;
@@ -3029,6 +3090,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 					ROW_MARK(rr);
 				}
 			}
+			pfq = 0;                                         /* set only in the test above (pfl) */
 		}
 		if (band && out) { rnd_bandclk += clk_since(tb, kb); rnd_bandrows += (u32)(rowe - row); }
 	next:

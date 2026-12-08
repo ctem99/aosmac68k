@@ -433,8 +433,8 @@ static void rnd_nocache(u32 scr, int nm)
 	if (nf) P(S_SP_RND, T(nm), T(S_SPK_FULL_NC), c2us(median(fv, nf)), T(S_SPU_US_R));
 }
 /* Scrolling frames (cart/vecs.c "Scrolling": a frame whose only change is the plane pointers or BPLCON1 reuses the
- * drawn rows): a screen of the mode with a bitmap 32 lines taller than the display (w x h; a wider one gets a display window whose
- * right edge lies past $1FF, which the renderer does not show), filled
+ * drawn rows): a screen of the mode with a bitmap 64 pixels wider and 32 lines taller than the display (w x h; the wider one
+ * gets a display window whose right edge lies past $1FF, open to the line's end: cart/vecs.c vecs_render), filled
  * with blocks whose colour changes from block to block in both directions; its ViewPort's RasInfo (Screen +44,
  * ViewPort +36; RasInfo RxOffset +8, RyOffset +10, graphics/view.h) set and ScrollVPort (-588) called each frame: 24
  * frames down a line each and back up, then 24 sideways a pixel each and back, then the first again with bit 1 of
@@ -448,14 +448,14 @@ static void rnd_nocache(u32 scr, int nm)
 static u32 sc_sum[SC_ROWS];
 static void rnd_scroll(u32 id, u32 depth, u32 w, u32 h, int nm)
 {
-	u32 tags[17] = { SA_DISPLAYID, id, SA_DEPTH, depth, SA_WIDTH, w, SA_HEIGHT, h + 32, SA_QUIET, 1, SA_SHOWTITLE, 0, SA_TYPE, CUSTOMSCREEN, 0, 0, 0 };
+	u32 tags[17] = { SA_DISPLAYID, id, SA_DEPTH, depth, SA_WIDTH, w + 64, SA_HEIGHT, h + 32, SA_QUIET, 1, SA_SHOWTITLE, 0, SA_TYPE, CUSTOMSCREEN, 0, 0, 0 };
 	u32 scr, rp, vp, ri, np = 1u << depth, bx, by, i, j, k, g, n, sw, sh, a_sc = dx_addr(D_RND_SCROLL), s0;
 	u32 fb = RTGINFO[1], fbrow = RTGINFO[2], fbh = RTGINFO[4], gv[3], ng, reused = 0, rend = 0, moved = 0, drawn = 0, a_mv = dx_addr(D_RND_SCRROWS), m0 = 0;
 	struct rc a, b;
 	scr = INTU(-612, [XA0] = 0, [XA1] = (u32)tags);
 	if (!scr) { notdone(S_NOT_OPENED, S_FMT_S, T(S_SP_R_NOSCREEN), T(S_SPK_SCROLL)); return; }
 	rp = scr + 84; vp = scr + 44; ri = R32(vp + 36);
-	sw = w / 32; sh = (h + 32) / 16;
+	sw = (w + 64) / 32; sh = (h + 32) / 16;
 	for (by = 0; by < 16; by++)
 		for (bx = 0; bx < 32; bx++) {
 			GFX(-342, [XA1] = rp, [XD0] = (bx * 5 + by * 3 + 1) & (np - 1));

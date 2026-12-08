@@ -87,7 +87,8 @@ renderer per display mode (an unchanged frame with its copper run and signatures
 rows, 0 while the renderer reads the M bits; a redrawn row, a full frame; on the lores screen an unchanged and a full
 frame with both caches off, an unchanged frame with the extension's rolling band cell set, diag.h D_RND_BAND, and the
 M-bit scan of its five planes through the extension's collector, with no page written since the last scan and with
-every page written before it, analysis/gap-plan.md G3a and G3b; per mode a scrolling frame, ScrollVPort a line and
+every page written before it, analysis/gap-plan.md G3a and G3b; per mode a scrolling frame (a bitmap 64 pixels wider and
+32 lines taller than the display: its display window's stop lies past $1FF), ScrollVPort a line and
 a pixel each frame, and the first without the frame reuse, bit 1 of D_RND_BAND, with the renders reused, the rows
 moved and the rows of a reused frame unlike a full redraw), on the
 lores screen the frames until a change the CPU draws into a bitplane shows on the Mac screen (again with the rolling
