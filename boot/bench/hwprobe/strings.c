@@ -1973,6 +1973,7 @@ const char *const str_tab[S__COUNT] = {
 	[S_DX_ALINE_N] = "Line-A site writes carried out", [S_DX_ALINE_SITES] = "Line-A sites", [S_DX_FN_ALINE] = "Line-A site function",
 	[S_SPI_W_ALINE] = "BLTAFWM word write, Line-A", [S_SPI_W_ALINE_IR] = "INTREQ write, Line-A",
 	[S_SP_R_NOSITE] = "the extension took the loop's write as no Line-A site",
+	[S_SPM_GRAD] = "lores 32 colours with a copper gradient",
 	[S_SPK_SCROLL] = "scrolling frame", [S_SPK_SCROLLX] = "scrolling frame, sideways",
 	[S_SPK_SCROLLOFF] = "scrolling frame, rows unlike a full redraw", [S_SPU_ROWS] = "rows",
 	[S_SP_RNDREUSE] = "Renderer, %s, %s: %u of %u renders reused, %u rows moved, %u rows drawn\n",

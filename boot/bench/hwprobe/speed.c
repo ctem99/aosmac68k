@@ -536,80 +536,123 @@ static void rnd_scroll(u32 id, u32 depth, u32 w, u32 h, int nm)
 	INTU(-66, [XA0] = scr);                                                                 /* CloseScreen */
 }
 
+/* the frames of each kind (kind[], the first nk) on screen scr: an unchanged frame and its parts, the row and the full
+ * frame from the moved ones, the rows and renders of each */
+static const u16 kind[4] = { S_SPK_STILL, S_SPK_MOVED, S_SPK_DRAWN, S_SPK_POINTER };
+static void rnd_kinds(u32 scr, u32 rp, u32 w, u32 np, u16 nm, u32 nk)
+{
+	u32 k, i;
+	u32 unch = 0, row = 0, have_row = 0, fullf = 0, fv[3], nf = 0, cv[3], bv[3], brv[3];
+	for (k = 0; k < nk; k++) {
+		/* the unchanged and the moved frames in three groups each, the median group as the value: a
+		 * frame that takes other work (a nested interrupt's, a full redraw) stays in one group */
+		u32 groups = k < 2 ? 3 : 1, per = (k ? 24u : 12u) / groups, g, gv[3], ng = 0, n = 0, rows = 0;
+		for (g = 0; g < groups; g++) {
+			struct rc a, b;
+			u32 gn, gclk;
+			rc_get(&a);
+			for (i = g * per; i < (g + 1) * per; i++) {
+				if (k == 1) INTU(-162, [XA0] = scr, [XD0] = 0, [XD1] = i < 12 ? 1 : (u32)-1);    /* MoveScreen: a new position each frame */
+				if (k == 2) {
+					u32 x = (i * 16) % (w - 64);
+					GFX(-342, [XA1] = rp, [XD0] = i & (np - 1));
+					GFX(-306, [XA1] = rp, [XD0] = x, [XD1] = 40, [XD2] = x + 63, [XD3] = 103);
+				}
+				if (k == 3 && in_port) ptr_rel((i & 1) ? -8 : 8, (i & 2) ? 4 : -4, 0);
+				GFX(-270);
+			}
+			rc_get(&b);
+			gn = b.n - a.n; gclk = b.clk - a.clk;
+			n += gn; rows += b.rows - a.rows;
+			/* the unchanged frame's parts: the copper run and the signatures, the rolling band (its time
+			 * and its rows; rounded) */
+			if (!k && gn) { cv[ng] = (b.cop - a.cop) / gn; bv[ng] = (b.bclk - a.bclk) / gn; brv[ng] = (b.brows - a.brows + gn / 2) / gn; }
+			if (!k && gn) gv[ng++] = gclk / gn;
+			/* the cost per row, above an unchanged frame's, from the moved frames: each move redraws
+			 * the whole screen once. Drawn and pointer frames add the blitter's dirty ranges and the
+			 * sprite lines, whose share varies with where a frame falls against the drawing. */
+			if (k == 1 && b.rows != a.rows) gv[ng++] = c2ns(gclk > gn * unch ? gclk - gn * unch : 0, b.rows - a.rows);
+			/* a moved frame is a full redraw, what a program that draws each frame into a buffer
+			 * it then shows (chunky-to-planar games) costs the renderer per frame */
+			if (k == 1 && gn) fv[nf++] = gclk / gn;
+		}
+		if (!n) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_SP_R_NORENDER), T(nm)); break; }
+		if (!k) {
+			unch = median(gv, ng); P(S_SP_RND, T(nm), T(kind[k]), c2us(unch), T(S_SPU_US_R));
+			if (a_cop && a_bclk && a_brows) {
+				P(S_SP_RND, T(nm), T(S_SPK_COPPER), c2us(median(cv, ng)), T(S_SPU_US_R));
+				P(S_SP_RND, T(nm), T(S_SPK_BAND), c2us(median(bv, ng)), T(S_SPU_US_R));
+				P(S_SP_RND, T(nm), T(S_SPK_BANDROWS), median(brv, ng), T(S_SPU_ROWS_R));
+			}
+		}
+		else if (k == 1 && ng) { row = median(gv, ng); have_row = 1; }
+		if (k == 1 && nf) fullf = median(fv, nf);
+		P(S_SP_RNDROWS, T(nm), T(kind[k]), rows, n);
+	}
+	if (have_row) P(S_SP_RND, T(nm), T(S_SPK_ROW), row, T(S_SPU_NS_ROW));
+	if (fullf) P(S_SP_RND, T(nm), T(S_SPK_FULL), c2us(fullf), T(S_SPU_US_R));
+}
+/* the screen of a mode filled with 64 bars of colours (i * 7 + 1) & (np - 1) */
+static u32 rnd_open(u32 id, u32 depth, u16 nm)
+{
+	u32 tags[13] = { SA_DISPLAYID, id, SA_DEPTH, depth, SA_QUIET, 1, SA_SHOWTITLE, 0, SA_TYPE, CUSTOMSCREEN, 0, 0, 0 };
+	u32 scr, rp, w, h, np = 1u << depth, sw, i;
+	if (GFX(-798, [XD0] = id)) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_SP_R_NOMODE), T(nm)); return 0; }   /* ModeNotAvailable */
+	scr = INTU(-612, [XA0] = 0, [XA1] = (u32)tags);
+	if (!scr) { notdone(S_NOT_OPENED, S_FMT_S, T(S_SP_R_NOSCREEN), T(nm)); return 0; }
+	rp = scr + 84; w = R16(scr + 12); h = R16(scr + 14);
+	sw = w / 64; if (!sw) sw = 1;
+	for (i = 0; i < 64; i++) {
+		GFX(-342, [XA1] = rp, [XD0] = (i * 7 + 1) & (np - 1));
+		GFX(-306, [XA1] = rp, [XD0] = i * sw, [XD1] = 0, [XD2] = i * sw + sw - 1, [XD3] = h - 1);
+	}
+	for (i = 0; i < 10; i++) GFX(-270);
+	return scr;
+}
+/* The lores screen with a copper gradient (the extension's frame CLUT in the 8-bit mode, analysis/gap-plan.md G6): a
+ * user copper list (graphics/copper.h struct UCopList, 12 bytes, MEMF_PUBLIC | MEMF_CLEAR as CINIT asks;
+ * UCopperListInit -594, CWait -378, CMove -372, CBump -366, CEND = CWAIT(10000, 255); ViewPort UCopIns +20, graphics/
+ * view.h) that sets colour 0 every second line to one of 128 colours and colour 1 every fourth line to one of 64,
+ * shown by RethinkDisplay (intuition -390); CloseScreen frees it (FreeVPortCopLists). The unchanged and the moved
+ * frames (rnd_kinds). */
+static void rnd_grad(void)
+{
+	u32 scr = rnd_open(0, 5, S_SPM_GRAD), ucl, rp, w, h, i;
+	if (!scr) return;
+	rp = scr + 84; w = R16(scr + 12); h = R16(scr + 14);
+	ucl = AllocMem(12, MEMF_PUBLIC | MEMF_CLEAR);
+	if (ucl) {
+		GFX(-594, [XA0] = ucl, [XD0] = h / 2 + h / 2 + h / 4 + 1);
+		for (i = 0; i < h; i += 2) {
+			u32 j = i / 2;
+			GFX(-378, [XA1] = ucl, [XD0] = i, [XD1] = 0); GFX(-366, [XA1] = ucl);
+			GFX(-372, [XA1] = ucl, [XD0] = 0xDFF180, [XD1] = (j >> 3) << 8 | (15 - (j >> 3)) << 4 | ((j & 7) + 4)); GFX(-366, [XA1] = ucl);
+			if (!(i & 3)) { j = i / 4; GFX(-372, [XA1] = ucl, [XD0] = 0xDFF182, [XD1] = (15 - (j >> 2)) << 8 | ((j & 3) * 4 + 1) << 4 | 9); GFX(-366, [XA1] = ucl); }
+		}
+		GFX(-378, [XA1] = ucl, [XD0] = 10000, [XD1] = 255); GFX(-366, [XA1] = ucl);
+		Forbid(); R32(scr + 44 + 20) = ucl; Permit();
+		INTU(-390);                                                                     /* RethinkDisplay */
+		for (i = 0; i < 10; i++) GFX(-270);
+		rnd_kinds(scr, rp, w, 32, S_SPM_GRAD, 2);
+	}
+	INTU(-66, [XA0] = scr);
+}
+
 static void sp_render(void)
 {
 	static const u32 id[8] = { 0x00000000, 0x00008000, 0x00008004, 0x00008020, 0x00000000, 0x00000800, 0x00008800, 0x00000080 };
 	static const u8 depth[8] = { 5, 4, 4, 2, 8, 6, 8, 6 };
 	static const u16 name[8] = { S_SPM_LORES, S_SPM_HIRES, S_SPM_LACE, S_SPM_SHRES, S_SPM_AGA8, S_SPM_HAM6, S_SPM_HAM8, S_SPM_EHB };
-	static const u16 kind[4] = { S_SPK_STILL, S_SPK_MOVED, S_SPK_DRAWN, S_SPK_POINTER };
-	u32 m, k, i;
+	u32 m;
 	head(S_SP_H_RND);
 	a_clk = dx_addr(D_RND_CLK); a_rend = dx_addr(D_RENDERS); a_rows = dx_addr(D_RND_ROWS);
 	a_cop = dx_addr(D_RND_COPCLK); a_bclk = dx_addr(D_RND_BANDCLK); a_brows = dx_addr(D_RND_BANDROWS);
 	if (!a_clk || !a_rend || !a_rows || !GfxBase || !IntBase) { notdone(S_NOT_MEASURED, S_SP_H_RND, T(S_R_NODIAG)); return; }
 	for (m = 0; m < 8 && !brk(); m++) {
-		u32 tags[13] = { SA_DISPLAYID, id[m], SA_DEPTH, depth[m], SA_QUIET, 1, SA_SHOWTITLE, 0, SA_TYPE, CUSTOMSCREEN, 0, 0, 0 };
-		u32 scr, rp, w, h, np = 1u << depth[m], sw;
-		if (GFX(-798, [XD0] = id[m])) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_SP_R_NOMODE), T(name[m])); continue; }   /* ModeNotAvailable */
-		scr = INTU(-612, [XA0] = 0, [XA1] = (u32)tags);
-		if (!scr) { notdone(S_NOT_OPENED, S_FMT_S, T(S_SP_R_NOSCREEN), T(name[m])); continue; }
+		u32 scr = rnd_open(id[m], depth[m], name[m]), rp, w, h;
+		if (!scr) continue;
 		rp = scr + 84; w = R16(scr + 12); h = R16(scr + 14);
-		sw = w / 64; if (!sw) sw = 1;
-		for (i = 0; i < 64; i++) {
-			GFX(-342, [XA1] = rp, [XD0] = (i * 7 + 1) & (np - 1));
-			GFX(-306, [XA1] = rp, [XD0] = i * sw, [XD1] = 0, [XD2] = i * sw + sw - 1, [XD3] = h - 1);
-		}
-		for (i = 0; i < 10; i++) GFX(-270);
-		{
-		u32 unch = 0, row = 0, have_row = 0, fullf = 0, fv[3], nf = 0, cv[3], bv[3], brv[3];
-		for (k = 0; k < 4; k++) {
-			/* the unchanged and the moved frames in three groups each, the median group as the value: a
-			 * frame that takes other work (a nested interrupt's, a full redraw) stays in one group */
-			u32 groups = k < 2 ? 3 : 1, per = (k ? 24u : 12u) / groups, g, gv[3], ng = 0, n = 0, rows = 0;
-			for (g = 0; g < groups; g++) {
-				struct rc a, b;
-				u32 gn, gclk;
-				rc_get(&a);
-				for (i = g * per; i < (g + 1) * per; i++) {
-					if (k == 1) INTU(-162, [XA0] = scr, [XD0] = 0, [XD1] = i < 12 ? 1 : (u32)-1);    /* MoveScreen: a new position each frame */
-					if (k == 2) {
-						u32 x = (i * 16) % (w - 64);
-						GFX(-342, [XA1] = rp, [XD0] = i & (np - 1));
-						GFX(-306, [XA1] = rp, [XD0] = x, [XD1] = 40, [XD2] = x + 63, [XD3] = 103);
-					}
-					if (k == 3 && in_port) ptr_rel((i & 1) ? -8 : 8, (i & 2) ? 4 : -4, 0);
-					GFX(-270);
-				}
-				rc_get(&b);
-				gn = b.n - a.n; gclk = b.clk - a.clk;
-				n += gn; rows += b.rows - a.rows;
-				/* the unchanged frame's parts: the copper run and the signatures, the rolling band (its time
-				 * and its rows; rounded) */
-				if (!k && gn) { cv[ng] = (b.cop - a.cop) / gn; bv[ng] = (b.bclk - a.bclk) / gn; brv[ng] = (b.brows - a.brows + gn / 2) / gn; }
-				if (!k && gn) gv[ng++] = gclk / gn;
-				/* the cost per row, above an unchanged frame's, from the moved frames: each move redraws
-				 * the whole screen once. Drawn and pointer frames add the blitter's dirty ranges and the
-				 * sprite lines, whose share varies with where a frame falls against the drawing. */
-				if (k == 1 && b.rows != a.rows) gv[ng++] = c2ns(gclk > gn * unch ? gclk - gn * unch : 0, b.rows - a.rows);
-				/* a moved frame is a full redraw, what a program that draws each frame into a buffer
-				 * it then shows (chunky-to-planar games) costs the renderer per frame */
-				if (k == 1 && gn) fv[nf++] = gclk / gn;
-			}
-			if (!n) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_SP_R_NORENDER), T(name[m])); break; }
-			if (!k) {
-				unch = median(gv, ng); P(S_SP_RND, T(name[m]), T(kind[k]), c2us(unch), T(S_SPU_US_R));
-				if (a_cop && a_bclk && a_brows) {
-					P(S_SP_RND, T(name[m]), T(S_SPK_COPPER), c2us(median(cv, ng)), T(S_SPU_US_R));
-					P(S_SP_RND, T(name[m]), T(S_SPK_BAND), c2us(median(bv, ng)), T(S_SPU_US_R));
-					P(S_SP_RND, T(name[m]), T(S_SPK_BANDROWS), median(brv, ng), T(S_SPU_ROWS_R));
-				}
-			}
-			else if (k == 1 && ng) { row = median(gv, ng); have_row = 1; }
-			if (k == 1 && nf) fullf = median(fv, nf);
-			P(S_SP_RNDROWS, T(name[m]), T(kind[k]), rows, n);
-		}
-		if (have_row) P(S_SP_RND, T(name[m]), T(S_SPK_ROW), row, T(S_SPU_NS_ROW));
-		if (fullf) P(S_SP_RND, T(name[m]), T(S_SPK_FULL), c2us(fullf), T(S_SPU_US_R));
+		rnd_kinds(scr, rp, w, 1u << depth[m], name[m], 4);
 		rnd_scroll(id[m], depth[m], w, h, name[m]);
 		if (!m) {
 			u32 f;
@@ -626,9 +669,9 @@ static void sp_render(void)
 				else notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_TIMEOUT), T(S_SPK_CPU_BAND));
 			}
 		}
-		}
 		INTU(-66, [XA0] = scr);
 	}
+	if (!brk()) rnd_grad();
 }
 
 /* ---- Mac.card ---- */
