@@ -35,7 +35,16 @@ table", at address 0 as on a 68000.
   atc_flush, pte_put; analysis/gap-plan.md G2). PFLUSHA stays with 24-bit user tables (every page below 16 MB has a
   user alias), for a page with nothing behind it (its descriptor may be in the page table all empty spans share),
   for more than 8 RTG pages at once (rtg_shadow), and while bit 0 of the diagnostic cell "flush all" (diag.h
-  D_FLUSH_ALL) is set: HWProbe SPEED sets it to measure both ways in one start.
+  D_FLUSH_ALL) is set: HWProbe SPEED sets it to measure both ways in one start. With 24-bit user tables
+  mmu_enable sets bit 1 of that cell.
+- Modified pages (analysis/gap-plan.md G3a): chip_mod_pages(lo, hi, bm) reads the M bits of the page descriptors
+  of [lo, hi), marks the pages whose M was set in a bitmap, clears M and flushes those pages (more than 8 at once:
+  PFLUSHA), so that the next write sets M again. The renderer (G3b) is to find the bitplane pages the CPU wrote
+  with it; bench/traptest and HWProbe SPEED reach it through the diagnostic table (D_FN_MOD_PAGES). At every start,
+  after the MMU is on, mbit_check clears M on the page at $BFF000, reads it, writes the value back and reads the
+  descriptor after each: "[mmu] M bit after a read: clear, after a write: set (right)" on the console and in the
+  RAM log, the result in the diagnostic cell D_MBIT_SELF (1 right, 2 no M after a read then a write, 3 M set by
+  the read). qemu 11.1.2 gave 2 (issue 3486) until tests/qemu-m68k-tlb-modified.patch.
 - At every exec cold start after a reset the extension quiets the VIAs and turns the SCC's interrupts off (WR9
   master enable, WR1 of both channels) before exec lowers the IPL: exec's own level 4 handler cannot clear an SCC
   interrupt that Paula's serial port or serial.device left on.

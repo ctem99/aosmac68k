@@ -1079,7 +1079,7 @@ static u32 mmu_user_tables(void)
 static volatile u32 *mmu_pte(u32 a) { return mm_slot(&mt, a, 1); }
 
 /* M bit self-check (analysis/gap-plan.md G3a; [PIT] M5): the 68040 sets M (bit 4) in a page descriptor at the first
- * write through the page (M68040 UM 3.2.3), also when the page's ATC entry was made by a read before it. qemu 11.1.2
+ * write through the page (M68040 UM 3.2.2.3), also when the page's ATC entry was made by a read before it (UM 3.3). qemu 11.1.2
  * did not: a read entered a clean writable page into its TLB with write permission, so the write after it found the
  * entry and set no M (target/m68k/helper.c get_physical_address; qemu issue 3486; tests/qemu-m68k-tlb-modified.patch).
  * Every start checks it on the page at $BFF000 (cia_none_page, plain RAM nothing has used yet), at IPL 7: U and M
@@ -1200,7 +1200,7 @@ COLD int mmu_enable(void)
 /* Picasso96 board memory in system RAM (memmap.h MM_P96_WIN; RTGINFO[11..14], vecs.c, p96/card.c):
  * the video RAM shows the bitmap in front, RTGINFO[13] for RTGINFO[14] bytes, by copy. Each VIA1
  * tick of an RTG display copies the pages of that bitmap the CPU wrote since the last one: the
- * 68040 sets M (bit 4) in a page descriptor at the first write through it (M68040 UM 3.2.3); the
+ * 68040 sets M (bit 4) in a page descriptor at the first write through it (M68040 UM 3.2.2.3); the
  * bits are cleared and the ATC flushed before the copy, so a write during the copy marks its page
  * again. full: every page (a new bitmap in front, or the RTG display switched in). At most RS_MAX
  * pages a tick; the rest follow at the next ticks. */
@@ -1238,7 +1238,7 @@ void rtg_shadow(int full)
  * read as rtg_shadow reads them. Each page whose M was set: bit i of bm[i / 32] (page i from the page of lo; every
  * word of bm the range reaches is written, bm 0: none), M cleared, the page flushed (atc_flush_n: PFLUSH (An) per page,
  * PFLUSHA above ATC_FEW pages, with 24-bit user tables and while "flush all" is set), so that the next write through
- * it sets M again (an ATC entry keeps its own M; M68040 UM 3.2.3). Pages with no resident descriptor are skipped.
+ * it sets M again (an ATC entry keeps its own M; M68040 UM 3.3). Pages with no resident descriptor are skipped.
  * Returns the number of modified pages. Supervisor mode (MOVEC, PFLUSH); bench/traptest and HWProbe SPEED call it
  * through the diagnostic table (D_FN_MOD_PAGES). */
 u32 chip_mod_pages(u32 lo, u32 hi, u32 *bm)
