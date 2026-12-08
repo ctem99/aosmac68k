@@ -23,11 +23,12 @@
 #define AUTO_P96MEM    0x0800        /* the video RAM only: HWX[7] bits 0-2 = 0 (memmap.h mm_p96_bytes) */
 #define AUTO_MIDICLK   0x1000        /* per port the clock measured at the Mac startup (caps.h CAPS_EXTCLK), else None */
 #define AUTO_PAULASER  0x2000        /* the printer port when only it has a MIDI clock, else the modem port */
+#define AUTO_UPDATES   0x4000        /* Display Updates: Every Frame (HWINFO[14] render divisor 1) */
 #define AUTO_CPU       0x00FF0000    /* CPU Options: */
 #define AUTO_CPUSEL    0x00010000    /*   CPU: the CPU equipped (HWINFO[17] bits 24-26 = 0; 24-bit addressing off) */
 #define AUTO_CACHES    0x00020000    /*   CPU Caches: the CPU's default (auto_cpu_caches) */
 #define AUTO_COMPAT    0x00040000    /*   68000 Compatibility: Enabled */
-#define AUTO_ALL       (0x3FFF | AUTO_CPU)
+#define AUTO_ALL       (0x7FFF | AUTO_CPU)
 
 /* HWX: handoff page $F7F900, 64 longs, handed over by stage 2 with the capability table:
  * [0] 'AOSX', [1] version 1, [2] automatic mask, [3] Paula level (PAULA_*), [4] profile in use
@@ -112,6 +113,7 @@ static __attribute__((unused)) void auto_apply(const volatile unsigned int *c, u
 	if (mask & AUTO_P96MEM)    x[7] &= ~7u;
 	if (mask & AUTO_MIDICLK)   hw[48] = (hw[48] & ~0xF0000u) | (auto_midi(c, 0) << 16) | (auto_midi(c, 1) << 18);
 	if (mask & AUTO_PAULASER)  hw[48] = (hw[48] & ~0x100000u) | (!auto_midi(c, 0) && auto_midi(c, 1) ? 0x100000u : 0);
+	if (mask & AUTO_UPDATES)   hw[14] = 1;
 	x[2] = mask;
 }
 

@@ -309,7 +309,14 @@ def t_menu(args, d):
         check(q.click(465, 118, shot), 'Not clicked: Hardware Options...')
         time.sleep(1)
         check(q.click(388, 140, shot), 'Not clicked: Picasso96 Disabled')
-        # Memory Options (64 MB: Automatic, Maximum 57.75 MB, tiers 16 MB and 8 MB); Picasso96 Disabled is kept
+        # Display Updates (a cycle gadget): Automatic (Every Frame) -> Every Frame -> Every Second Frame
+        check(q.click(195, 244, shot), 'Not clicked: Display Updates')
+        time.sleep(0.5)
+        check(q.click(195, 244, shot), 'Not clicked: Display Updates (second time)')
+        time.sleep(0.5)
+        q.screendump(os.path.join(d, 'hardware.ppm'))
+        # Memory Options (64 MB: Automatic, Maximum 57.75 MB, tiers 16 MB and 8 MB); Picasso96 Disabled and
+        # Display Updates are kept
         check(q.click(275, 128, shot), 'Not clicked: Memory Options...')
         time.sleep(1)
         check(q.click(459, 136, shot), 'Not clicked: Memory 16 MB')
@@ -324,6 +331,7 @@ def t_menu(args, d):
         m = q.wait_log(r'boot settings[^\n]*Mac\.card off', 30, start=m.start())
         check(m, 'Not applied: Picasso96 Disabled (settings line after the reboot)')
         check('fast RAM 16384 KB max' in m.group(0), 'Not applied: Memory 16 MB (settings line after the reboot)')
+        check('display every second frame' in q.wait_log(r'boot settings[^\n]*', 1, start=m.start()).group(0), 'Not applied: Display Updates Every Second Frame (settings line after the reboot)')
         after = m.start()
         check(q.wait_log(r'fast RAM total 16384 KB', 30, start=after), 'Not applied: Memory 16 MB (fast RAM total)')
         check(q.wait_log(r'DH0: unit', 60, start=after), 'Not booted: DH0 after the reboot')
@@ -347,7 +355,7 @@ def t_menu(args, d):
         check(q.wait_log(r'SetSwitch on', 90, start=m.start()), 'Not reached: Workbench without the menu module')
         no_bad(q)
     os.remove(img)
-    return 'Picasso96 Disabled and Memory 16 MB applied via ColdReboot; no module: logged, Workbench'
+    return 'Picasso96 Disabled, Memory 16 MB and Display Updates Every Second Frame applied via ColdReboot; no module: logged, Workbench'
 
 
 def t_ghost(args, d):
@@ -394,7 +402,7 @@ def t_ghost(args, d):
 
 
 def settings_block(img, words, version=4):
-    """write a settings block (bootcfg.h, version 4 or 5) into the image: words = {index: value}"""
+    """write a settings block (bootcfg.h, version 4, 5 or 6) into the image: words = {index: value}"""
     start, count = apm_partition(img, b'AOS31_Payload')
     b = [0] * 128
     for k, v in words.items(): b[k] = v & 0xFFFFFFFF
@@ -412,10 +420,13 @@ def t_auto(args, d):
     """Automatic settings (autocfg.h). A settings block saved "on another machine": every setting manual,
     Picasso96 Enabled, a 512 MB fast RAM limit and a 1024x768 display mode (neither fits qemu's 64 MB
     Quadra 800), Paula Maximum. Stage 2 takes the two that do not fit back to Automatic (mask $0A), and
-    the two settings version 5 added (MIDI Clock, Paula Serial) are Automatic in a version 4 block ($3000).
+    the settings versions 5 and 6 added (MIDI Clock, Paula Serial; Display Updates) are Automatic in a version 4
+    block ($3000, $4000).
     The menu shows the resolved entries (Automatic (AGA), (Enabled), (Mac Default), (Maximum)); a manual
     choice (Joystick Options, Layer Enabled, Use), then Optimal Settings and Boot: after the ColdReboot
-    the joystick layer is off again and every setting is automatic"""
+    the joystick layer is off again and every setting is automatic. Then a version 6 block with Display Updates
+    Every Second Frame ([14] bit 16) and every setting manual: stage 2 keeps it manual (mask $0A, the two that
+    do not fit), and the cartridge draws every second frame"""
     hdf = prep_hdf(args, d)
     img = boot_copy(d)
     dm = (1024 << 20) | (768 << 8) | 8
@@ -424,7 +435,7 @@ def t_auto(args, d):
     shot = os.path.join(d, 'p.ppm')
     with Q.Qemu('auto', d, scsi(0, img) + scsi(1, hdf)) as q:
         m = q.wait_log(r'\[s2\] automatic settings ([0-9a-f]{8})', 60)
-        check(m and m.group(1) == '0000300a', 'Not fallen back: memory and display mode (%s)' % (m.group(0) if m else 'no line'))
+        check(m and m.group(1) == '0000700a', 'Not fallen back: memory and display mode (%s)' % (m.group(0) if m else 'no line'))
         check(q.wait_log(r'taking over', 60), 'Not reached: stage 2 countdown')
         q.mouse_button(1)
         check(q.wait_log(r'Early Startup Control', 60), 'Not opened: Early Startup Control')
@@ -458,19 +469,31 @@ def t_auto(args, d):
         m = q.wait_log(r'boot #02', 60, start=start)
         check(m, 'Not rebooted: no second boot')
         m2 = q.wait_log(r'boot settings[^\n]*', 30, start=m.start())
-        check(m2 and 'joystick layer off' in m2.group(0) and 'fast RAM all' in m2.group(0),
+        check(m2 and 'joystick layer off' in m2.group(0) and 'fast RAM all' in m2.group(0) and 'display every frame' in m2.group(0),
               'Not applied: Optimal Settings (%s)' % (m2.group(0) if m2 else 'no settings line'))
         no_bad(q)
     os.remove(img)
-    return 'memory and display mode fell back to Automatic; entries resolved; Optimal Settings applied'
+    img = boot_copy(d)
+    settings_block(img, {2: 3, 3: 0x20000000, 4: 0, 5: 2, 6: 0x5B575658, 7: 0x31524C41, 8: 0x23454EFF, 9: 0,
+                         11: dm, 14: 0x10000, 48: 0, 49: 3}, version=6)
+    with Q.Qemu('auto-v6', os.path.join(d, 'v6'), scsi(0, img) + scsi(1, hdf)) as q:
+        m = q.wait_log(r'\[s2\] automatic settings ([0-9a-f]{8})', 60)
+        check(m and m.group(1) == '0000000a', 'Not kept: Display Updates of a version 6 block (%s)' % (m.group(0) if m else 'no line'))
+        m2 = q.wait_log(r'\[vecs\] boot settings[^\n]*', 60, start=m.end())
+        check(m2 and 'display every second frame' in m2.group(0), 'Not applied: Display Updates Every Second Frame (%s)' % (m2.group(0) if m2 else 'no settings line'))
+        check(q.wait_log(r'SetSwitch on', 120, start=m2.end()), 'Not reached: Workbench drawn every second frame')
+        no_bad(q)
+    os.remove(img)
+    return 'memory and display mode fell back to Automatic; entries resolved; Optimal Settings applied; version 6 block: every second frame'
 
 
 def t_profiles(args, d):
-    """Profiles page (bootmenu.c, docs/bootmenu.md "Profiles"): Joystick Options Layer Enabled, Use; Profiles...,
+    """Profiles page (bootmenu.c, docs/bootmenu.md "Profiles"): Joystick Options Layer Enabled, Use; Hardware Options
+    Display Updates Every Second Frame, Use; Profiles...,
     Save As "game" (profile 1), Save As "gamex" (profile 2), Delete profile 2, Rename profile 1 to
-    "games"; Cancel, Optimal Settings, Boot: the layer is off after the ColdReboot. Then a Mac restart
-    with key 1 held through the stage 2 countdown: profile 1 in effect without the menu (ColdReboot),
-    the layer is on"""
+    "games"; Cancel, Optimal Settings, Boot: the layer is off and every frame drawn after the ColdReboot.
+    Then a Mac restart with key 1 held through the stage 2 countdown: profile 1 in effect without the menu
+    (ColdReboot), the layer is on and every second frame drawn"""
     hdf = prep_hdf(args, d)
     img = boot_copy(d)
     shot = os.path.join(d, 'p.ppm')
@@ -485,6 +508,13 @@ def t_profiles(args, d):
         time.sleep(1)
         check(q.click(24, 173, shot), 'Not clicked: Layer Enabled')
         check(q.click(111, 355, shot), 'Not clicked: Use (Joystick Options)')
+        time.sleep(1)
+        check(q.click(465, 118, shot), 'Not clicked: Hardware Options...')
+        time.sleep(1)
+        for i in range(2):                      # Display Updates: Every Frame, then Every Second Frame
+            check(q.click(195, 244, shot), 'Not clicked: Display Updates')
+            time.sleep(0.5)
+        check(q.click(111, 355, shot), 'Not clicked: Use (Hardware Options)')
         time.sleep(1)
         check(q.click(465, 214, shot), 'Not clicked: Profiles...')
         time.sleep(1)
@@ -522,7 +552,7 @@ def t_profiles(args, d):
         m = q.wait_log(r'boot #02', 60, start=start)
         check(m, 'Not rebooted: no second boot')
         m2 = q.wait_log(r'boot settings[^\n]*', 30, start=m.start())
-        check(m2 and 'joystick layer off' in m2.group(0), 'Not applied: Optimal Settings (%s)' % (m2.group(0) if m2 else 'none'))
+        check(m2 and 'joystick layer off' in m2.group(0) and 'display every frame' in m2.group(0), 'Not applied: Optimal Settings (%s)' % (m2.group(0) if m2 else 'none'))
         check(q.wait_log(r'SetSwitch on', 120, start=m.start()), 'Not reached: Workbench')
         no_bad(q)
     # a Mac restart (a new qemu on the same boot disk; qemu's system_reset aborts in translate.c with
@@ -535,7 +565,7 @@ def t_profiles(args, d):
         m = q.wait_log(r'\[bootmenu\] profile 1: games \(number key\), ColdReboot', 60, start=start)
         check(m, 'Not chosen: profile 1 by its number key')
         m2 = q.wait_log(r'boot settings[^\n]*', 60, start=m.end())
-        check(m2 and 'joystick layer on' in m2.group(0), 'Not applied: profile 1 (%s)' % (m2.group(0) if m2 else 'none'))
+        check(m2 and 'joystick layer on' in m2.group(0) and 'display every second frame' in m2.group(0), 'Not applied: profile 1 (%s)' % (m2.group(0) if m2 else 'none'))
         check('Early Startup Control (mouse button held)' not in q.log()[start:], 'Opened: the menu on a number-key start')
         check(q.wait_log(r'SetSwitch on', 120, start=m2.end()), 'Not reached: Workbench with profile 1')
         no_bad(q)

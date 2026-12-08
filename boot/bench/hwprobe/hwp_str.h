@@ -1706,6 +1706,8 @@ enum {
 	S_DX_ALINE_N, S_DX_ALINE_SITES, S_DX_FN_ALINE, S_SPI_W_ALINE, S_SPI_W_ALINE_IR, S_SP_R_NOSITE,
 	/* G6: the frame CLUT (SPEED's lores screen with a copper gradient) */
 	S_SPM_GRAD,
+	/* G7: Display Updates (diag.h D_RENDER_DIV; SPEED's CPU share with the display changed each frame) */
+	S_SPK_SHARE1, S_SPK_SHARE2,
 	S__COUNT
 };
 extern const char *const str_tab[S__COUNT];

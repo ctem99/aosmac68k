@@ -18,7 +18,7 @@
  * contiguous physical pages merged into chunks, sorted by address (ram_scan).
  * HWINFO (64 longs at $F7F000, format 3): [0] 'AOSH', [1] format, [2] flags (1 loader, 2 both SCC
  * channels), [3..7] framebuffer phys/row/width/height/depth, [8] SCC, [9] VIA1, [10] VIA2, [11] Gestalt
- * 'mach', [12] Gestalt 'ram ', [13] boot count (cartridge), [14] render divisor, [15] CLUT mode,
+ * 'mach', [12] Gestalt 'ram ', [13] boot count (cartridge), [14] render divisor (Display Updates, bootcfg.h), [15] CLUT mode,
  * [16] SCSI ID; [17..21] boot settings (format 3, bootcfg.h: chip set, P96, joystick, fast RAM limit,
  * joystick keys); [22] bit 1 Mac mouse button down at takeover, bit 2 Full Check Mac part written (its
  * AmigaOS part pending); [23] settings block LBA; [24] number of physical RAM chunks n (1..8), [25 + 2k] chunk k start,

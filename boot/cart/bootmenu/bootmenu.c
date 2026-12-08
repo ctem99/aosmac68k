@@ -410,6 +410,9 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define MSG_HW_DISPLAY         "Display Mode"
 #define MSG_HW_MACMODE         "Mac Default"
 #define MSG_HW_DISPLAY_INFO    "(Display Mode: used at the next Mac startup after Save)"
+#define MSG_HW_UPDATES         "Display Updates"
+#define MSG_HW_EVERY           "Every Frame"
+#define MSG_HW_EVERY2          "Every Second Frame"
 #define MSG_JOY_TITLE          "Joystick Options"
 #define MSG_JOY_LAYER          "Layer"
 #define MSG_JOY_LAYOUT         "Layout"
@@ -538,6 +541,7 @@ static BOOL capVideo(VOID), capSerial(VOID);
 #define PROF_CANCEL_ID        108
 #define MAIN_PROF_ID          109     /* Profiles... */
 #define HW_PAULA_ID           110     /* Hardware Options: Paula */
+#define HW_UPDATES_ID         111     /* Hardware Options: Display Updates */
 #define SER_MIDICLK_ID        160     /* Serial Options: MIDI Clock, Paula Serial (160-169) */
 #define SER_PAULA_ID          161
 
@@ -1476,9 +1480,10 @@ struct mm_tab t;
 
 static STRPTR chipLabels[]    = { MSG_HW_ORIGINAL, MSG_HW_ECS, MSG_HW_AGA, NULL };
 static STRPTR chipAuto[5], p96Auto[4], drivesAuto[6], layerAuto[4], layoutAuto[5], consoleAuto[4], baudAuto[14];
-static char   autoText[9][AUTO_TEXT], serAutoText[AUTO_TEXT], midiAutoText[AUTO_TEXT], portAutoText[AUTO_TEXT];
+static char   autoText[10][AUTO_TEXT], serAutoText[AUTO_TEXT], midiAutoText[AUTO_TEXT], portAutoText[AUTO_TEXT];
 static STRPTR paulaLabels[]   = { MSG_DISABLED, MSG_HW_MINIMUM, MSG_HW_STANDARD, MSG_HW_MAXIMUM, NULL };
-static STRPTR paulaAuto[6], midiAuto[6], portAuto[4];
+static STRPTR paulaAuto[6], midiAuto[6], portAuto[4], updAuto[4];
+static STRPTR updLabels[]     = { MSG_HW_EVERY, MSG_HW_EVERY2, NULL };   /* HWINFO[14] render divisor 1, 2 (bootcfg.h) */
 static STRPTR midiLabels[]    = { MSG_SER_NONE, MSG_SER_05MHZ, MSG_SER_1MHZ, MSG_SER_2MHZ, NULL };   /* HWINFO[48] bits 16-19 */
 static STRPTR portLabels[]    = { MSG_SER_MODEM, MSG_SER_PRINTER, NULL };                             /* HWINFO[48] bit 20 */
 static STRPTR enableLabels[]  = { MSG_ENABLED, MSG_DISABLED, NULL };
@@ -1490,7 +1495,7 @@ static STRPTR joyFunctions[11] = { "Up", "Down", "Left", "Right", "Red", "Blue",
 static const UBYTE keysKeypad[11] = { 0x5B, 0x57, 0x56, 0x58, 0x31, 0x52, 0x4C, 0x41, 0x23, 0x45, 0x4E };   /* raw ADB codes */
 static const UBYTE keysCursor[11] = { 0x3E, 0x3D, 0x3B, 0x3C, 0x31, 0x7C, 0x4C, 0x41, 0x23, 0x45, 0x4E };
 
-static struct Gadget *ourGad[5];
+static struct Gadget *ourGad[6];
 static STRPTR         dmLabels[DM_MAX + 3];
 static ULONG          dmModes[DM_MAX + 2];
 static char           dmText[DM_MAX][24];
@@ -1628,7 +1633,7 @@ struct mem_info
 #define MEM_LINES 72
 #define MEM_TIER_MIN 0x00100000
 static BOOL           hwKept;               /* Hardware Options choices kept over Memory Options */
-static ULONG          hwKeep[4];
+static ULONG          hwKeep[5];
 static struct MinList memList;
 static struct Node    memNodes[MEM_LINES];
 static char           memText[MEM_LINES][52];
@@ -2006,6 +2011,19 @@ char  sum[AUTO_TEXT];
                                       GTCY_Active,     hwKept ? hwKeep[2] : dact,
                                       TAG_DONE);
     PutText(gd,MSG_HW_DISPLAY_INFO,0,174,WIDTH,1);
+
+    /* Display Updates: the Amiga display drawn onto the Mac screen every frame or every second frame
+     * (the cartridge's render divisor, HWINFO[14]; analysis/gap-plan.md G7); the program's frames stay 50 Hz */
+    ng.ng_LeftEdge   = 30;
+    ng.ng_TopEdge    = 124;
+    ng.ng_Width      = 330;
+    ng.ng_Flags      = PLACETEXT_ABOVE | NG_HIGHLABEL;
+    ng.ng_GadgetText = MSG_HW_UPDATES;
+    ng.ng_GadgetID   = HW_UPDATES_ID;
+    ourGad[5] = gd->gd_LastAdded = BMCreateGadget(gd,CYCLE_KIND,
+                                      GTCY_Labels,     AutoLabels(updAuto,updLabels,updLabels[0],autoText[9]),
+                                      GTCY_Active,     hwKept ? hwKeep[4] : AutoActive(AUTO_UPDATES,HWINFO[14] == 2 ? 1 : 0),
+                                      TAG_DONE);
     hwKept = FALSE;
 
     DrawBevelBox(&screen->RastPort,20,30,600,123,
@@ -2637,7 +2655,7 @@ LONG  v;
 
 static VOID HwUse(struct GlobalData *gd)
 {
-ULONG c = 0, p = 0, d = 0, a = 0;
+ULONG c = 0, p = 0, d = 0, a = 0, u = 0;
 LONG  v;
 
     GT_GetGadgetAttrs(ourGad[4],window,NULL,GTMX_Active,&a,TAG_DONE);
@@ -2652,6 +2670,9 @@ LONG  v;
         HWINFO[17] = (HWINFO[17] & ~3) | (v + 1);
     if ((v = AutoTake(AUTO_P96,p)) >= 0)
         HWINFO[17] = (HWINFO[17] & ~0x100) | (v ? 0x100 : 0);
+    GT_GetGadgetAttrs(ourGad[5],window,NULL,GTCY_Active,&u,TAG_DONE);
+    if ((v = AutoTake(AUTO_UPDATES,u)) >= 0)
+        HWINFO[14] = v ? 2 : 1;
     HWINFO[17] = (HWINFO[17] & ~0x30000) | 0x20000;
     AutoResolve();
 }
@@ -2664,6 +2685,7 @@ static VOID HwKeep(struct GlobalData *gd)
     GT_GetGadgetAttrs(ourGad[2],window,NULL,GTMX_Active,&hwKeep[1],TAG_DONE);
     GT_GetGadgetAttrs(ourGad[3],window,NULL,GTCY_Active,&hwKeep[2],TAG_DONE);
     GT_GetGadgetAttrs(ourGad[4],window,NULL,GTMX_Active,&hwKeep[3],TAG_DONE);
+    GT_GetGadgetAttrs(ourGad[5],window,NULL,GTCY_Active,&hwKeep[4],TAG_DONE);
     hwKept = TRUE;
 }
 
@@ -3000,7 +3022,7 @@ LONG  l;
     AutoResolve();
 }
 
-/* the settings in effect as a settings block (bootcfg.h, version 4): the settings block and profiles */
+/* the settings in effect as a settings block (bootcfg.h, version 6): the settings block and profiles */
 static BOOL BuildSettings(struct GlobalData *gd, ULONG *b)
 {
 #ifdef RELEASE
@@ -3015,8 +3037,8 @@ struct PickRec   *pr;
         return FALSE;
     pr = PickRecord(gd);                     /* the file pickers' search choices (read first) */
     memset(b,0,512);
-    b[0] = 0x414F5343;                     /* 'AOSC', version 5 (bootcfg.h) */
-    b[1] = 5;
+    b[0] = 0x414F5343;                     /* 'AOSC', version 6 (bootcfg.h) */
+    b[1] = 6;
     b[2] = hwChip() + 1;
     l    = HWINFO[18];                     /* bootcfg.h: 0 all, 1 8 MB, 2 chip only, else the limit in bytes */
     b[3] = l == 0xFFFFFFFF ? 0 : l == 0 ? 2 : l == 0x00800000 ? 1 : l;
@@ -3032,11 +3054,12 @@ struct PickRec   *pr;
         s2 += b[i];
     b[13] = ~s2;
     b[14] = (((HWINFO[17] >> 20) & 7) << 4) | ((HWINFO[17] >> 24) & 0xF) | ((hwxValid() ? HWX[6] & 7 : 0) << 8)
-          | ((HWINFO[17] >> 29) & 7) << 13;    /* machine settings: floppy drives, CPU Options, chip RAM size */
+          | ((HWINFO[17] >> 29) & 7) << 13     /* machine settings: floppy drives, CPU Options, chip RAM size, */
+          | (HWINFO[14] == 2 ? 0x10000 : 0);   /* Display Updates (version 6) */
     for (s2 = 0, i = 0; i < 15; i++)
         s2 += b[i];
     b[15] = ~s2;
-    b[48] = AutoMask();                      /* versions 4 and 5: automatic mask, Paula level (autocfg.h) */
+    b[48] = AutoMask();                      /* versions 4 to 6: automatic mask, Paula level (autocfg.h) */
     b[49] = hwxValid() ? HWX[3] : PAULA_MINIMUM;
     b[50] = ~(b[48] + b[49]);
     CopyMem((APTR)tag,(UBYTE *)b + 64,sizeof(tag));
@@ -3065,7 +3088,7 @@ LONG   err = -1;
 }
 
 /* aosmac68k: profiles (docs/bootmenu.md "Profiles"). Up to 8 named full configurations per disk, each a
- * settings block (bootcfg.h, version 4) with its name at byte 128, profile n at the settings
+ * settings block (bootcfg.h, version 4 to 6) with its name at byte 128, profile n at the settings
  * block's LBA - 2 - n; "Automatic" is built in (every setting automatic) and cannot be renamed or
  * deleted. Set As Default writes the profile into the settings block ([51] = n). A number key 1-8
  * held at startup chooses a profile without the menu (ProfileKey). */
@@ -3080,7 +3103,7 @@ static char         profText[PROF_N + 1][56];
 static struct Gadget *profGad[6];           /* list, name, Save As, Rename, Delete, Set As Default */
 
 static ULONG ProfLba(ULONG n) { return HWINFO[23] - BMOD_TABLE - n; }
-static BOOL  ProfValid(const ULONG *b) { return b[0] == 0x414F5343 && b[1] >= 4 && b[1] <= 5 && b[50] == ~(b[48] + b[49]); }
+static BOOL  ProfValid(const ULONG *b) { return b[0] == 0x414F5343 && b[1] >= 4 && b[1] <= 6 && b[50] == ~(b[48] + b[49]); }
 
 /* a profile's RAM layout settings: chip RAM size, Picasso96 memory, 24-bit addressing (boot/memmap.h) */
 static VOID __attribute__((noinline)) ProfLayout(const ULONG *b)
@@ -3105,6 +3128,11 @@ static VOID ProfileApply(const ULONG *b, ULONG n)
         HWX[2] = b[48];
         HWX[3] = b[49] < PAULA_LEVELS ? b[49] : PAULA_MINIMUM;
         HWX[6] = ((b[14] >> 8) & 7) <= 4 ? (b[14] >> 8) & 7 : 0;   /* CPU Caches */
+        HWINFO[14] = b[1] >= 6 && (b[14] & 0x10000) ? 2 : 1;       /* Display Updates */
+        if (b[1] < 5)
+            HWX[2] |= AUTO_MIDICLK | AUTO_PAULASER;               /* settings a version does not hold: Automatic */
+        if (b[1] < 6)
+            HWX[2] |= AUTO_UPDATES;                               /* (as stage 2's cfg_load) */
         ProfLayout(b);
         HWX[2] = auto_fit((const volatile unsigned int *)Caps(),HWX[2],(volatile unsigned int *)HWINFO,(volatile unsigned int *)HWX);
     }

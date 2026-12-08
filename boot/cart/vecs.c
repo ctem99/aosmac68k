@@ -103,14 +103,14 @@ volatile u32 frames_c, ticks_c;
 /* Real-Mac handoff block written by the boot loader (boot/stage2.c) at $F7F000, in cart space that
  * exec neither scans for code nor allocates. Absent on the qemu -kernel bench (RAM there is zero).
  * Layout (stage2.c header): [1] format, [3..7] framebuffer, [8..10] SCC/VIA1/VIA2, [12] RAM size,
- * [13] boot count, [14] render divisor, [15] CLUT mode, [16] SCSI ID, [24] RAM chunk count,
+ * [13] boot count, [14] render divisor (Display Updates: 1 every frame, 2 every second frame), [15] CLUT mode, [16] SCSI ID, [24] RAM chunk count,
  * [25..40] chunks; format 3 adds the boot settings (Early Startup Control, bootcfg.h): [17] chip set /
  * P96 / joystick flags, [18] fast RAM limit, [19..21] joystick keys, [22] bit 1 Mac mouse button
  * down at takeover, [23] settings block LBA; [48..55] serial (serial.device); [63] cart_state. */
 #define HWINFO ((volatile u32 *)0x00F7F000)
 #define HW_MAGIC 0x414F5348          /* 'AOSH' */
 static int have_hw, dual_scc, clut_mode, cons_off;
-static u32 render_div = 1;
+static u32 render_div = 1;           /* a render every render_div frames (HWINFO[14]; diag.h D_RENDER_DIV) */
 static u32 fast_limit = 0xFFFFFFFF;  /* bytes of fast RAM add_fast_ram may add (boot settings) */
 static int rtg_off;                  /* boot settings: P96 Mac.card off (RTGINFO stays without magic) */
 
@@ -1625,6 +1625,7 @@ static COLD void boot_settings(void)
 	puts_(", fast RAM "); if (fast_limit == 0xFFFFFFFF) puts_("all"); else { dec_(fast_limit >> 10); puts_(" KB max"); }
 	puts_(rtg_off ? ", P96 Mac.card off" : ", P96 Mac.card on"); puts_(", joystick layer ");
 	puts_(joy_on ? "on" : "off"); puts_(", layout "); puts_(joy_layout == 2 ? "CD32" : joy_layout == 1 ? "2 Buttons" : "1 Button");
+	puts_(render_div == 2 ? ", display every second frame" : ", display every frame");
 	/* Paula level (HWX, autocfg.h), handed over by stage 2 and set by the Early Startup Control */
 	{
 		static const char *const pl_name[4] = { "Disabled", "Minimum", "Standard", "Maximum" };
@@ -1640,7 +1641,7 @@ COLD void vecs_init(void)
 	u32 i;
 	if (have_hw) {
 		fb = HWINFO[3]; fbrow = HWINFO[4]; fbw = HWINFO[5]; fbh = HWINFO[6]; fbdepth = HWINFO[7];
-		render_div = HWINFO[14] ? HWINFO[14] : 1; clut_mode = (int)HWINFO[15];
+		render_div = HWINFO[14] == 2 ? 2 : 1; clut_mode = (int)HWINFO[15];   /* Display Updates (bootcfg.h) */
 		ram_size = HWINFO[12];
 		if (HWINFO[24] >= 1 && HWINFO[24] <= MAXCK)
 			for (i = 0; i < HWINFO[24]; i++) ck_add(HWINFO[25 + 2 * i], HWINFO[26 + 2 * i]);
