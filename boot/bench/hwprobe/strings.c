@@ -1961,6 +1961,9 @@ const char *const str_tab[S__COUNT] = {
 	[S_DX_LOOP_TEST] = "Fault loop test address",
 	[S_DX_FLUSH_ALL] = "Flush all (PFLUSHA in the trap paths)",
 	[S_SPK_FLALL] = "PFLUSHA in every path",
+	[S_DX_MBIT_SELF] = "M bit self-check (1 right, 2 no M after a read then a write, 3 M after a read)",
+	[S_DX_FN_MOD_PAGES] = "Modified-page collector function",
+	[S_SPK_MSCAN] = "M-bit scan per frame", [S_SPK_MSCANW] = "M-bit scan per frame, every page written",
 	[S_D5_NOCON] = "No interactive console to confirm from: shown for %u s, then the previous timing back; frame period %u us (%q Hz)\n",
 };
 
@@ -2152,6 +2155,7 @@ const unsigned short dx_label[D_COUNT] = {
 	[D_LOWFAULTS] = S_DX_LOWFAULTS, [D_IRQ_UNEXP] = S_DX_IRQ_UNEXP, [D_VBR_AMIGA] = S_DX_VBR_AMIGA,
 	[D_FIX_TEA] = S_DX_FIX_TEA, [D_FAULT_LOOPS] = S_DX_FAULT_LOOPS, [D_LOOP_TEST] = S_DX_LOOP_TEST,
 	[D_FLUSH_ALL] = S_DX_FLUSH_ALL,
+	[D_MBIT_SELF] = S_DX_MBIT_SELF, [D_FN_MOD_PAGES] = S_DX_FN_MOD_PAGES,
 };
 
 /* custom register names by offset / 2 (hardware/custom.h) */

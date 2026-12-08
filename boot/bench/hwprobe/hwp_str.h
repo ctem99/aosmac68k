@@ -1694,6 +1694,8 @@ enum {
 	S_DX_FAULT_LOOPS, S_DX_LOOP_TEST,
 	/* G2: warm ATC (diag.h D_FLUSH_ALL; SPEED's trapped writes and VBR 0 reads again with it set) */
 	S_DX_FLUSH_ALL, S_SPK_FLALL,
+	/* G3a: M bits (diag.h D_MBIT_SELF, D_FN_MOD_PAGES; SPEED's M-bit scan of the lores screen) */
+	S_DX_MBIT_SELF, S_DX_FN_MOD_PAGES, S_SPK_MSCAN, S_SPK_MSCANW,
 	S__COUNT
 };
 extern const char *const str_tab[S__COUNT];

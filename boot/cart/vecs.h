@@ -83,6 +83,9 @@ void vbr_low_enter(void);
 extern volatile u32 *vbr_low_w;
 void custom_rmode(int on);                       /* chip.c: custom-page reads trapped too (VBR 0) */
 void low_open(void);                             /* chip.c: page 0 writable (the program's own memory) */
+u32 chip_mod_pages(u32 lo, u32 hi, u32 *bm);     /* chip.c: pages of [lo, hi) written since the last call (M bits) */
+extern u32 mbit_self;                            /* chip.c: M bit self-check at the start, 1 right */
+void crash_super(void (*fn)(void));              /* crash.c: fn in supervisor mode at IPL 7 (exec Supervisor) */
 extern u8 vbr_virt0;                             /* vbr.c: a program runs on the virtual VBR 0 (WHDLoad) */
 extern volatile u32 *vbr_os;
 int vbr_whd_enter(u32 anchor);                   /* vbr.c: WHDLoad's MOVEC VBR rerouted, VBR 0 virtual */

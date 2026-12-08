@@ -33,10 +33,17 @@
  * into page 0 (vectors 252-255) and TAS there, a long written at $DFEFFE (its first half in the cells' alias page,
  * the second in the custom page: on a 68040 an MA fault); on VBR 0 TAS on the custom page (invalid there, a locked
  * read), and at IPL 6 (no level 6 handler reads ICR) MOVEM.W from CIA-B ICR after a timer B one-shot: TB seen, gone
- * at the next read. Cells and vectors get their values back. Last, at task level: SERPER written, then 50 frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
+ * at the next read. Cells and vectors get their values back. Then the M bit in user mode (analysis/gap-plan.md G3a;
+ * [PIT] M5, qemu issue 3486): a chip RAM page of its own; the extension's collector (cart/chip.c chip_mod_pages,
+ * found in the diagnostic table, diag.h D_FN_MOD_PAGES, called in supervisor mode through Supervisor()) clears the
+ * page's M and flushes it, then in user mode a read of the page (the ATC entry made by a read) and the collector again:
+ * M must be clear; the same with a write of the value read right after the read: M must be set. 16 times each (an
+ * interrupt that flushes the ATC between the read and the write would hide a wrong result once, not 16 times). With
+ * it the result of the extension's own check at the start (diag.h D_MBIT_SELF). Last, at task level: SERPER written, then 50 frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
  * (vecs.c vecs_service1 at VBR 0). Result on the debug console (RTGINFO[8]). Built by "make
  * traptest", position independent, one hunk. */
 typedef unsigned int u32;
+#include "../cart/diag.h"
 #define RTGINFO ((volatile u32 *)0x00F7F100)
 static void say(const char *s) { if (RTGINFO[8]) ((void (*)(const char *))RTGINFO[8])(s); }
 
@@ -404,6 +411,86 @@ __asm__(
 "p1_buf:	.space	64\n"
 "	.text\n");
 
+/* a cell of the extension's diagnostic table (diag.h): its address, 0 when absent */
+static u32 dx_addr(unsigned id)
+{
+	const struct dx_tab *t = (const struct dx_tab *)RTGINFO[DX_SLOT];
+	u32 p, i;
+	if (!t || t->magic != DX_MAGIC) return 0;
+	for (p = 0; p < t->nparts && p < 8; p++)
+		for (i = 0; i < t->part[p].n; i++) if (t->part[p].ent[i].id == id) return t->part[p].ent[i].addr;
+	return 0;
+}
+
+u32 supcall(void);                      /* sc_arg[0](sc_arg[1], sc_arg[2], sc_arg[3]) in supervisor mode, its result */
+u32 rdwr(volatile u32 *p, u32 wr);      /* a long read at p, and with wr the value written back by the next instruction */
+__asm__(
+"	.globl	supcall\n"
+"supcall:\n"
+"	movem.l	%d2-%d7/%a2-%a6, -(%sp)\n"
+"	move.l	4.w, %a6\n"
+"	lea	1f(%pc), %a5\n"
+"	jsr	-30(%a6)\n"
+"	movem.l	(%sp)+, %d2-%d7/%a2-%a6\n"
+"	rts\n"
+"1:	lea	sc_arg(%pc), %a0\n"
+"	move.l	12(%a0), -(%sp)\n"
+"	move.l	8(%a0), -(%sp)\n"
+"	move.l	4(%a0), -(%sp)\n"
+"	move.l	(%a0), %a1\n"
+"	jsr	(%a1)\n"
+"	lea	12(%sp), %sp\n"
+"	rte\n"
+"	.globl	rdwr\n"
+"rdwr:	move.l	4(%sp), %a0\n"
+"	tst.l	8(%sp)\n"
+"	bne.s	2f\n"
+"	move.l	(%a0), %d0\n"
+"	rts\n"
+"2:	move.l	(%a0), %d0\n"
+"	move.l	%d0, (%a0)\n"
+"	rts\n"
+"	.data\n"
+"	.even\n"
+"sc_arg:	.long	0, 0, 0, 0\n"
+"	.text\n");
+extern volatile u32 sc_arg[4];
+
+/* exec AllocMem (LVO -198) and FreeMem (-210) */
+static u32 alloc_mem(u32 size, u32 req)
+{
+	register u32 d0 __asm__("d0") = size, d1 __asm__("d1") = req;
+	register u32 a6 __asm__("a6") = *(volatile u32 *)4;
+	__asm__ volatile("jsr -198(%%a6)" : "+d"(d0), "+d"(d1) : "a"(a6) : "a0", "a1", "memory", "cc");
+	return d0;
+}
+static void free_mem(u32 mem, u32 size)
+{
+	register u32 d0 __asm__("d0") = size;
+	register u32 a1 __asm__("a1") = mem;
+	register u32 a6 __asm__("a6") = *(volatile u32 *)4;
+	__asm__ volatile("jsr -210(%%a6)" : "+d"(d0), "+a"(a1) : "a"(a6) : "d1", "a0", "memory", "cc");
+}
+
+/* the M bit in user mode: counts of M found set by the collector after a read alone (low half) and after a read with
+ * a write right behind it (high half), MB_N times each; ~0 when the collector or the memory is missing */
+#define MB_N 16
+static u32 mbit_user(void)
+{
+	u32 fn = dx_addr(D_FN_MOD_PAGES), mem, pg, k, wr, set[2] = { 0, 0 };
+	if (!fn || !(mem = alloc_mem(8192, 2))) return ~0u;          /* MEMF_CHIP */
+	pg = (mem + 0xFFF) & ~0xFFFu;                                  /* a page wholly inside the block */
+	for (wr = 0; wr < 2; wr++)
+		for (k = 0; k < MB_N; k++) {
+			sc_arg[0] = fn; sc_arg[1] = pg; sc_arg[2] = pg + 0x1000; sc_arg[3] = 0;
+			(void)supcall();                                      /* M cleared, the page flushed */
+			(void)rdwr((volatile u32 *)(pg + 64 * k), wr);
+			if (supcall()) set[wr]++;
+		}
+	free_mem(mem, 8192);
+	return set[1] << 16 | set[0];
+}
+
 static void hx(char *p, u32 v, int n) { while (n--) { p[n] = "0123456789ABCDEF"[v & 15]; v >>= 4; } }
 
 int _start(void) __attribute__((section(".text.entry")));    /* offset 0: the load file's entry (mkhunk.py) */
@@ -445,6 +532,18 @@ int _start(void)
 		r = p1a();
 		for (p = p1; *p; p++) if (*p == '?') { *p = (r & 1) ? 'y' : 'n'; r >>= 1; }
 		say(p1);
+	}
+	{
+		static char mb[] = "[traptest] M bit at the start: ?; in user mode set after a read ?? of 16, after a read then a write ?? of 16\n";
+		u32 a = dx_addr(D_MBIT_SELF);
+		mb[31] = a ? (char)('0' + (*(volatile u32 *)a & 7)) : '-';
+		r = mbit_user();
+		if (r == ~0u) say("[traptest] M bit in user mode: no collector in the diagnostic table or no chip memory\n");
+		else {
+			mb[64] = (char)('0' + (r & 0xFFFF) / 10); mb[65] = (char)('0' + (r & 0xFFFF) % 10);
+			mb[100] = (char)('0' + (r >> 16) / 10); mb[101] = (char)('0' + (r >> 16) % 10);
+			say(mb);
+		}
 	}
 	/* Paula's serial port taken by a SERPER write (9600 baud) on the console's channel, whose Tx
 	 * buffer emptied before the Tx interrupt was enabled; the console's next byte on channel B (Mac
