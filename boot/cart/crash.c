@@ -44,6 +44,12 @@
 #define C_SSW      ", SSW "
 #define C_LOOP     "Fault loop: the same access fault "
 #define C_LOOP2    " times in a row without its instruction completing; given up by the Kickstart extension"
+#define C_ISTK     "Interrupt stack overflow: the canary at the bottom of the Kickstart extension's interrupt stack ("
+#define C_ISTK2    ", 64 bytes) overwritten"
+#define C_ISTK3    "Found by the VIA1 tick at PC "
+#define C_ISTK4    "; deepest use "
+#define C_ISTK5    " of 16384 bytes; the bytes below the stack were written over (vbr.c)"
+#define C_NOREGS   "Not recorded: registers (the overflow is found by the tick, not at an instruction)"
 #define C_ALERT    "Alert: "
 #define C_DEADEND  " (dead end)"
 #define C_FROM     " from "
@@ -117,7 +123,7 @@ static u32 last_vec, last_tick, boot_now;
 /* chip.c acc_fault_c: a fault loop given up (crash_loop_n faults in a row), its frame passed on to the old vector
  * with this PC; recorded whoever handles the access fault (vecs.c exc_report), once per 2 s for the same PC */
 u32 crash_loop_pc, crash_loop_n;
-static u32 rec_loop, loop_last_pc, loop_last_tick;
+static u32 rec_loop, loop_last_pc, loop_last_tick, rec_deep;
 
 /* ---- text and dump builders ---- */
 static void ps(const char *s) { while (*s && R->tn < RPT_SLOT_BYTES - 128) R->text[R->tn++] = *s++; }
@@ -275,6 +281,13 @@ static void build(int kind, u32 frame, u32 vec, u32 alert, u32 caller)
 		sp = (sr & 0x2000) ? ssp : rd_usp();
 		regs[15] = sp;
 		drec(0x4652414D, frame, fsz[fmt] ? fsz[fmt] : 8, 1);   /* 'FRAM' */
+	} else if (kind == 3) {                                   /* crash_istack: caller = the tick's PC, alert = istack */
+		__asm__ volatile("move.w %%sr, %0" : "=d"(sr));
+		ps(C_ISTK); ph(alert, 8); ps(C_ISTK2); nl();
+		ps(C_ISTK3); ph(caller, 8); ps(C_ISTK4); pd(rec_deep); ps(C_ISTK5); nl();
+		ssp = 0;
+		sp = alert - 128;                                      /* the Stack part: 128 bytes below it, then the canary */
+		regs[15] = sp;
 	} else {
 		__asm__ volatile("move.w %%sr, %0" : "=d"(sr));
 		ps(C_ALERT); ph(alert, 8); if (alert & 0x80000000) ps(C_DEADEND); ps(C_FROM); ph(caller, 8); nl();
@@ -299,14 +312,15 @@ static void build(int kind, u32 frame, u32 vec, u32 alert, u32 caller)
 	if (eb) { ps(C_NEST); psd((signed char)B8(eb + 0x126)); ps(C_FORBID); psd((signed char)B8(eb + 0x127)); nl(); }
 	nl();
 	head_(C_H_REGS);
-	for (i = 0; i < 16; i++) {
+	if (kind == 3) line(C_NOREGS);
+	else for (i = 0; i < 16; i++) {
 		static const char rn[] = "D0D1D2D3D4D5D6D7A0A1A2A3A4A5A6A7";
 		pc(rn[2 * i]); pc(rn[2 * i + 1]); pc(' '); ph(regs[i], 8); pc(i % 8 == 7 ? '\r' : ' ');
 	}
 	ps(C_USP); ph(rd_usp(), 8); ps(C_SSP); ph(ssp, 8); nl();
 	{ u32 h[8]; h[0] = 0; h[1] = (u32)kind; h[2] = kind == 1 ? vec : alert; h[3] = pc_; h[4] = sr; h[5] = boot_now; h[6] = frames_c; h[7] = task;
 	  drec(0x48454144, (u32)h, 32, 0); }                         /* 'HEAD' (entry number set at write) */
-	drec(0x52454753, (u32)regs, 64, 0);                           /* 'REGS' */
+	if (kind != 3) drec(0x52454753, (u32)regs, 64, 0);            /* 'REGS' */
 	nl();
 	segment(eb, task, pc_);
 	nl();
@@ -333,7 +347,12 @@ static void build(int kind, u32 frame, u32 vec, u32 alert, u32 caller)
 		for (; k < p; k++) { char c = (char)blog_buf[k & (BLOG_SIZE - 1)]; pc(c == '\n' ? '\r' : c); }
 		if (n && blog_buf[(p - 1) & (BLOG_SIZE - 1)] != '\n') nl();
 		n = p < 2048 ? p : 2048;
-		{ static u8 tail[2048]; for (k = 0; k < n; k++) tail[k] = blog_buf[(p - n + k) & (BLOG_SIZE - 1)]; drec(0x424C4F47, (u32)tail, n, 0); }   /* 'BLOG' */
+		if (R->dn + 8 + ((n + 3) & ~3u) <= RPT_SLOT_BYTES) {    /* 'BLOG': drec's layout, read from the ring */
+			u8 *d = R->dump + R->dn;
+			*(u32 *)d = 0x424C4F47; *(u32 *)(d + 4) = n;
+			for (k = 0; k < ((n + 3) & ~3u); k++) d[8 + k] = k < n ? blog_buf[(p - n + k) & (BLOG_SIZE - 1)] : 0;
+			R->dn += 8 + ((n + 3) & ~3u);
+		}
 	}
 #endif
 	nl();
@@ -444,6 +463,27 @@ void crash_exc(u32 frame, u32 vec)
 	else {
 		puts_(loop ? "[crash] fault loop recorded\n" : "[crash] exception recorded\n");
 		rec_loop = loop; build(1, frame, vec, 0, 0); rec_loop = 0;
+		try_write(0);
+	}
+	busy = 0;
+	__asm__ volatile("move.w %0, %%sr" :: "d"(osr) : "memory");
+}
+
+/* the VIA1 tick (vbr.c istack_check, IPL 6): the canary at the bottom of the interrupt stack lo found overwritten,
+ * with the tick's interrupted PC and the deepest use in bytes; once per 2 s */
+void crash_istack(u32 pc_, u32 lo, u32 deep)
+{
+	static u32 said, said_tick;
+	u16 osr;
+	if (busy || (said && frames_c - said_tick < 100)) return;
+	said = 1; said_tick = frames_c;
+	__asm__ volatile("move.w %%sr, %0\n\tori.w #0x0700, %%sr" : "=d"(osr) :: "memory");
+	busy = 1;
+	boot_now = boot_count();
+	if (R->magic == REC_PENDING) R->dropped++;
+	else {
+		puts_("[crash] interrupt stack overflow recorded\n");
+		rec_deep = deep; build(3, 0, 0, lo, pc_);
 		try_write(0);
 	}
 	busy = 0;

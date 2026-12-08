@@ -110,6 +110,10 @@ enum dx_id {
 	D_RND_BAND, D_RND_MPAGES, D_RND_MLINES,
 	/* vecs.c: frame reuse for scrolling (cart/vecs.c "Scrolling", scr_move): renders whose rows were reused, rows moved */
 	D_RND_SCROLL, D_RND_SCRROWS,
+	/* vbr.c: the interrupt stack (analysis/gap-plan.md P6): its address (IST_SIZE bytes, the lowest 64 the canary),
+	 * its deepest use in bytes (from its fill pattern), the overflows found (canary overwritten); development builds:
+	 * the entries of each ISTACKM slot (cart.S: l6_sp, acc_sp, trace_sp, scc_sp) that found it in use */
+	D_ISTACK, D_ISTACK_DEEP, D_ISTACK_OVER, D_ISTACKM_REENT,
 	D_COUNT
 };
 

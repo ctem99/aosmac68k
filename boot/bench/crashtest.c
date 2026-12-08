@@ -7,6 +7,9 @@
  *     extension's fault loop test cell (cart/diag.h D_LOOP_TEST, found through the diagnostic table at RTGINFO[15];
  *     development builds): the access fault is taken doing nothing and comes back, the fault-loop guard (cart/chip.c
  *     acc_fault_c) gives it up to exec, and the report, with its "Fault loop" line, is written at once;
+ *  1c. this process writes over the lowest long of the canary at the bottom of the extension's interrupt stack
+ *     (cart/diag.h D_ISTACK): the VIA1 tick finds it as it would an overflow (cart/vbr.c istack_check), sets it
+ *     again, and the crash capture records an "Interrupt stack overflow" entry, written at once;
  *  2. a child process obtains macscsi.device's semaphore (device base + 34, cart/scsi.c struct dev)
  *     and divides by zero (vector 5): the bus stays held, so the report waits and is written by the
  *     VIA1 tick after 10 s;
@@ -80,6 +83,14 @@ static void child_loop(void)
 	__asm__ volatile("move.w %%d0, 0x00DFF1FE" ::: "memory");
 }
 
+static void istack_canary(void)
+{
+	volatile u32 *c = dx_cell(D_ISTACK);
+	if (!c) { say("[crashtest] istack: no interrupt stack in the diagnostic table\n"); return; }
+	say("[crashtest] istack: the canary written over\n");
+	*c = 0;
+}
+
 static void child_hold(void)
 {
 	u32 sys = *(volatile u32 *)4, dev;
@@ -111,6 +122,9 @@ int _start(void)
 	call(dos, -198, 0, 150, 0, 0);
 	say("[crashtest] step 1b\n");
 	spawn(dos, child_loop, "crashtest loop");
+	call(dos, -198, 0, 150, 0, 0);
+	say("[crashtest] step 1c\n");
+	istack_canary();
 	call(dos, -198, 0, 150, 0, 0);
 	say("[crashtest] step 2\n");
 	spawn(dos, child_hold, "crashtest child 2");

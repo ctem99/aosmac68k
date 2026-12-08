@@ -55,7 +55,7 @@ volatile u32 *vbr_amiga = 0;            /* the Amiga table */
 u32 vbr_init_tab[256];                  /* the Amiga table's handlers at start, then at adoption */
 u32 vbr_exec_tab[256];                  /* the Amiga table's handlers at start (exec's) */
 u32 vbr_fault_c;
-u32 istack[16384 / 4] __attribute__((aligned(16)));   /* the handlers' own stack (cart.S ISTACK) */
+u32 istack[IST_SIZE / 4] __attribute__((aligned(16)));   /* the handlers' own stack (cart.S ISTACK) */
 extern u8 vbr_stubs[];                  /* cart.S: 10 bytes per slot */
 
 static u32 stub(int n) { return (u32)vbr_stubs + 10 * (u32)n; }
@@ -251,6 +251,56 @@ void vbr_init(void)
 }
 
 void vbr_set(int n, u32 handler) { vbr_w[n] = handler; }
+
+/* Interrupt stack checks (analysis/pitfalls.md 4.5; docs/cartridge.md "Interrupt stack"). istack is filled
+ * with IST_FILL at every cold start (vecs_early), before a handler runs on it. Its lowest IST_CANARY longs are
+ * the canary: every 256th VIA1 tick (vecs_service1, 65 ms) compares the highest and the lowest of them, and
+ * istack_check runs when one differs and at every 4096th tick (about 1 s). istack_check compares all of them; a changed canary is an
+ * overflow, which has written over the data below istack (vbr.c's tables): counted (ist_over_c), logged, the
+ * crash capture records it (crash.c crash_istack) and the canary is set again, so that the next one shows. The
+ * deepest use (ist_deep, bytes) reaches from the top of istack down to the lowest long that no longer holds the
+ * pattern, found from the last one down, a window of IST_WIN longs (1 KB) at a time: a scan of the whole 16 KB
+ * every second cost the Paula mixer and renderer values of the speed set up to 13 %. A part of a frame that
+ * stays unwritten (a local array) longer than the window can hide what lies below it. No MMU guard page below: a fault while the CPU stacks an exception frame is a double
+ * bus fault and halts the 68040 until reset (M68040 UM 7.6.3), with no record. Development builds also report
+ * the ISTACKM slots entered while in use (cart.S ist_reent). */
+#define IST_WIN 256
+u32 ist_deep, ist_over_c;
+void istack_fill(void)
+{
+	u32 i;
+	for (i = 0; i < IST_SIZE / 4; i++) istack[i] = IST_FILL;
+}
+void istack_check(u32 pc)
+{
+	u32 i, over = 0;
+	u32 m = (IST_SIZE - ist_deep) / 4, lo;
+	for (i = 0; i < IST_CANARY; i++) if (istack[i] != IST_FILL) over = 1;
+	while (m) {                          /* the deepest use: down from the last mark, IST_WIN longs at a time */
+		lo = m > IST_WIN ? m - IST_WIN : 0;
+		for (i = lo; i < m && istack[i] == IST_FILL; i++) ;
+		if (i == m) break;               /* the window below the mark still holds the pattern */
+		m = i;                           /* the lowest long in it that does not */
+	}
+	ist_deep = IST_SIZE - 4 * m;
+	if (over) {
+		ist_over_c++;
+		puts_("[istack] overflow: the canary at $"); hex((u32)istack, 8); puts_(" overwritten, pc $"); hex(pc, 8); puts_("\n");
+		crash_istack(pc, (u32)istack, ist_deep);
+		for (i = 0; i < IST_CANARY; i++) istack[i] = IST_FILL;
+	}
+#ifndef RELEASE
+	{
+		static u32 said;
+		u32 n = ist_reent[0] + ist_reent[1] + ist_reent[2] + ist_reent[3];
+		if (n != said) {
+			said = n;
+			puts_("[istack] ISTACKM slot entered while in use: l6 "); hex(ist_reent[0], 4); puts_(" acc "); hex(ist_reent[1], 4);
+			puts_(" trace "); hex(ist_reent[2], 4); puts_(" scc "); hex(ist_reent[3], 4); puts_("\n");
+		}
+	}
+#endif
+}
 
 /* a long v written by a program into slot n of vbr_tab (the slot holds the cartridge's value again) */
 void vbr_wrote(int n, u32 v)

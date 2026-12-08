@@ -686,7 +686,11 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 		static u32 hb_frame;
 		if (frames_c - hb_frame >= 250) { hb_frame = frames_c; heartbeat(pc, (u32)ipl); }   /* every 5 s (50 Hz) */
 	}
-	if (!(ticks_c & 255)) crash_tick();  /* crash.c: a crash report waiting for the SCSI bus (every 256th tick) */
+	if (!(ticks_c & 255)) {
+		crash_tick();                    /* crash.c: a crash report waiting for the SCSI bus (every 256th tick) */
+		if (istack[IST_CANARY - 1] != IST_FILL || istack[0] != IST_FILL || !(ticks_c & 4095))
+			istack_check(pc);            /* vbr.c: the interrupt stack's canary (65 ms) and deepest use (1 s) */
+	}
 	icr_track(&CIAA(0xD), &mask_a, lastw_a);
 	icr_track(&CIAB(0xD), &mask_b, lastw_b);
 	/* A delivered flag is dropped once the ICR read stub reports it consumed (icr_taken_*), or after
@@ -1129,6 +1133,7 @@ COLD void vecs_early(void)
 	if (MREC->magic == MM_MAGIC) mmu_boot(MREC->boot_root);
 	__asm__ volatile("cpusha %%bc\n\tmoveq #0, %%d0\n\tmovec %%d0, %%vbr" ::: "d0", "memory");
 	cart_state();
+	istack_fill();                   /* vbr.c: the interrupt stack's pattern and canary, before a handler uses it */
 	if (HWINFO[0] == HW_MAGIC) {     /* real Mac: the loader set up the SCC (9600 8N1, both ports) */
 		have_hw = 1;
 		cons_off = (HWINFO[48] & 3) == 1;
@@ -1311,6 +1316,8 @@ static void heartbeat(u32 pc, u32 ipl)
 	if (rdfaults_c) { puts_(" rd "); hex(rdfaults_c, 6); }
 	if (ciardfaults_c) { puts_(" ciard "); hex(ciardfaults_c, 6); }
 	if (super_probe_c) { puts_(" mmuprobe "); hex(super_probe_c, 2); }
+	puts_(" is "); hex(ist_deep, 4);     /* vbr.c: the interrupt stack's deepest use, bytes */
+	if (ist_over_c) { puts_(" isover "); hex(ist_over_c, 2); }
 	{ u32 cacr; __asm__ volatile("movec %%cacr, %0" : "=d"(cacr)); puts_(" cacr "); hex(cacr, 8); }   /* tick: supervisor */
 	puts_(" adb "); hex(adb_sr_c, 6); puts_("/"); hex(adb_replies_c, 4); puts_(" st "); hex(adb_last_status, 2); hex(adb_last_state, 1);
 	puts_(" keys "); hex(adb_keys_c, 4); puts_(" mouse "); hex(adb_mouse_c, 4); puts_(" btn "); hex(adb_btn_c, 3);
@@ -3189,6 +3196,10 @@ static const struct dx_ent dx_vecs[] = {
 	DX_V(D_SCC_BASE, scc, DG_SYS), DX_V(D_RAM_SIZE, ram_size, DG_SYS), DX_V(D_FAST_LIMIT, fast_limit, DG_SYS),
 	DX_V(D_EXC_COUNT, exc_count, DG_SYS), DX_A(D_MACIRQ, macirq_count, DG_SYS), DX_V(D_L5, l5_c, DG_SYS),
 	DX_A(D_IRQ_UNEXP, irq_unexp, DG_SYS), DX_V(D_VBR_AMIGA, vbr_amiga, DG_SYS),
+	DX_P(D_ISTACK, istack, DG_SYS), DX_V(D_ISTACK_DEEP, ist_deep, DG_SYS), DX_V(D_ISTACK_OVER, ist_over_c, DG_SYS),
+#ifndef RELEASE
+	DX_A(D_ISTACKM_REENT, ist_reent, DG_SYS),
+#endif
 	DX_V(D_ASC_IRQ_ST, asc_irq_st, DG_SYS), DX_V(D_ASC_DEAD, asc_dead, DG_SYS), DX_V(D_DEV_LOCK, dev_lock, DG_SYS),
 	DX_A(D_CK, ck, DG_MEM), DX_V(D_CK_N, ck_n, DG_MEM), DX_A(D_RES_LO, res_lo, DG_MEM), DX_A(D_RES_HI, res_hi, DG_MEM),
 	DX_V(D_RES_N, res_n, DG_MEM),

@@ -75,6 +75,16 @@ extern volatile u32 *vbr_w, *vbr_amiga;
 extern volatile u16 disp_sr, disp_vec;
 extern u32 disp_prog;
 void vbr_init(void);
+#define IST_SIZE   16384                         /* istack (vbr.c): bytes, cart.S ISTACK_SIZE */
+#define IST_FILL   0x4953544Bu                   /* 'ISTK': istack's fill pattern */
+#define IST_CANARY 16                            /* longs at its bottom: the canary (64 bytes) */
+extern u32 istack[], ist_deep, ist_over_c;
+#ifndef RELEASE
+extern u32 ist_reent[4];                         /* cart.S: ISTACKM slots entered while in use */
+#endif
+void istack_fill(void);                          /* vbr.c: the pattern, at each cold start */
+void istack_check(u32 pc);                       /* vbr.c: from the VIA1 tick */
+void crash_istack(u32 pc, u32 lo, u32 deep);     /* crash.c: an interrupt stack overflow recorded */
 void vbr_set(int n, u32 handler);
 void vbr_wrote(int n, u32 v);
 void vbr_adopt(u32 table);
