@@ -444,23 +444,24 @@ static void rnd_band(int nm)
 /* The renderer's share of the CPU with the display changed each frame, with Display Updates every frame and every
  * second frame (analysis/gap-plan.md G7: the extension's render divisor, diag.h D_RENDER_DIV, set for the measurement
  * and put back): the counting loop of the tick part under Disable() (the VIA1 tick only, which holds the renderer)
- * over 6 frames, inverting one long in each KB of the screen's planes at each new frame (diag.h D_FRAMES: the M bits
- * of every bitplane page set, so that each render redraws the whole frame), against the same loop at IPL 7 (no
- * interrupt and no new frame: nothing written) over 3 frames, doubled; the share lost, per mille, the median of REPS
- * windows; the rows and renders of the windows beside it. BitMap (graphics/gfx.h): BytesPerRow +0, Rows +2, Depth +5,
- * Planes +8; RastPort BitMap +4. */
+ * over 6 frames, writing the frame number (diag.h D_FRAMES) into the first long of SH_LINES lines in the middle of
+ * plane 0 at each new frame (their signatures change from one render to the next with either divisor; a whole frame
+ * redrawn takes the renderer longer than a frame in qemu, which would leave no time to share), against the same loop at IPL 7 (no interrupt and no new frame: nothing written) over 3 frames,
+ * doubled; the share lost, per mille, the median of REPS windows; the rows and renders of the windows beside it.
+ * BitMap (graphics/gfx.h): BytesPerRow +0, Rows +2, Planes +8; RastPort BitMap +4. */
+#define SH_LINES 32
 static u32 sh_fr, sh_bm;
 static u32 spin_chg(u32 clk)
 {
 	struct clk c;
-	u32 n = 0, x = 1, y = 3, i, f = R32(sh_fr), p, o, len = (u32)R16(sh_bm) * R16(sh_bm + 2), d = R8(sh_bm + 5);
+	u32 n = 0, x = 1, y = 3, i, f = R32(sh_fr), o, bpr = R16(sh_bm), rows = R16(sh_bm + 2), pl = R32(sh_bm + 8) + (rows - SH_LINES) / 2 * bpr;
 	clk_start(&c);
 	while (clk_poll(&c) < clk) {
 		for (i = 0; i < 64; i++) { x += y; y ^= x >> 3; }
 		n++;
 		if (R32(sh_fr) != f) {
 			f = R32(sh_fr);
-			for (p = 0; p < d && p < 8; p++) for (o = 0; o < len; o += 1024) R32(R32(sh_bm + 8 + 4 * p) + o) ^= 0xFFFFFFFFu;
+			for (o = 0; o < SH_LINES * bpr; o += bpr) R32(pl + o) = f;
 		}
 	}
 	sink = x + y;
@@ -473,7 +474,7 @@ static void rnd_share(u32 rp, int nm)
 	u16 ks = sv_set;
 	struct rc a, b;
 	sh_fr = dx_addr(D_FRAMES); sh_bm = R32(rp + 4);
-	if (!a_div || !sh_fr || !sh_bm) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_NODIAG), T(S_SPK_SHARE1)); return; }
+	if (!a_div || !sh_fr || !sh_bm || R16(sh_bm + 2) < SH_LINES) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_NODIAG), T(S_SPK_SHARE1)); return; }
 	keep = R32(a_div);
 	for (div = 1; div <= 2; div++) {
 		R32(a_div) = div;
@@ -482,6 +483,9 @@ static void rnd_share(u32 rp, int nm)
 			tof();
 			Forbid();
 			sv_set = 0x2700; n7 = 2 * sv(spin_chg, 3 * FRAME); sv_set = ks;
+			Permit();
+			tof();                                   /* the frames the IPL 7 run held back drawn before the window */
+			Forbid();
 			Disable(); n = spin_chg(6 * FRAME); Enable();
 			Permit();
 			v[k] = n < n7 ? (u32)(((u64)1000 * (n7 - n)) / n7) : 0;

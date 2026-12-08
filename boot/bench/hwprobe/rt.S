@@ -9,14 +9,51 @@
  * format $0 frame; any other trap goes to the previous handler. */
 	.section .text.entry,"ax"
 	.globl	_start
+/* HWProbe runs on a stack of its own (STK bytes, exec.library AllocMem -198, StackSwap -732 with a0 = struct
+ * StackSwapStruct: stk_Lower, stk_Upper, stk_Pointer; the second call swaps back, FreeMem -210): the shell's
+ * stack (4096 bytes by default) was too small for SPEED's render part, whose graphics.library calls reached below
+ * its bottom (exec Alert $81000005 at the exit: the header of the free chunk under the stack overwritten). Without
+ * the memory, the shell's stack. */
+	.set	STK, 32768
 _start:
 	movem.l	%d2-%d7/%a2-%a6, -(%sp)
-	move.l	%d0, -(%sp)
-	move.l	%a0, -(%sp)
+	move.l	%d0, %d2
+	move.l	%a0, %a2
+	move.l	4.w, %a6
+	move.l	#STK, %d0
+	moveq	#0, %d1
+	jsr	-198(%a6)
+	tst.l	%d0
+	beq.s	1f
+	lea	hwp_sss, %a0
+	move.l	%d0, (%a0)
+	add.l	#STK, %d0
+	move.l	%d0, 4(%a0)
+	move.l	%d0, 8(%a0)
+	jsr	-732(%a6)
+	move.l	%d2, -(%sp)
+	move.l	%a2, -(%sp)
+	jsr	hwp_main
+	addq.l	#8, %sp
+	move.l	%d0, %d2
+	lea	hwp_sss, %a0
+	move.l	4.w, %a6
+	jsr	-732(%a6)
+	move.l	hwp_sss, %a1
+	move.l	#STK, %d0
+	jsr	-210(%a6)
+	move.l	%d2, %d0
+	movem.l	(%sp)+, %d2-%d7/%a2-%a6
+	rts
+1:	move.l	%d2, -(%sp)
+	move.l	%a2, -(%sp)
 	jsr	hwp_main
 	addq.l	#8, %sp
 	movem.l	(%sp)+, %d2-%d7/%a2-%a6
 	rts
+	.bss
+	.balign	4
+hwp_sss: .space 12
 
 	.text
 /* u32 lc(u32 base, s32 lvo, const u32 r[9] = d0 d1 d2 d3 d4 a0 a1 a2 a3); d1 back in r[1] */
