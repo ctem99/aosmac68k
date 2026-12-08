@@ -883,6 +883,35 @@ static int patch_intena(void)
 	return n;
 }
 
+/* Kickstart's writes to plain custom registers (vecs.h CUS_PLAIN: custom_write only stores the cell) -> the same
+ * write through the cells' writable alias $DFE000 (analysis/gap-plan.md G4): the cell is the whole write, so the
+ * access fault and, on qemu, the trace exception of the trapped write go (on qemu 15.7-18.6 us a write). The sites
+ * (out/kssites.h, made by tests/kssites.py from cart/ks.rom): "move/clr ...,$00DFFxxx", whose address word $Fxxx
+ * becomes $Exxx, and "move/clr ...,d16(An)" with An the custom base on every path to it (graphics.library's blitter,
+ * line and vertical blank code), whose displacement becomes d16 - $1000: one word each, the instruction's length and
+ * flags kept, no stub. Only at the first start of a Mac boot (restart: a ColdReboot finds them rewritten) and only for
+ * the image they were found in: its checksum longword at $FFFFE8 as cart/ks.rom has it (ks_checksum refits it after
+ * the patches). A site whose register is not plain (any more) is kept. Returns the sites rewritten, -1 for another
+ * image. */
+#include "kssites.h"
+static COLD int patch_plain(int restart)
+{
+	volatile u16 *w = (volatile u16 *)0x00F80000;
+	const u8 *p = ks_site;
+	u32 i, k = 0, b, r;
+	int n = 0;
+	if (restart) return 0;
+	if (*(volatile u32 *)0x00FFFFE8 != KS_SITE_SUM) return -1;
+	for (i = 0; i < KS_SITE_N; i++) {
+		b = *p++;
+		if (b < 2) { b |= (u32)(p[0] << 8 | p[1]) << 1; p += 2; }    /* far: the distance in two bytes */
+		k += b >> 1;
+		r = w[k] & 0x0FFE;
+		if (CUS_PLAIN(r) && CUS_PLAIN(r + ((b & 1) << 1))) { w[k] = (u16)(w[k] - 0x1000); n++; }
+	}
+	return n;
+}
+
 /* exec's coldstart check ($F800DA, tested at $F801A6): the end-around-carry sum of the 512K Kickstart
  * must be $FFFFFFFF, or exec shows the red screen and resets. The cold boot passes it with the image
  * the loader copied; the patches above then change that image in RAM, so every warm reboot
@@ -1113,7 +1142,7 @@ COLD void vecs_early(void)
 		puts_("\n[vecs] cartridge early hook (exec coldstart)\n");
 	}
 	{
-		int n, ni;
+		int n, ni, np;
 		/* Start exec the way a cold boot does: on the boot tables (no write protection: custom-chip
 		 * writes are trapped only from vecs_init's mmu_enable), VBR 0 (above). ColdReboot's RESET
 		 * instruction leaves the MMU and VBR as they were; with the full tables exec's first
@@ -1144,6 +1173,7 @@ COLD void vecs_early(void)
 		}
 		n = patch_icr_reads();
 		ni = patch_intena();
+		np = patch_plain(cart_restart);
 		asc_quiet();             /* IPL 7 here: nothing the Mac left in the sound chip may interrupt later */
 		if (n == 0) {
 			/* Kickstart already patched: a warm reboot after audio.device ran. FIFO mode off, as
@@ -1168,7 +1198,10 @@ COLD void vecs_early(void)
 		ks_checksum();
 		__asm__ volatile("cpusha %%bc" ::: "memory");
 		puts_("[vecs] ICR reads rewritten to read-clear stubs: "); hex((u32)n, 2);
-		puts_(", DISABLE/ENABLE to stubs: "); hex((u32)ni, 2); puts_("\n");
+		puts_(", DISABLE/ENABLE to stubs: "); hex((u32)ni, 2);
+		puts_(", plain-register writes to the alias: ");
+		if (np < 0) puts_("--"); else hex((u32)np, 2);
+		puts_("\n");
 	}
 }
 

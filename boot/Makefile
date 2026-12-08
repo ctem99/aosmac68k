@@ -127,9 +127,12 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
 
 # cart.bin: -Os for the code that runs once or seldom (crash records, diagnostics, the RomTag patch,
 # the RTC, the ADF file search), so the cartridge fits below $F4DC00 (cart/link.ld)
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/m68k.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(DEVSRC) | $(O)
+# the Kickstart write sites to plain custom registers that vecs.c patch_plain rewrites (analysis/gap-plan.md G4)
+$(O)/kssites.h: tests/kssites.py cart/ks.rom | $(O)
+	$(PY) tests/kssites.py --rom cart/ks.rom -o $@
+$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/m68k.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(O)/kssites.h $(DEVSRC) | $(O)
 	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
-	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/vecs.c -o $(O)/vecs.o
+	$(CC) $(CFLAGS) $(CHIPFLAGS) -I$(O) -c cart/vecs.c -o $(O)/vecs.o
 	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
 	$(CC) $(CFLAGS) -c cart/paula.c -o $(O)/paula.o
 	$(CC) $(CFLAGS) -c cart/sprite.c -o $(O)/sprite.o
