@@ -113,7 +113,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              SERPER write the program goes on (no SCC interrupt storm)
   windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen;
              copper WAITs past line 255 (VP at or below the line passed at once); a window whose stop
-             lies below its start (DIWHIGH clears stop H8) open to the line's end
+             lies below its start (DIWHIGH clears stop H8) open to the line's end; copper gradients of
+             192 colours shown exact (frame CLUT), of 512 through RGB332
   vbr0       bench: bench/vbrtest as C:WHDLoad: MOVEC VBR rerouted, VBR 0 virtual, a trap on a page-0 stack
   cpumenu    rom: Early Startup Control, CPU Options: 68000 (AttnFlags 0, caches off, after the reboot;
              cputest INFO), then 68040 (Equipped) again (68040 AttnFlags, both caches on)
@@ -1080,12 +1081,23 @@ def t_traps(args, d):
     return ('interrupt stack deepest %s bytes; ' % use) + 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap; MOVE16, TAS, a long across a page start, MOVEM.W of ICR right; M bit right at the start and in user mode (16 of 16); Line-A sites right (16 checks)' % below
 
 
+def wt_grad(over):
+    """bench/wintest's copper gradients (grad0, grad1, over0, over1 there): colour 0 and colour 1 of display line L
+    as 12-bit values"""
+    if over:
+        return (lambda l: (l >> 4) << 8 | (l & 15) << 4 | 3), (lambda l: (15 - (l >> 4)) << 8 | 5 << 4 | (l & 15))
+    return (lambda l: (l >> 4) << 8 | (15 - (l >> 4)) << 4 | ((l >> 1 & 7) + 4)), \
+        (lambda l: (15 - (l >> 4)) << 8 | ((l >> 2 & 3) * 4 + 1) << 4 | 9)
+
+
 def t_windows(args, d):
     """bench/wintest: a frame of two display windows (a 5-line DIWHIGH bar ending at line $23, then a lores
     view from line $2A): the view fills the middle of the screen (vecs.c vecs_render scales the frame by
     the span of its lines with bitplanes, not by the first window); then a frame whose window stop lies below
     its start (DIWSTRT $2C81, DIWSTOP $2C21, DIWHIGH $0100: stop $021, start $081), open to the line's end:
-    yellow across the screen"""
+    yellow across the screen; then two copper gradients on colours 0 and 1 (analysis/gap-plan.md G6, vecs.c
+    xm_build): 192 colours, each row of the Mac screen in its line's exact colours (the frame CLUT), and 512
+    colours, more than the CLUT holds: each row in its line's colours through the RGB332 CLUT"""
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'wintest'), 'c/wintest')], ['Run >NIL: wintest'])
     with Q.Qemu('windows', d, bench_args(hdf), bios=False, console='A') as q:
         check(q.wait_log(r'\[wintest\] shown', 150), 'Not shown: wintest display')
@@ -1105,10 +1117,26 @@ def t_windows(args, d):
         w, h, px = q.screendump(os.path.join(d, 'windows-wrapped.ppm'))
         bad = [(x, y, rgb(x, y)) for x, y in ((320, 240), (600, 240)) if not (rgb(x, y)[0] > 180 and rgb(x, y)[1] > 180 and rgb(x, y)[2] < 80)]
         check(not bad, 'Not shown: the window whose stop lies below its start, in yellow to the right side %s' % bad)
+        # lines $2C-$12B on 480 rows; the plane's left half (x < 320) shows colour 1, its right half colour 0
+        c24 = lambda c: ((c >> 8 & 15) * 17, (c >> 4 & 15) * 17, (c & 15) * 17)
+        q332 = lambda t: ((t[0] >> 5) * 255 // 7, (t[1] >> 5) * 255 // 7, (t[2] >> 6) * 85)
+        for over, tag, name in ((0, r'\[wintest\] gradient\s', 'gradient'), (1, r'\[wintest\] gradient, too many', 'gradient-over')):
+            check(q.wait_log(tag, 30), 'Not shown: wintest %s' % name)
+            time.sleep(3)
+            w, h, px = q.screendump(os.path.join(d, 'windows-%s.ppm' % name))
+            g0, g1 = wt_grad(over)
+            bad = []
+            for l in range(256):
+                for r in range(l * h // 256, (l + 1) * h // 256):
+                    for x, c in ((160, g1(l)), (480, g0(l))):
+                        want = q332(c24(c)) if over else c24(c)
+                        if rgb(x, r) != want:
+                            bad.append((x, r, l, rgb(x, r), want))
+            check(not bad, 'Not shown: the %s in its %s colours: %d pixels unlike, first %s' % (name, 'RGB332' if over else 'exact', len(bad), bad[:4]))
         check(q.wait_log(r'\[wintest\] done', 30), 'Not done: wintest')
         time.sleep(2)
         no_bad(q)
-    return 'view of the second window across the screen (green at the centre); copper waits past line 255: blue from $FF, magenta from $110; stop below the start: yellow at the centre and at x 600'
+    return 'view of the second window across the screen (green at the centre); copper waits past line 255: blue from $FF, magenta from $110; stop below the start: yellow at the centre and at x 600; copper gradients: 192 colours exact, 512 through RGB332, every row'
 
 
 def t_vbr0(args, d):
