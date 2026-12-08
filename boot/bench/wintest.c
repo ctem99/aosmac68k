@@ -8,7 +8,13 @@
  * at once (V7-V0 $FF is past $FE), and colour 1 blue ($00F) from line $FF; then WAIT $FF,$DF and WAIT
  * $10,$07, which waits for line $110, and colour 1 magenta ($F0F) from there. It takes the
  * display over 10 s after its start ("[wintest] shown" on the debug console, RTGINFO[8]), keeps it
- * 10 s, then gives it back ("[wintest] done"). Built by "make wintest" (bench/), one hunk. */
+ * 10 s, then shows a second frame for 10 s ("[wintest] wrapped"): a display window whose stop lies
+ * below its start (DIWSTRT $2C81, DIWSTOP $2C21, then DIWHIGH $0100, which clears stop H8 and keeps
+ * stop V8: stop $021, start $081, lines $2C-$12B; DIWHIGH $0000 would clear stop V8 as well and leave
+ * no line), as a screen wider than its display gets (its stop past $1FF). The stop is not met after
+ * the start, so the window stays open to the line's end (Minimig Denise.v, WinUAE drawing.cpp
+ * calchdiw): a lores view of one plane of ones, colour 1 yellow ($FF0) across the screen. Then it
+ * gives the display back ("[wintest] done"). Built by "make wintest" (bench/), one hunk. */
 typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
@@ -67,12 +73,12 @@ static void dos_delay(void *dos, u32 ticks)
 
 
 #define BAR 400                                   /* 80 bytes x 5 lines, hires */
-#define VIEW (40 * 248)                           /* lores 320 x 248 */
+#define VIEW (40 * 256)                           /* lores 320 x 256 (248 lines in the first frame) */
 __attribute__((section(".text.entry"))) int _start(void)
 {
 	void *exec = *(void **)4, *gfx, *dos, *oldview;
 	u8 *mem, *bar, *view;
-	u16 *cop, *c;
+	u16 *cop, *cop2, *c;
 	u32 size = BAR + VIEW + 1024, i;
 	gfx = open_lib(exec, "graphics.library", 39);
 	dos = open_lib(exec, "dos.library", 36);
@@ -101,12 +107,24 @@ __attribute__((section(".text.entry"))) int _start(void)
 	*c++ = 0x1007; *c++ = 0xFFFE;                                           /* counts from line $100: $110 */
 	*c++ = 0x182; *c++ = 0x0F0F;
 	*c++ = 0xFFFF; *c++ = 0xFFFE;
+	cop2 = c;                                                               /* the wrapped window */
+	*c++ = 0x096; *c++ = 0x0020;
+	*c++ = 0x100; *c++ = 0x1200; *c++ = 0x102; *c++ = 0; *c++ = 0x104; *c++ = 0x0024;
+	*c++ = 0x106; *c++ = 0x0C00; *c++ = 0x10C; *c++ = 0x0011; *c++ = 0x1FC; *c++ = 0;
+	*c++ = 0x08E; *c++ = 0x2C81; *c++ = 0x090; *c++ = 0x2C21; *c++ = 0x1E4; *c++ = 0x0100;
+	*c++ = 0x092; *c++ = 0x0038; *c++ = 0x094; *c++ = 0x00D0; *c++ = 0x108; *c++ = 0; *c++ = 0x10A; *c++ = 0;
+	*c++ = 0x0E0; *c++ = (u16)((u32)view >> 16); *c++ = 0x0E2; *c++ = (u16)(u32)view;
+	*c++ = 0x180; *c++ = 0x0000; *c++ = 0x182; *c++ = 0x0FF0;
+	*c++ = 0xFFFF; *c++ = 0xFFFE;
 	dos_delay(dos, 10 * 50);
 	oldview = *(void **)((u8 *)gfx + 34);                                   /* gb_ActiView */
 	load_view(gfx, 0);
 	wait_tof(gfx); wait_tof(gfx);
 	CUSTL(0x080) = (u32)cop; CUST(0x088) = 0;
 	say("[wintest] shown\n");
+	dos_delay(dos, 10 * 50);
+	CUSTL(0x080) = (u32)cop2; CUST(0x088) = 0;
+	say("[wintest] wrapped\n");
 	dos_delay(dos, 10 * 50);
 	CUSTL(0x080) = *(u32 *)((u8 *)gfx + 38); CUST(0x088) = 0;              /* gb_copinit */
 	load_view(gfx, oldview);

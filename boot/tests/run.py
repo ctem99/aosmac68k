@@ -112,7 +112,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              and read the bytes expected; after a
              SERPER write the program goes on (no SCC interrupt storm)
   windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen;
-             copper WAITs past line 255 (VP at or below the line passed at once)
+             copper WAITs past line 255 (VP at or below the line passed at once); a window whose stop
+             lies below its start (DIWHIGH clears stop H8) open to the line's end
   vbr0       bench: bench/vbrtest as C:WHDLoad: MOVEC VBR rerouted, VBR 0 virtual, a trap on a page-0 stack
   cpumenu    rom: Early Startup Control, CPU Options: 68000 (AttnFlags 0, caches off, after the reboot;
              cputest INFO), then 68040 (Equipped) again (68040 AttnFlags, both caches on)
@@ -1058,7 +1059,9 @@ def t_traps(args, d):
 def t_windows(args, d):
     """bench/wintest: a frame of two display windows (a 5-line DIWHIGH bar ending at line $23, then a lores
     view from line $2A): the view fills the middle of the screen (vecs.c vecs_render scales the frame by
-    the span of its lines with bitplanes, not by the first window)"""
+    the span of its lines with bitplanes, not by the first window); then a frame whose window stop lies below
+    its start (DIWSTRT $2C81, DIWSTOP $2C21, DIWHIGH $0100: stop $021, start $081), open to the line's end:
+    yellow across the screen"""
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'wintest'), 'c/wintest')], ['Run >NIL: wintest'])
     with Q.Qemu('windows', d, bench_args(hdf), bios=False, console='A') as q:
         check(q.wait_log(r'\[wintest\] shown', 150), 'Not shown: wintest display')
@@ -1073,10 +1076,15 @@ def t_windows(args, d):
         blue, mag = rgb(320, 430), rgb(320, 470)
         check(blue[2] > 180 and blue[0] < 80 and blue[1] < 80, 'Not blue: colour 1 after WAIT $FF07 and WAIT $FE,$DF (row 430: %s)' % (blue,))
         check(mag[0] > 180 and mag[2] > 180 and mag[1] < 80, 'Not magenta: colour 1 from line $110 after WAIT $FF,$DF and WAIT $10,$07 (row 470: %s)' % (mag,))
+        check(q.wait_log(r'\[wintest\] wrapped', 30), 'Not shown: wintest wrapped window')
+        time.sleep(3)
+        w, h, px = q.screendump(os.path.join(d, 'windows-wrapped.ppm'))
+        bad = [(x, y, rgb(x, y)) for x, y in ((320, 240), (600, 240)) if not (rgb(x, y)[0] > 180 and rgb(x, y)[1] > 180 and rgb(x, y)[2] < 80)]
+        check(not bad, 'Not shown: the window whose stop lies below its start, in yellow to the right side %s' % bad)
         check(q.wait_log(r'\[wintest\] done', 30), 'Not done: wintest')
         time.sleep(2)
         no_bad(q)
-    return 'view of the second window across the screen (green at the centre); copper waits past line 255: blue from $FF, magenta from $110'
+    return 'view of the second window across the screen (green at the centre); copper waits past line 255: blue from $FF, magenta from $110; stop below the start: yellow at the centre and at x 600'
 
 
 def t_vbr0(args, d):
