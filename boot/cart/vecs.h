@@ -92,6 +92,8 @@ void vbr_set(int n, u32 handler);
 #define AL_N   256                               /* AL_N entries of 8 bytes */
 extern u32 aline_n, aline_sites;
 u32 aline_site(u32 pc, u32 on);                  /* vbr.c: the write at pc made a Line-A site (1) or put back (0) */
+u16 al_word(u16 op);                             /* vbr.c: the A-line word of a MOVE, 0 for another instruction */
+u16 al_orig(u16 w);                              /* vbr.c: the MOVE whose A-line word w is */
 void aline_wb(u32 a, u32 d, u32 size, u32 sr);   /* chip.c: a Line-A site's write that is not a plain register */
 void vbr_wrote(int n, u32 v);
 void vbr_adopt(u32 table);

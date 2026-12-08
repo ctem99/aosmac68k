@@ -22,6 +22,22 @@ rewrites them at the first start of a Mac boot, only in the image whose checksum
 with, and keeps a site whose register is not plain. The serial line "plain-register writes to the alias" gives the
 sites rewritten (00 at a ColdReboot, -- for another image).
 
+Kickstart's writes to the custom page that this leaves on the trap become Line-A sites (below; analysis/gap-plan.md
+G5b, cart/vecs.c ks_aline): 134 MOVE.W/MOVE.L of the forms the handler takes (a source register, an immediate or
+d16(As); the destination $00DFFxxx or d16(An)), 83 with an absolute address to a register with side effects (INTREQ,
+INTENA other than DISABLE and ENABLE, DMACON, BLTSIZE, BLTSIZH, ADKCON, SERDAT, SERPER, DSKLEN, COLOR00; exec's
+interrupt server dispatch "move.w $E(a1),$DFF09C" among them) and 51 through an address register: the registers with
+side effects in the regions above, and every custom register where the address register is loaded from a structure
+or kept from a call that can leave it unset (graphics.library's display and sprite setup, a blitter loop), as G1's
+site log found them writing the custom page. Made by tests/kssites.py with the alias sites (out/kssites.h ks_al). They
+are made at every start in vecs_init, once the handler, its slot $28 on VBR 0 and the trap are in place (until then
+exec runs on its own Line-A handler), and the A-line words a start before left are put back in the early hook first;
+both only in the image whose original words hash to the table's value, the checksum longword following each change.
+The serial lines "Line-A words put back" (the early hook: 00 at the first start, the sites at a ColdReboot) and
+"Kickstart writes made Line-A sites" give the counts. They have no entry in the site set: an A-line word in the
+Kickstart image is taken as one of them (Kickstart holds no A-line instruction of its own), so the set stays for
+programs. Not taken: CLR to a register with side effects, a source "(An)" (graphics.library's "move.l (a5),$40(a4)").
+
 ## Vector table and interrupts of programs
 
 The CPU runs on the cartridge's own vector table (VBR = vbr_tab, cart/vbr.c); programs see "the Amiga
@@ -164,15 +180,18 @@ table", at address 0 as on a 68000.
 ### Line-A sites
 
 A custom-register write can be made a Line-A site (analysis/gap-plan.md G5a; cart/cart.S aline_hook, cart/vbr.c
-aline_site): the opcode word of "move.w/move.l Dn/An/#imm,d16(Am)" or "move.w/move.l Dn/An/#imm,abs.l" becomes an
-A-line word $A000-$A3FF (bits 2-0 Am, 6-3 the source register, D0-D7 0-7 and A0-A7 8-15, 7 an immediate source, 8
-long, 9 abs.l; bits 11-10 0, the other values free for other forms), its extension words stay, so the instruction keeps its
+aline_site): the opcode word of "move.w/move.l Dn/An/#imm/d16(As),d16(Am)" or "move.w/move.l Dn/An/#imm/d16(As),abs.l"
+becomes an A-line word $A000-$A7FF (bits 2-0 Am, 6-3 the source register, D0-D7 0-7 and A0-A7 8-15, 7 an immediate
+source, 8 long, 9 abs.l, 10 a d16(As) source with As in bits 5-3 (G5b); bit 11 0, the other values free for other
+forms), its extension words stay (a d16(As) source's before the destination's), so the instruction keeps its
 length and one word of the program changes. The CPU then takes an A-line exception (a format 0 frame, 8 bytes on
 the program's stack) instead of the write trap's access fault (format 7, 60 bytes) and trace.
 
 - The handler (vector 10, IPL 7 from its first instruction, its registers on istack: ISTACKM slot al_sp) looks the
-  stacked PC up in the site set and checks that the word there is the entry's; it takes the operands from the
-  program's registers (a7: USP, or the sp before the frame), the immediate and the address from the extension
+  stacked PC up in the site set and checks that the word there is the entry's (a PC in the Kickstart image needs no
+  entry: an A-line word $A000-$A7FF there is one of Kickstart's sites, above); it takes the operands from the
+  program's registers (a7: USP, or the sp before the frame), a d16(As) source from memory (read in supervisor mode;
+  from user mode with 24-bit addressing at the low 24 bits), the immediate and the address from the extension
   words, steps the PC past them and sets N and Z of the stacked SR as the MOVE does (V and C clear, X kept). A
   plain register (chip.c cus_plain) is written through the cells' alias $DFE000, a register with side effects
   through custom_write (a long as two words), any other address (an address register that does not hold $DFF000)
@@ -186,16 +205,17 @@ the program's stack) instead of the write trap's access fault (format 7, 60 byte
   that page.
 - aline_site(pc, on), supervisor mode, through the diagnostic table (diag.h D_FN_ALINE): on 1 makes the write at
   pc a site, 0 puts the original word back; refused for another form, for an address outside the RAM a program
-  owns (Kickstart's sites: G5b), for an opcode word that is the last word of a page (an A-line word there is not
+  owns (Kickstart's sites are made without it, above), for an opcode word that is the last word of a page (an A-line word there is not
   taken at once when the next page is not resident: analysis/possibilities.md 1.1, M68040 UM 3.5) and with the
-  set full. Both caches are pushed after a change. D_ALINE_N counts the writes carried out, D_ALINE_SITES the
-  sites.
+  set full. Both caches are pushed after a change. D_ALINE_N counts the writes carried out (Kickstart's too),
+  D_ALINE_SITES the sites in the set.
 - On a real VBR 0 the CPU takes the A-line exception through page 0: its slot $28 is guarded like the trap's slots
   (cart/vbr.c vbr_guard_low), and a program's handler written there is the one an A-line word that is no site goes
   to.
 - Cost in qemu (-icount, HWProbe SPEED, 2026-12-08): a BLTAFWM word write as a site 2.68 us against 16.6 us
   trapped, an INTREQ write (custom_write) 4.72 us against 17.2 us for a trapped INTENA write; the bare A-line
-  exception with RTE 95 ns. The real 68040's figures come from
+  exception with RTE 95 ns. With G5b's Kickstart range check and d16(As) form a program's site costs four
+  instructions more (2.82 and 4.85 us); a Kickstart site skips the set. The real 68040's figures come from
   H1 (gap plan section 4).
 
 ### Interrupt stack

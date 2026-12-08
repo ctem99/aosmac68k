@@ -27,8 +27,8 @@ Each entry states what holds now and why. How it works in detail: the code named
 - Interrupts: the Mac sources (VIA1 tick, SCC, sound chip) arrive on the cartridge's own vector
   table (boot/cart/vbr.c) and set bits of a software INTREQ. Enabled bits are delivered through exec's
   IntVects as Amiga interrupt levels. exec is the stock one; there is no Mac variant of exec.
-- INTENA and INTREQ writes take the trap, except Kickstart's DISABLE and ENABLE, which the early hook rewrites
-  to stubs (D4).
+- INTENA and INTREQ writes take the trap, except Kickstart's: DISABLE and ENABLE, which the early hook rewrites
+  to stubs, and the others, which are Line-A sites (D4).
 
 ## D3. The Mac layer as a cartridge at $F00000, Kickstart at $F80000, both in RAM
 
@@ -67,11 +67,13 @@ Each entry states what holds now and why. How it works in detail: the code named
   `jsr intena_on.l` and a NOP (cart.S). 221 MOVE and CLR sites to plain registers (those custom_write only
   stores: chip.c cus_plain) write through the register cells' alias $DFE000 instead, one word changed each: 75
   with an absolute address, 146 through an address register that holds $DFF000 on every path to them
-  (boot/tests/kssites.py; analysis/gap-plan.md G4). The other INTENA writes, the 16 $DFF09C sites and the
-  registers with side effects stay on the trap.
+  (boot/tests/kssites.py; analysis/gap-plan.md G4). 134 other MOVE sites to the custom page (83 with an absolute
+  address to a register with side effects, among them the other INTENA writes and the $DFF09C sites, and 51 through an
+  address register) become Line-A sites at each start (vecs.c ks_aline, cart.S aline_hook; analysis/gap-plan.md G5b):
+  one word each, the A-line exception carries the write out. Kickstart's CLR sites to such registers and a "(An)"
+  source stay on the trap.
 - Open as speed measures: lazy masking (the cell's page write protected only while a Mac interrupt is pending),
-  Line-A for the writes that stay on the trap (analysis/gap-plan.md G5), and the same rewrites for loaded
-  programs through a LoadSeg hook.
+  and the same rewrites for loaded programs through a LoadSeg hook (per-game Line-A lists: analysis/gap-plan.md G10).
 
 ## D5. The chipset in software, Picasso96 for speed, no chipset hardware
 

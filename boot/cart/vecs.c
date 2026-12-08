@@ -916,6 +916,54 @@ static COLD int patch_plain(int restart)
 	return n;
 }
 
+/* The checksum longword ($FFFFE8, ks_checksum below) after one long of the image changed from o to v: the sum of the
+ * other longs, ~slot, takes o out and v in (one's complement: end-around carry, -o = ~o). */
+static u32 eac(u32 a, u32 b) { u32 t = a + b; return t + (t < a); }
+static void ks_sum_fix(u32 o, u32 v)
+{
+	volatile u32 *slot = (volatile u32 *)0x00FFFFE8;
+	*slot = ~eac(eac(~*slot, ~o), v);
+}
+
+/* Kickstart's writes to the custom page that the alias rewrite leaves on the trap, as Line-A sites (analysis/gap-plan.md
+ * G5b; out/kssites.h ks_al, made by tests/kssites.py from cart/ks.rom; vbr.c al_word, cart.S aline_hook): "move.w/move.l
+ * Dn/An/#imm/d16(As),$00DFFxxx" to a register with side effects (INTREQ, INTENA but DISABLE and ENABLE, DMACON, BLTSIZE,
+ * BLTSIZH, ADKCON, SERDAT, SERPER, DSKLEN, COLOR00), and "...,d16(An)" with An the custom base (graphics.library's
+ * blitter code, the ROM's trackdisk.device) or loaded from a structure (graphics.library's display and sprite setup,
+ * a blitter loop whose A4 a call may leave unset): the handler takes the address at each write and completes one
+ * elsewhere too. They have no entry in the site set: aline_hook takes an A-line word in the image as a site (Kickstart
+ * holds none of its own), so the set stays for programs. make 1 (vecs_init, at every start once the handler, its slot
+ * on VBR 0 and the trap are in place, before the VIA1 tick; supervisor mode, super_fn): each opcode word becomes its
+ * A-line word, both caches pushed. make 0 (vecs_early, at every start): the original words back where a start before
+ * left A-line words (ColdReboot, CrashReset, a jump to ColdStart): exec runs on VBR 0 with its own Line-A handler until
+ * vecs_init. Only in the image the sites were found in: the original words, read back through vbr.c al_orig where an
+ * A-line word stands, hash to KS_AL_SUM. The checksum longword follows each changed long. Returns the words changed,
+ * ~0 for another image. */
+static COLD u32 ks_aline(u32 make)
+{
+	const u8 *p;
+	u32 i, k, a, d, h = 0, v, n = 0;
+	volatile u16 *w;
+	for (k = 0; k < 2; k++) {
+		if (k && h != KS_AL_SUM) return ~0u;
+		for (p = ks_al, a = MM_KS, i = 0; i < KS_AL_N; i++) {
+			if (!(d = *p++)) { d = (u32)p[0] << 16 | (u32)p[1] << 8 | p[2]; p += 3; }
+			a += d * 2;
+			w = (volatile u16 *)a;
+			d = (*w & 0xF800) == 0xA000 ? al_orig(*w) : *w;       /* the original word */
+			if (!k) { h = h * 31 + d; continue; }
+			if (make) d = al_word((u16)d);
+			if (!d || *w == d) continue;
+			v = *(volatile u32 *)(a & ~3u);
+			*w = (u16)d;
+			ks_sum_fix(v, *(volatile u32 *)(a & ~3u));
+			n++;
+		}
+	}
+	if (make) __asm__ volatile("nop\n\tcpusha %%bc\n\tnop" ::: "memory");
+	return n;
+}
+
 /* exec's coldstart check ($F800DA, tested at $F801A6): the end-around-carry sum of the 512K Kickstart
  * must be $FFFFFFFF, or exec shows the red screen and resets. The cold boot passes it with the image
  * the loader copied; the patches above then change that image in RAM, so every warm reboot
@@ -1148,6 +1196,7 @@ COLD void vecs_early(void)
 	}
 	{
 		int n, ni, np;
+		u32 na;
 		/* Start exec the way a cold boot does: on the boot tables (no write protection: custom-chip
 		 * writes are trapped only from vecs_init's mmu_enable), VBR 0 (above). ColdReboot's RESET
 		 * instruction leaves the MMU and VBR as they were; with the full tables exec's first
@@ -1179,6 +1228,7 @@ COLD void vecs_early(void)
 		n = patch_icr_reads();
 		ni = patch_intena();
 		np = patch_plain(cart_restart);
+		na = ks_aline(0);        /* Line-A words a start before left: exec's own Line-A handler is in place until vecs_init */
 		asc_quiet();             /* IPL 7 here: nothing the Mac left in the sound chip may interrupt later */
 		if (n == 0) {
 			/* Kickstart already patched: a warm reboot after audio.device ran. FIFO mode off, as
@@ -1206,6 +1256,8 @@ COLD void vecs_early(void)
 		puts_(", DISABLE/ENABLE to stubs: "); hex((u32)ni, 2);
 		puts_(", plain-register writes to the alias: ");
 		if (np < 0) puts_("--"); else hex((u32)np, 2);
+		puts_(", Line-A words put back: ");
+		if (na == ~0u) puts_("--"); else hex(na, 2);
 		puts_("\n");
 	}
 }
@@ -1213,6 +1265,7 @@ COLD void vecs_early(void)
 /* ---- diagnostics: exceptions, Alert(), Mac interrupts, heartbeat ---- */
 extern void exc_hook(void), movec_hook(void), alert_hook(void), macirq_hook(void), scc_irq(void), l5_handler(void), super_flush(void), super_vbr(u32 v);
 extern void aline_hook(void);
+u32 super_fn(u32 (*fn)(u32), u32 arg);   /* cart.S: fn(arg) in supervisor mode */
 extern u32 alert_orig, super_orig, super_probe_c;
 extern void super_hook(void);
 static u32 exc_count, macirq_count[8];
@@ -1661,6 +1714,12 @@ COLD void vecs_init(void)
 	vbr_set(30, (u32)l6_handler);            /* level-6 autovector (VIA1 in GLUE A/UX mode) */
 	if (have_hw) vbr_set(25, (u32)l6_handler);   /* level 1: VIA1 if GLUE stayed in classic mode */
 	vbr_guard_low((volatile u32 *)0x00DFA000);   /* page 0 through its writable alias (chip.c) */
+	{
+		u32 na = super_fn(ks_aline, 1);   /* Kickstart's Line-A sites: the handler and its slot $28 on VBR 0 are in place */
+		puts_("[vecs] Kickstart writes made Line-A sites: ");
+		if (na == ~0u) puts_("--"); else hex(na, 2);
+		puts_("\n");
+	}
 	VIA1[vIER] = 0x7f;
 	VIA1[vIFR] = 0x7f;
 	VIA1[vACR] = (u8)((VIA1[vACR] & 0x1f) | 0x40);   /* T1 free-running; T2 one-shot (keeps counting) */

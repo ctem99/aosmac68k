@@ -64,9 +64,12 @@ struct pch {
 	u8 mq_r, mq_w, mrun, mb;    /* manual: word queue read/write index, playing, byte of the head word */
 	u8 dw, starved, waited;     /* manual: AUDxDAT written since the last take; out of words; blocks waited */
 	u32 idle_clk;               /* manual: VIA clocks out of words with the request set */
-	u16 mq[256];
+	u16 *mq;                    /* manual: the word queue, 256 words (mq_buf) */
 };
-static struct pch pc[4] = { { .per = 124 }, { .per = 124 }, { .per = 124 }, { .per = 124 } };
+/* the queues in .bss: in pc[] they made it .data, which the cartridge keeps twice (vecs.c cart_state's copy) */
+static u16 mq_buf[4][256];
+static struct pch pc[4] = { { .per = 124, .mq = mq_buf[0] }, { .per = 124, .mq = mq_buf[1] },
+                            { .per = 124, .mq = mq_buf[2] }, { .per = 124, .mq = mq_buf[3] } };
 u8 paula_mixer;                 /* audio.c renders Paula into the sound chip FIFOs */
 u8 paula_level = 1;             /* autocfg.h PAULA_*: 0 Disabled .. 3 Maximum (vecs.c boot settings) */
 static s32 lag;                 /* output samples the wall clock is ahead of rendering */

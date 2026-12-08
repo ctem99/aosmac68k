@@ -114,7 +114,8 @@ enum dx_id {
 	 * its deepest use in bytes (from its fill pattern), the overflows found (canary overwritten); development builds:
 	 * the entries of each ISTACKM slot (cart.S: l6_sp, acc_sp, trace_sp, scc_sp) that found it in use */
 	D_ISTACK, D_ISTACK_DEEP, D_ISTACK_OVER, D_ISTACKM_REENT,
-	/* vbr.c: Line-A sites (analysis/gap-plan.md G5a; cart.S aline_hook): the writes carried out, the sites in the set, and
+	/* vbr.c: Line-A sites (analysis/gap-plan.md G5a; cart.S aline_hook): the writes carried out (Kickstart's sites', G5b,
+	 * among them), the sites in the set (programs' only), and
 	 * u32 aline_site(u32 pc, u32 on), supervisor mode: on 1 makes the write at pc a site, 0 puts it back; 1 done */
 	D_ALINE_N, D_ALINE_SITES, D_FN_ALINE,
 	D_COUNT
