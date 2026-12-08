@@ -22,6 +22,9 @@
  *   its five planes (the extension's collector, diag.h D_FN_MOD_PAGES, cart/chip.c chip_mod_pages; analysis/gap-plan.md
  *   G3a), the scan the renderer of G3b makes each frame: with no page written since the last scan, and with one long
  *   written into each page before it (every page found, its M cleared, the pages flushed).
+ *   Per mode also the scrolling frames (rnd_scroll): a taller bitmap moved by ScrollVPort a line, then a pixel, each
+ *   frame (the extension reuses the drawn rows: cart/vecs.c "Scrolling"), the first also without the reuse (the A/B),
+ *   and the rows of a reused frame unlike a full redraw of it.
  * - Tick: also its cost with both caches off.
  * - Write forms (FORMS): one write of each form into the custom page (BLTCON0-BLTBPTL cells, $DFF040-$DFF04F) and
  *   into page 0 (vectors 252-255, $3F0-$3FF), with every other interrupt held (Disable): the bytes against the
@@ -74,6 +77,7 @@ enum { XD0, XD1, XD2, XD3, XD4, XD5, XD6, XD7, XA0, XA1, XA2, XA3, XA4, XA5 };
 #define SA_(n) (0x80000020u + (n))
 #define WA_(n) (0x80000063u + (n))
 #define SA_WIDTH SA_(3)
+#define SA_HEIGHT SA_(4)
 #define SA_DEPTH SA_(5)
 #define SA_TYPE SA_(13)
 #define SA_DISPLAYID SA_(18)
@@ -428,6 +432,77 @@ static void rnd_nocache(u32 scr, int nm)
 	if (ng) P(S_SP_RND, T(nm), T(S_SPK_STILL_NC), c2us(median(gv, ng)), T(S_SPU_US_R));
 	if (nf) P(S_SP_RND, T(nm), T(S_SPK_FULL_NC), c2us(median(fv, nf)), T(S_SPU_US_R));
 }
+/* Scrolling frames (cart/vecs.c "Scrolling": a frame whose only change is the plane pointers or BPLCON1 reuses the
+ * drawn rows): a screen of the mode with a bitmap 32 lines taller than the display (w x h; a wider one gets a display window whose
+ * right edge lies past $1FF, which the renderer does not show), filled
+ * with blocks whose colour changes from block to block in both directions; its ViewPort's RasInfo (Screen +44,
+ * ViewPort +36; RasInfo RxOffset +8, RyOffset +10, graphics/view.h) set and ScrollVPort (-588) called each frame: 24
+ * frames down a line each and back up, then 24 sideways a pixel each and back, then the first again with bit 1 of
+ * the rolling band cell set (diag.h D_RND_BAND: no reuse, each frame a full redraw on the M bits; the A/B); the
+ * renderer's time per frame (not per render: a costly frame takes fewer renders), the median of three groups of
+ * eight, and of the first two the renders the extension reused (diag.h D_RND_SCROLL), the rows it moved
+ * (D_RND_SCRROWS) and the rows drawn. Then the offset (4, 2), then (5, 2) and (5, 3) a frame each (reused: sideways,
+ * then down) against a full redraw of (5, 3) (bit 0 of the cell set, the rolling band, which turns the reuse off; the
+ * offset moved to (5, 4) and back): the Mac screen's rows whose sums differ, 0 when the reused rows are right. */
+#define SC_ROWS 1024
+static u32 sc_sum[SC_ROWS];
+static void rnd_scroll(u32 id, u32 depth, u32 w, u32 h, int nm)
+{
+	u32 tags[17] = { SA_DISPLAYID, id, SA_DEPTH, depth, SA_WIDTH, w, SA_HEIGHT, h + 32, SA_QUIET, 1, SA_SHOWTITLE, 0, SA_TYPE, CUSTOMSCREEN, 0, 0, 0 };
+	u32 scr, rp, vp, ri, np = 1u << depth, bx, by, i, j, k, g, n, sw, sh, a_sc = dx_addr(D_RND_SCROLL), s0;
+	u32 fb = RTGINFO[1], fbrow = RTGINFO[2], fbh = RTGINFO[4], gv[3], ng, reused = 0, rend = 0, moved = 0, drawn = 0, a_mv = dx_addr(D_RND_SCRROWS), m0 = 0;
+	struct rc a, b;
+	scr = INTU(-612, [XA0] = 0, [XA1] = (u32)tags);
+	if (!scr) { notdone(S_NOT_OPENED, S_FMT_S, T(S_SP_R_NOSCREEN), T(S_SPK_SCROLL)); return; }
+	rp = scr + 84; vp = scr + 44; ri = R32(vp + 36);
+	sw = w / 32; sh = (h + 32) / 16;
+	for (by = 0; by < 16; by++)
+		for (bx = 0; bx < 32; bx++) {
+			GFX(-342, [XA1] = rp, [XD0] = (bx * 5 + by * 3 + 1) & (np - 1));
+			GFX(-306, [XA1] = rp, [XD0] = bx * sw, [XD1] = by * sh, [XD2] = bx * sw + sw - 1, [XD3] = by * sh + sh - 1);
+		}
+	for (i = 0; i < 4; i++) GFX(-270);
+	for (k = 0; k < 3; k++) {
+		ng = 0;
+		if (k == 2 && !band_on(2)) break;                          /* A/B: the same frames without the reuse */
+		s0 = a_sc ? R32(a_sc) : 0; m0 = a_mv ? R32(a_mv) : 0;
+		for (g = 0; g < 3; g++) {
+			rc_get(&a);
+			for (i = g * 8; i < g * 8 + 8; i++) {
+				R16(ri + (k == 1 ? 8 : 10)) = (u16)(i < 12 ? i + 1 : 23 - i);
+				GFX(-588, [XA0] = vp);                                                  /* ScrollVPort */
+				GFX(-270);
+			}
+			rc_get(&b);
+			n = b.n - a.n;
+			if (n) gv[ng++] = (b.clk - a.clk) / 8;          /* per frame: a frame takes one render or more */
+			if (k < 2) { rend += n; drawn += b.rows - a.rows; }
+		}
+		if (k == 2) band_on(0);
+		else { if (a_sc) reused += R32(a_sc) - s0; if (a_mv) moved += R32(a_mv) - m0; }
+		if (ng) P(S_SP_RND, T(nm), T(k == 2 ? S_SPK_SCROLLNO : k ? S_SPK_SCROLLX : S_SPK_SCROLL), c2us(median(gv, ng)), T(S_SPU_US_F));
+	}
+	P(S_SP_RNDREUSE, T(nm), T(S_SPK_SCROLL), reused, rend, moved, drawn);
+	if (fb && fbrow && fbh && fbh <= SC_ROWS && band_on(0)) {
+		/* (4, 2), then (5, 2) and (5, 3) a frame each: reused frames, sideways and down */
+		R16(ri + 8) = 4; R16(ri + 10) = 2; GFX(-588, [XA0] = vp);
+		for (i = 0; i < 3; i++) GFX(-270);
+		R16(ri + 8) = 5; GFX(-588, [XA0] = vp); GFX(-270);
+		R16(ri + 10) = 3; GFX(-588, [XA0] = vp);
+		for (i = 0; i < 3; i++) GFX(-270);
+		for (j = 0; j < fbh; j++) sc_sum[j] = fb_sum(fb + j * fbrow, fbrow);
+		band_on(1);
+		R16(ri + 10) = 4; GFX(-588, [XA0] = vp); GFX(-270);
+		R16(ri + 10) = 3; GFX(-588, [XA0] = vp);
+		for (i = 0; i < 3; i++) GFX(-270);
+		for (j = 0, n = 0; j < fbh; j++) if (fb_sum(fb + j * fbrow, fbrow) != sc_sum[j]) n++;
+		band_on(0);
+		P(S_SP_RND, T(nm), T(S_SPK_SCROLLOFF), n, T(S_SPU_ROWS));
+	}
+	R16(ri + 8) = 0; R16(ri + 10) = 0; GFX(-588, [XA0] = vp);
+	INTU(-66, [XA0] = scr);                                                                 /* CloseScreen */
+}
+
 static void sp_render(void)
 {
 	static const u32 id[8] = { 0x00000000, 0x00008000, 0x00008004, 0x00008020, 0x00000000, 0x00000800, 0x00008800, 0x00000080 };
@@ -502,6 +577,7 @@ static void sp_render(void)
 		}
 		if (have_row) P(S_SP_RND, T(name[m]), T(S_SPK_ROW), row, T(S_SPU_NS_ROW));
 		if (fullf) P(S_SP_RND, T(name[m]), T(S_SPK_FULL), c2us(fullf), T(S_SPU_US_R));
+		rnd_scroll(id[m], depth[m], w, h, name[m]);
 		if (!m) {
 			u32 f;
 			rnd_nocache(scr, name[m]);                /* before cpu_shown clears the screen */

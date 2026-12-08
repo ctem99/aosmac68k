@@ -1969,24 +1969,9 @@ static __attribute__((noinline)) int line_px(u8 *buf, int cap, int wd, int xs, c
 /* super-hires shown 2:1: every other pixel of a line, n kept */
 static __attribute__((noinline)) void dec8(u8 *L, int n) { const u8 *s = L; for (; n > 0; n--) { *L++ = *s; s += 2; } }
 static __attribute__((noinline)) void dec32(u32 *L, int n) { const u32 *s = L; for (; n > 0; n--) { *L++ = *s; s += 2; } }
-/* n bytes to the framebuffer at dst (the empty asm: see out_line) */
-static __attribute__((noinline)) void row_put(u32 dst, const u8 *src, int n)
-{
-	volatile u32 *d = (volatile u32 *)dst;
-	const u32 *s = (const u32 *)(const void *)src;
-	int k;
-	for (k = n >> 4; k > 0; k--) {
-		u32 a = s[0], b = s[1], c = s[2], e = s[3];
-		__asm__("" : "+d"(a), "+d"(b), "+d"(c), "+d"(e));
-		d[0] = a; d[1] = b; d[2] = c; d[3] = e; d += 4; s += 4;
-	}
-	for (k = (n >> 2) & 3; k > 0; k--) { u32 v = *s++; __asm__("" : "+d"(v)); *d++ = v; }
-	{
-		volatile u8 *db = (volatile u8 *)d;
-		const u8 *sb = (const u8 *)s;
-		for (k = n & 3; k > 0; k--) { u32 v = *sb++; __asm__("" : "+d"(v)); *db++ = (u8)v; }
-	}
-}
+/* n bytes to the framebuffer at dst (row_move, below) */
+static void row_move(u32 d, u32 s, u32 n);
+static void row_put(u32 dst, const u8 *src, int n) { row_move(dst, (u32)src, (u32)n); }
 
 /* Hold-and-modify (HRM "Hold-And-Modify Mode"; AGA: WinUAE drawing.cpp decode_ham_pixel_aga_fast).
  * HAM6: planes 5,6 are the control bits (00 palette 0-15, 01 blue, 10 red, 11 green), the 4 data
@@ -2106,17 +2091,41 @@ static const u8 *dpf_map(u16 c2, u16 c3)
  * show within 64 frames), not a whole-screen redraw once a second, which stalled everything for
  * one long frame. */
 static u32 last_sig, roll;
-u32 rnd_band;                                   /* diag.h D_RND_BAND: 1 the rolling band, also with M bits */
+u32 rnd_band;                                   /* diag.h D_RND_BAND: bit 0 the rolling band, also with M bits; bit 1 no reuse for scrolling */
 u32 rnd_mpages, rnd_mlines;                     /* diag.h D_RND_MPAGES, D_RND_MLINES: written pages found, lines they drew */
+u32 rnd_scroll, rnd_scrrows;                    /* diag.h D_RND_SCROLL, D_RND_SCRROWS: frames reused for scrolling, rows moved */
 #define PG_BITS 2048                            /* chip RAM pages (8 MB) */
 #define PL_MAX 256                              /* pages a line layout shows, listed (struct rsig pl) */
-/* in exec memory (sig_alloc; the cartridge has no room for it): none, the rolling band */
+/* a displayed line of a frame whose display changed, for the next frame's reuse (scr_move, "Scrolling") */
+struct lrec {
+	u32 o, k;                                   /* first shown pixel: plane 0's bit address (8 x byte + skip); the mapping's key */
+	s32 a;                                      /* bits plane 0's rows move on per line */
+	u16 ox, wm;                                 /* first Mac column, Mac columns */
+	u8 f, pad[3];                               /* LF_* */
+};
+#define LF_X2    1                              /* lores pixels doubled (xs 2) */
+#define LF_DEC   2                              /* super-hires shown 2:1 */
+#define LF_ONE   4                              /* one fetch for all planes (skip = skip2), no HAM, no ECS super-hires: may shift */
+#define LF_SHOWN 0x80
+#define SA_MOVE  1                              /* struct rsig act: the rows moved from line src, */
+#define SA_DRAW  2                              /* drawn, */
+#define SA_STRIP 3                              /* moved sideways by sh shown pixels, the exposed strip drawn; */
+#define SA_WR    0x10                           /* rows written in the first round */
+/* in exec memory (sig_alloc; the cartridge has no room for it): none, the rolling band and no reuse */
 struct rsig {
 	u32 sig[312][8];                            /* row signature per line and plane (9984 bytes) */
 	u32 chk[PG_BITS / 32], mod[PG_BITS / 32];   /* this frame: pages looked at, found written */
 	u16 pl[PL_MAX];                             /* the pages the line layout map_key shows (chip RAM page numbers) */
 	u32 pl_n, pl_ok, rec;                       /* listed; the list is whole for map_key; listing this frame */
 	u8 ok[312];                                 /* the line's signatures are those of its bytes */
+	struct lrec lr[2][312];                     /* lr[lr_cur]: this frame's lines (recorded when its display changed), the other the last recorded */
+	u32 osp[312];                               /* the sprite signatures before the moves (spr_lsig) */
+	s16 sh[312];                                /* a line moved sideways: its shift in shown pixels */
+	u8 act[312];                                /* per line: SA_* (0: nothing to do) */
+	s16 usrc[624], ush[624];                    /* per field row (scr_move): the field row it takes its rows from, their shift */
+	u8 uact[624];                               /* per field row: SA_* | SA_WR */
+	u32 tsig[312][8];                           /* the signatures before the moves */
+	u8 tok[312];
 };
 static struct rsig *rsg;
 static u32 map_key;
@@ -2392,6 +2401,175 @@ static int last_direct = -1, s_firstp, s_lastp, s_ham, s_multi, pal_ehb;
 static u16 s_sfm;
 
 #define ROW_MARK(r) do { if ((u32)(r) < MAXROWS) rows_now[(u32)(r) >> 5] |= 1u << ((r) & 31); } while (0)
+
+/* Scrolling (frame reuse; the row "Frame reuse for scrolling"): a frame whose display differs from the last drawn one
+ * only in the plane pointers and BPLCON1 (vecs_render: ssig, the signature without their values) keeps the rows it
+ * can instead of a full redraw. Each frame whose display changed records its displayed lines (struct lrec): plane
+ * 0's bit address of the first shown pixel, a key of the line's mapping (mode, BPLCON2-4, FMODE, fetch, modulos,
+ * window, output columns, the other planes' bit offsets from plane 0) and its row advance. A field row of the new
+ * frame (a line, or each half of an interlaced one) takes the rows of the field row before with the same key whose
+ * address lies a whole number of field rows away from its own (rounded: up to half a row off): the same address moves the rows in the frame buffer (vertical scroll), another
+ * shifts them sideways by the difference in shown pixels (horizontal scroll; only with one fetch for all planes, no
+ * HAM, no ECS super-hires, no sprite on the line before, 8 bits a pixel or more, and an even difference when shown
+ * 2:1), and only the exposed strip is drawn from the bitplanes. A line with no such line before, or whose source
+ * rows are gone, is drawn; a line in a written page, under a blit or with changed sprites as in any frame. The rows
+ * are moved before any line is drawn (vecs_render's first pass works out the lines, its second draws): first the
+ * lines that take a line below or their own, top down, then those that take one above, bottom up, where one whose
+ * source was written in the first round is drawn instead. The moved lines take the sprite signatures of the lines
+ * they show. A frame buffer base move (Mac.card's SetPanning) was not taken: the rows of a line differ in number
+ * (256 lines on 480 rows), so a scroll by one line is no whole number of rows. Needs the M bits (with the rolling
+ * band a CPU write into a moved line would not show) and the records of the frame before; a new row mapping
+ * (vfirst, hfirst, interlace, centring), no line kept, or bit 1 of D_RND_BAND (the A/B) makes it a full redraw. */
+/* n bytes from s to d in the frame buffer, which may overlap (a row shifted in place): MOVEM.L of 32 bytes at a time
+ * (one instruction for eight longs; on the 68040 misaligned operands are allowed), from the start when d lies below s
+ * or apart, else from the end */
+static __attribute__((noinline)) void row_move(u32 d, u32 s, u32 n)
+{
+	register u32 a0 __asm__("a0"), a1 __asm__("a1"), d0 __asm__("d0");
+	if (d == s || !n) return;
+	if (d < s || d >= s + n) {
+		a0 = s; a1 = d; d0 = n >> 5;
+		if (d0) __asm__ volatile("1:\tmovem.l (%%a0)+,%%d1-%%d6/%%a2-%%a3\n\tmovem.l %%d1-%%d6/%%a2-%%a3,(%%a1)\n\tlea 32(%%a1),%%a1\n\tsubq.l #1,%%d0\n\tbne.s 1b"
+		                         : "+a"(a0), "+a"(a1), "+d"(d0) : : "d1", "d2", "d3", "d4", "d5", "d6", "a2", "a3", "memory", "cc");
+		for (n &= 31; n >= 4; n -= 4) { *(volatile u32 *)a1 = *(const volatile u32 *)a0; a0 += 4; a1 += 4; }
+		for (; n; n--) *(volatile u8 *)a1++ = *(const volatile u8 *)a0++;
+	} else {
+		a0 = s + n; a1 = d + n;
+		for (; n & 3; n--) *(volatile u8 *)--a1 = *(const volatile u8 *)--a0;
+		for (; n & 31; n -= 4) { a0 -= 4; a1 -= 4; *(volatile u32 *)a1 = *(const volatile u32 *)a0; }
+		d0 = n >> 5;
+		if (d0) __asm__ volatile("1:\tlea -32(%%a0),%%a0\n\tmovem.l (%%a0),%%d1-%%d6/%%a2-%%a3\n\tmovem.l %%d1-%%d6/%%a2-%%a3,-(%%a1)\n\tsubq.l #1,%%d0\n\tbne.s 1b"
+		                         : "+a"(a0), "+a"(a1), "+d"(d0) : : "d1", "d2", "d3", "d4", "d5", "d6", "a2", "a3", "memory", "cc");
+	}
+}
+/* the Mac rows [*a, *b) of field half h of line y under the mapping m (vecs_render: vfirst, hfirst, hl, oy, fields) */
+static __attribute__((optimize("Os"))) void line_rows(const int *m, int y, int h, int *a, int *b)
+{
+	int d = y - m[0], r0, r1, s;
+	if (m[3] >= 0) { r0 = m[3] + 2 * d; r1 = r0 + 2; }
+	else { r0 = d * (int)fbh / m[1]; r1 = (d + 1) * (int)fbh / m[1]; }
+	if (r1 > (int)fbh) r1 = (int)fbh;
+	if (r0 < 0 || r1 <= r0) { *a = *b = 0; return; }
+	if (m[4] == 2) {
+		if (m[3] >= 0) { r0 += h; r1 = r0 + 1; }
+		else { s = 2 * d + h; r0 = s * (int)fbh / (2 * m[2]); r1 = (s + 1) * (int)fbh / (2 * m[2]); }
+		if (r1 > (int)fbh) r1 = (int)fbh;
+	}
+	*a = r0; *b = r1 > r0 ? r1 : r0;
+}
+/* vecs_render's sig without the values of the plane pointers and BPLCON1 (Scrolling): made only when sig changed */
+static __attribute__((noinline, optimize("Os"))) u32 scr_sig(const struct cev *ev, u32 nev, const u16 *r)
+{
+	u32 h = sig_add(2166136261u, nev), i, reg, v, k;
+	for (i = 0; i < nev; i++) {
+		reg = ev[i].reg; v = ev[i].val; k = ((u32)ev[i].line << 16) ^ (reg << 20);
+		if (reg >= 0x180 && reg < 0x1C0) continue;
+		if (reg == 0x106) v &= 0x1DFF;
+		h = sig_add(h, (reg >= 0xE0 && reg < 0x100) || reg == 0x102 ? k : k ^ v);
+	}
+	for (i = 0x8E >> 1; i <= (0x94 >> 1); i++) h = sig_add(h, r[i]);
+	for (i = 0x100 >> 1; i <= (0x10C >> 1); i++) if (i != (0x102 >> 1)) h = sig_add(h, r[i]);
+	return sig_add(sig_add(h, r[0x1E4 >> 1]), r[0x1FC >> 1]);
+}
+/* the plan and the moves of a reused frame (Scrolling, above), per field row: unit u is half u % nh of line u / nh
+ * (nh 2 with interlace, whose field rows lie half a line's advance apart and are moved apart: a scroll by one bitmap
+ * row moves each one into the other field). lr[nw] holds this frame's lines, lr[nw ^ 1] the last drawn frame's; m the
+ * row mapping, bg the background pixel. Then each line's act (SA_MOVE, SA_STRIP or SA_DRAW for the second pass, which
+ * draws a line whole or its strip): drawn when a half is, its two halves moved alike or drawn; it takes the sprite
+ * signature of its source line, and with keep (the M-bit signatures belong to the frame before, map_key) its row
+ * signatures, when both halves come from one line moved as it was (else a line with a sprite before is drawn, and
+ * it has no signatures). Returns the rows moved, ~0 when no line could be kept (a full redraw then). */
+static __attribute__((noinline, optimize("Os"))) u32 scr_move(struct rsig *g, int nw, const int *m, u32 bg, int keep)
+{
+	const struct lrec *ln = g->lr[nw], *lo = g->lr[nw ^ 1], *n;
+	int nh = m[4], nu = 312 * nh, u, uu, y, yy, k, h, a, b, c, rr, q0, q1, sx, kept = 0, bpp = fbdepth == 8 ? 1 : fbdepth == 16 ? 2 : (fbdepth == 32 || fbdepth == 24) ? 4 : 0;
+	u32 rows = 0, da, sa;
+	s32 q, t, an, au;
+	for (u = 0; u < nu; u++) {
+		u8 act = 0;
+		y = u / nh; h = u - y * nh; n = &ln[y];
+		uu = u; g->ush[u] = 0;
+		if (n->f & LF_SHOWN) {
+			act = SA_DRAW;
+			au = n->a / nh;                             /* bits a field row lies from the next */
+			if (n->k && au && (lo[y].f & LF_SHOWN)) {
+				/* the field row before at a whole number of field rows from this one's address, rounded */
+				q = (s32)(n->o - lo[y].o); an = au < 0 ? -au : au;
+				k = q / au; t = q - k * au;
+				if (2 * (t < 0 ? -t : t) > an) k += (t < 0) == (au < 0) ? 1 : -1;
+				uu = u + k;
+			}
+			yy = uu >= 0 ? uu / nh : 0;
+			if (n->k && uu >= 0 && uu < nu && lo[yy].k == n->k && (lo[yy].f & LF_SHOWN)) {
+				q = (s32)(n->o - lo[yy].o) + (h - (uu - yy * nh)) * au;
+				if (!q) act = uu == u ? 0 : SA_MOVE;
+				else if ((n->f & lo[yy].f & LF_ONE) && bpp && !spr_lsig[yy] && !((n->f & LF_DEC) && (q & 1))) {
+					t = (n->f & LF_DEC) ? q / 2 : q;
+					if ((t < 0 ? -t : t) * ((n->f & LF_X2) ? 2 : 1) < (s32)n->wm) { act = SA_STRIP; g->ush[u] = (s16)t; }
+				}
+			}
+			if (act != SA_DRAW) kept = 1;
+		}
+		g->uact[u] = act; g->usrc[u] = (s16)uu;
+	}
+	if (!kept) return ~0u;
+	/* the moves: first the field rows that take one below or their own, top down, then those that take one above,
+	 * bottom up; one whose source was written in the first round is drawn */
+	for (c = 0; c < 2; c++)
+		for (u = c ? nu - 1 : 0; c ? u >= 0 : u < nu; u += c ? -1 : 1) {
+			k = g->uact[u]; uu = g->usrc[u];
+			if ((k != SA_MOVE && k != SA_STRIP) || (uu < u) != c) continue;
+			if (c && (g->uact[uu] & SA_WR)) { g->uact[u] = SA_DRAW; continue; }
+			y = u / nh; h = u - y * nh; yy = uu / nh;
+			n = &ln[y];
+			sx = g->ush[u] * ((n->f & LF_X2) ? 2 : 1);
+			if (!c) g->uact[u] = (u8)(k | SA_WR);
+			line_rows(m, y, h, &a, &b);
+			if (a >= b) continue;
+			line_rows(m, yy, uu - yy * nh, &q0, &q1);
+			if (q0 >= q1) { g->uact[u] = (u8)(SA_DRAW | (c ? 0 : SA_WR)); continue; }
+			/* every row from the source's first; that row itself (shifted in place) last */
+			for (rr = a; rr <= b; rr++) {
+				int r = rr < b ? (rr == q0 ? -1 : rr) : (q0 >= a && q0 < b ? q0 : -1);
+				if (r < 0) continue;
+				da = fb + (u32)r * fbrow; sa = fb + (u32)q0 * fbrow;
+				if (!bpp) row_move(da, sa, fbrow);
+				else if (sx >= 0) row_move(da + n->ox * (u32)bpp, sa + (n->ox + (u32)sx) * (u32)bpp, (n->wm - (u32)sx) * (u32)bpp);
+				else row_move(da + (n->ox - (u32)sx) * (u32)bpp, sa + n->ox * (u32)bpp, (n->wm + (u32)sx) * (u32)bpp);
+				if ((u32)r < MAXROWS) { row_span((u32)r, da, n->ox, (u32)n->ox + n->wm, bg); ROW_MARK(r); }
+				rows++;
+			}
+		}
+	/* per line: what the second pass draws, the source line of its sprites and signatures */
+	if (keep) { row_move((u32)g->tsig, (u32)g->sig, sizeof g->sig); row_move((u32)g->tok, (u32)g->ok, sizeof g->ok); }
+	row_move((u32)g->osp, (u32)spr_lsig, sizeof g->osp);
+	for (y = 0; y < 312; y++) {
+		int dr = 0, st = 0, mv = 0, one = 1, s0 = 0;
+		yy = -1;
+		for (h = 0; h < nh; h++) {
+			u = y * nh + h; k = g->uact[u] & 15; uu = g->usrc[u] / nh;
+			if (k == SA_DRAW) dr = 1;
+			else if (k == SA_MOVE || k == SA_STRIP) {
+				if (k == SA_STRIP) { if (st && g->ush[u] != s0) dr = 1; st = 1; s0 = g->ush[u]; } else mv = 1;
+				if (yy >= 0 && uu != yy) one = 0;
+				yy = uu;
+			} else if (yy >= 0 ? yy != y : 0) one = 0;
+			else { if (yy >= 0 && y != yy) one = 0; yy = y; }
+		}
+		if (st && mv) dr = 1;                           /* halves moved unlike */
+		k = dr ? SA_DRAW : st ? SA_STRIP : mv ? SA_MOVE : 0;
+		if (k && k != SA_DRAW) {
+			if (!one && (g->osp[g->usrc[y * nh] / nh] || g->osp[g->usrc[y * nh + nh - 1] / nh])) k = SA_DRAW;
+			else spr_lsig[y] = one ? g->osp[yy] : 0;
+		}
+		g->act[y] = (u8)k; g->sh[y] = (s16)s0;
+		if (keep && k) {
+			g->ok[y] = k == SA_MOVE && one ? g->tok[yy] : 0;
+			if (g->ok[y]) for (h = 0; h < 8; h++) g->sig[y][h] = g->tsig[yy][h];
+		}
+	}
+	return rows;
+}
 /* vecs_render is built for size (the cartridge's room); its per-pixel loops are in the functions it
  * calls, built for speed */
 __attribute__((optimize("Os"))) void vecs_render(void)
@@ -2405,10 +2583,13 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	static u16 spx[MAXSP];
 	static u8 spc[MAXSP];
 	u8 *raw = (u8 *)raw32;
-	u32 nev, e = 0, y, p, i, cop = CRL(0x080), pt[8], sig = 2166136261u, esig = 2166136261u;
+	static u32 last_ssig, scan_ssig;
+	static int rec_ok, lr_cur, lmap[6];        /* Scrolling (scr_move): records of the last recorded frame, which; its row mapping */
+	u32 nev, e = 0, y, p, i, cop = CRL(0x080), pt[8], sig = 2166136261u, esig = 2166136261u, ssig, kk = 0;
 	u32 dlo[32], dhi[32], bgpx;
 	const u32 *lp;
-	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb, mb, mq = 0;
+	struct lrec *lw;
+	int nd, palok, vfirst = -1, ys = 1, oy = 0, hfirst = 0, full, direct, dhv = 0, swb, mb, mq = 0, sc, pass, kd, recd = 0, scx;
 	u32 cs = MREC->chip;
 	int lace_frame = 0, shf = 0, firstp, lastp, hl = 1;
 	/* the line layout (worked out again after a copper write; lay 0), kept from line to line: lay 1
@@ -2425,7 +2606,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	 * when it is switched back out, force one full redraw (background fill and CLUT included). */
 	{
 		static u32 rtg_was;
-		if (RTGINFO[6]) { rtg_shadow(!rtg_was); rtg_was = 1; return; }
+		if (RTGINFO[6]) { rtg_shadow(!rtg_was); rtg_was = 1; rec_ok = 0; return; }
 		if (rtg_was) { rtg_was = 0; last_sig = 0; lastbg = 0xffffffff; clut_valid = 0; }   /* new signature -> full redraw */
 	}
 
@@ -2443,7 +2624,8 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	nev = copper_run();
 	const struct cev *const ev = ev_buf;
 	for (p = 0; p < 8; p++) pt[p] = ((u32)r[(0xE0 >> 1) + 2 * p] << 16) | r[(0xE2 >> 1) + 2 * p];
-	/* signatures: sig = the display setup, esig = the colour moves (with pal_gen: the palette) */
+	/* signatures: sig = the display setup, esig = the colour moves (with pal_gen: the palette), ssig = sig without the
+	 * values of the plane pointers and BPLCON1 (Scrolling) */
 	sig = sig_add(sig, nev);
 	for (i = 0; i < nev; i++) {
 		u32 reg = ev[i].reg, v = ev[i].val, k = ((u32)ev[i].line << 16) ^ (reg << 20);
@@ -2455,6 +2637,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	for (i = 0xE0 >> 1; i < (0x100 >> 1); i++) sig = sig_add(sig, r[i]);
 	for (i = 0x100 >> 1; i <= (0x10C >> 1); i++) sig = sig_add(sig, r[i]);
 	sig = sig_add(sig, r[0x1E4 >> 1]); sig = sig_add(sig, r[0x1FC >> 1]);
+	ssig = sig == last_sig ? last_ssig : scr_sig(ev, nev, r);       /* the same display setup: the same ssig */
 	/* top-of-frame state for the log line */
 	{
 		u32 k = 0;
@@ -2477,12 +2660,13 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	 * field, e.g. 256 lines, while the screen may use fewer, WB 640x400 = 200), the palette at the
 	 * first of them (refpal), whether it changes further down or HAM is used (then one CLUT cannot
 	 * show the frame), and the palette the frame leaves behind: like the registers of the chips, the
-	 * palette keeps what the copper wrote. dsig = signature of the colours the frame shows. */
-	if (sig != last_sig || esig != last_esig || pal_gen != last_gen) {
+	 * palette keeps what the copper wrote. dsig = signature of the colours the frame shows. Plane pointers and BPLCON1
+	 * take no part in it (ssig). */
+	if (ssig != scan_ssig || !last_sig || esig != last_esig || pal_gen != last_gen) {
 		u16 c0 = r[0x100 >> 1], c2 = r[0x104 >> 1], c3 = r[0x106 >> 1], ds = r[0x8E >> 1], de = r[0x90 >> 1], d2 = 0;
 		int v2 = 0, yy, chg = -1, ehb0 = 0, ehbm = 0, colev = 0, shr0 = 0;
 		u32 k = 0;
-		last_esig = esig;
+		last_esig = esig; scan_ssig = ssig;
 		s_firstp = s_lastp = -1; s_ham = 0; s_sfm = r[0x1FC >> 1]; s_bg24 = aga_pal[0];
 		dsig = 2166136261u;
 		for (i = 0; i < 256; i++) fpal[i] = pal0[i] = aga_pal[i];
@@ -2528,7 +2712,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	}
 	firstp = s_firstp; lastp = s_lastp;
 	renders++;
-	if (!fb || !rgbl) return;
+	if (!fb || !rgbl) { rec_ok = 0; return; }
 	direct = clut_own && !s_ham && !s_multi;
 	if (clut_own && (clut_chk || direct != last_direct || !clut_valid)) {
 		if (direct) clut_load(refpal); else clut_rgb332();
@@ -2537,16 +2721,20 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	clut_direct = direct;
 	bgpx = direct ? 0 : pix24(s_bg24);
 	full = sig != last_sig || direct != last_direct || (!direct && dsig != last_dsig);
-	if (bgpx != lastbg || direct != last_direct) { fill_px(bgpx); lastbg = bgpx; full = 1; }
-	last_direct = direct; last_dsig = dsig;
-	if (full) { last_sig = sig; rnd_full++; }
+	/* only the plane pointers or BPLCON1 changed: the rows are reused (Scrolling, scr_move) */
+	sc = full && last_sig && ssig == last_ssig && direct == last_direct && (direct || dsig == last_dsig) && !s_multi && rec_ok;
+	if (bgpx != lastbg || direct != last_direct) { fill_px(bgpx); lastbg = bgpx; full = 1; sc = 0; }
+	last_direct = direct; last_dsig = dsig; last_ssig = ssig;
+	if (full) last_sig = sig;
 	roll = (roll + 1) & 63;
 	/* modified pages or the rolling band (Render policy, above) */
-	mb = mbit_self == 1 && !rnd_band && rsg;
+	mb = mbit_self == 1 && !(rnd_band & 1) && rsg;
 	{
 		static int last_mb = -1;
 		if (mb != last_mb) { last_mb = mb; map_key = 0; puts_(mb ? "[vecs] renderer: modified pages (M bits)\n" : "[vecs] renderer: rolling band\n"); }
 	}
+	if (!mb || (rnd_band & 2)) sc = 0;
+	if (sc) full = 0; else if (full) rnd_full++;
 	if (mb) for (i = 0; i < PG_BITS / 32; i++) { rsg->chk[i] = 0; rsg->mod[i] = 0; }
 	lm_next = 0;
 	/* take the blitter's dirty ranges (we run inside the VIA tick, where no Amiga code and so no
@@ -2567,8 +2755,14 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	lay = 0;
 	rnd_copclk += clk_since(tc, kc);
 	tc = t2_now(); kc = ticks_c;
+	/* a reused frame (sc) goes through its lines twice: the first pass records them, scr_move moves their rows, the
+	 * second draws what is left */
+	for (pass = sc ? 0 : 1; pass < 2; pass++) {
+	lw = rsg && (!pass || full) ? rsg->lr[lr_cur] : 0;          /* the lines recorded: a reused frame, a full redraw */
+	if (lw) { recd = 1; for (y = 0; y < 312; y++) lw[y].f = 0; }
+	kd = 1; scx = lw || sc;
 	for (y = 0; y < 312; y++) {
-		int row, rowe, draw, dpf, swiv, sm, out, band, sp;
+		int row, rowe, draw, dpf, swiv, sm, out, band, sp, st;
 		u32 lsig;
 		while (e < nev && ev[e].line <= y) {
 			lay = 0; lm_next = 0;
@@ -2578,11 +2772,11 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 			else if (reg >= 0x180 && reg < 0x1C0) { if (s_multi && aga_setcol(fpal, (u32)(reg - 0x180) >> 1, ev[e].val, r[0x106 >> 1], r[0x104 >> 1])) palok = 0; }
 			else if (reg == 0x8E || reg == 0x90) dhv = 0;
 			else if (reg == 0x1E4) dhv = chip_ecs;          /* DIWHIGH: ECS Agnus and later */
-			else if (reg >= 0x120 && reg < 0x180) spr_move(reg, ev[e].val);
+			else if (reg >= 0x120 && reg < 0x180) { if (pass) spr_move(reg, ev[e].val); }
 			else if (reg == 0x096) dmac = (ev[e].val & 0x8000) ? (u16)(dmac | (ev[e].val & 0x7FFF)) : (u16)(dmac & ~ev[e].val);
 			e++;
 		}
-		sm = spr_dma((int)y, (dmac & 0x0220) == 0x0220);          /* DMACON DMAEN + SPREN */
+		sm = pass ? spr_dma((int)y, (dmac & 0x0220) == 0x0220) : 0;          /* DMACON DMAEN + SPREN */
 		if (!lay) {
 			/* the line's layout from the registers: it holds until the copper's next write */
 			diwstrt = r[0x8E >> 1]; diwstop = r[0x90 >> 1]; dh = r[0x1E4 >> 1];
@@ -2631,6 +2825,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 				if (wd * xs > (int)fbw) { cx = (wd - (int)fbw / xs) / 2; wd = (int)fbw / xs; }
 				ox = ((int)fbw - wd * xs) / 2; if (ox < 0) ox = 0;
 				adv1 = words * 2 + mod1; adv2 = words * 2 + mod2;
+				kd = 1;
 			}
 		}
 		if ((int)y < vstart || (int)y >= vstop || lay == 2) continue;
@@ -2649,6 +2844,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 			ys = lace_frame ? 2 : 1;
 			hl = (firstp >= 0 && lastp >= firstp) ? lastp - firstp + 1 : hfirst;
 			oy = (lace_frame && 2 * hl <= (int)fbh) ? ((int)fbh - 2 * hl) / 2 : -1;
+			if (pass) {
 			{ static int last_oy = -2; if (oy != last_oy) { last_oy = oy; fill_px(bgpx); full = 1; } }   /* bars: no leftovers */
 			if (mb) mq = pg_frame(rsg, sig_add(sig, (u32)shf + 1), cs, full);    /* the lines look at their pages (mq) */
 			if (chip_aga) {         /* the fetch layout of the first display line, when it changes */
@@ -2664,11 +2860,33 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 					puts_(direct ? " clut direct\n" : clut_own ? " clut rgb332\n" : "\n");
 				}
 			}
+			}
 		}
 		row = (((int)y - vfirst) * (int)fbh) / hfirst;
 		rowe = (((int)y - vfirst + 1) * (int)fbh) / hfirst;
 		if (oy >= 0) { row = oy + 2 * ((int)y - vfirst); rowe = row + 2; }
-		draw = full;
+		draw = full; st = 0;
+		if (scx) {
+		if (lw) {
+			/* the line's record (Scrolling); its key once per layout: the planes' offsets from plane 0 hold along it
+			 * when all planes move on alike (else no key: not reused) */
+			struct lrec *q = &lw[y];
+			if (kd) {
+				u32 h = sig_add(sig_add(sig_add(sig_add(sig_add(2166136261u, bplcon0 | (u32)r[0x1FC >> 1] << 16), ((u32)r[0x104 >> 1] << 16) | r[0x106 >> 1]),
+				                                ((u32)r[0x10C >> 1] << 16) | (u16)words), ((u32)(u16)mod1 << 16) | (u16)mod2), ((u32)w << 16) | (u16)cut);
+				h = sig_add(sig_add(h, ((u32)cx << 16) | (u16)wd), ((u32)ox << 16) | ((u32)xs << 8) | ((u32)dec << 1) | (u32)ham);
+				if (ham) h = sig_add(h, (u32)skip);
+				for (p = 1; p < (u32)planes; p++) h = sig_add(h, (((pt[p] & chip_mask) - (pt[0] & chip_mask)) << 3) + (u32)((p & 1) ? skip2 : skip) - (u32)skip);
+				kk = planes > 1 && adv1 != adv2 ? 0 : h | 1;
+				kd = 0;
+			}
+			q->o = ((pt[0] & chip_mask) << 3) + (u32)skip; q->k = kk; q->a = adv1 * 8; q->ox = (u16)ox; q->wm = (u16)(wd * xs);
+			q->f = (u8)(LF_SHOWN | (xs == 2 ? LF_X2 : 0) | (dec ? LF_DEC : 0)
+			            | ((skip == skip2 || planes < 2) && !ham && !(res == 2 && chip_ecs && !chip_aga) ? LF_ONE : 0));
+		}
+		if (!pass) goto next;
+		if (sc) { int a = rsg->act[y] & 15; if (a == SA_DRAW) draw = 1; else if (a == SA_STRIP) st = 1; }
+		}
 		if (!draw && nd)
 			for (p = 0; p < (u32)planes && !draw; p++) {
 				u32 a = pt[p] & chip_mask, b = a + (u32)words * 2, k;
@@ -2682,6 +2900,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		band = !mb && !draw && !sp && (y & 63) == roll;  /* the rolling band alone */
 		sp = sp && !draw;                                /* the sprites alone */
 		draw = draw || sp || band;
+		if (st) { if (draw) st = 0; else draw = 1; }     /* the exposed strip alone (Scrolling) */
 		if (rowe > (int)fbh) rowe = (int)fbh;
 		out = draw && row >= 0 && rowe > row;
 		if ((out && sp) || (!out && sm)) rnd_sprlines++;
@@ -2690,6 +2909,9 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		if (out || sm) {
 			int eshr = res == 2 && chip_ecs && !chip_aga;     /* ECS Denise super-hires (ecs_shres_line) */
 			int rr, half, nh = ys == 2 ? 2 : 1, pw, x0, en, need, nb, bpp = fbdepth == 8 ? 1 : fbdepth == 16 ? 2 : 4;
+			/* the shown pixels [jx, jx + jn) drawn, from the fetched pixels [pa, pb) after skip: the line, or the
+			 * exposed strip of a line moved sideways (Scrolling) */
+			int jx = 0, jn = wd, pa = 0, pb = w;
 			u16 c2 = r[0x104 >> 1], c3 = r[0x106 >> 1], c4 = r[0x10C >> 1], clx = r[0x098 >> 1], clx2 = r[0x10E >> 1];
 			u8 am;
 			dpf = (bplcon0 & 0x0C00) == 0x0400 && !eshr;  /* BPLCON0 DBLPF; without effect in ECS super-hires (WinUAE drawing.cpp setbplmode) */
@@ -2707,6 +2929,11 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 			/* OCS/ECS, single playfield, 5 or more planes, PF2P 5-7: a pixel with plane 5 set shows
 			 * colour 16 (WinUAE drawing.cpp decode_denise_specials, "SWIV" scoreboard) */
 			swiv = !chip_aga && !dpf && !ham && planes >= 5 && ((c2 >> 3) & 7) >= 5;
+			if (st) {
+				int s = rsg->sh[y];
+				jx = s > 0 ? wd - s : 0; jn = s > 0 ? s : -s;
+				pa = dec ? 2 * (cx + jx) : cx + jx; pb = dec ? 2 * (cx + jx + jn) : cx + jx + jn;
+			}
 			if (out && !direct && !ham && (!palok || pal_ehb != ehb)) {
 				for (i = 0; i < 256; i++) pal[i] = pix24(lp[i]);
 				if (ehb) for (i = 0; i < 32; i++) pal[32 + i] = pix24(half24(lp[i]));
@@ -2728,13 +2955,14 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 				 * enables planes (none enabled: every pixel matches) */
 				need = out || en;
 				if (need) {
-					int n8 = (skip + w + 7) >> 3;
+					int n8 = (skip + w + 7) >> 3, i0 = st ? (skip + pa) >> 5 : 0;      /* a strip: its longs only */
+					if (st) n8 = ((skip + pb + 31) >> 5) * 4 - i0 * 4;
 					for (p = 0; p < (u32)planes; p++) {
 						s32 bpr = (s32)(words * 2 + ((p & 1) ? mod2 : mod1)) / 2;
 						s32 off = nh == 1 ? 0 : shf ? (half ? 0 : -bpr) : (half ? bpr : 0);
-						base[p] = (pt[p] + (u32)off) & chip_mask;
+						base[p] = (pt[p] + (u32)off + (u32)i0 * 4) & chip_mask;
 					}
-					if (skip2 == skip || planes < 2) c2p_line(raw32, base, 0, 1, planes, n8, x32);
+					if (skip2 == skip || planes < 2) c2p_line(raw32 + 8 * i0, base, 0, 1, planes, n8, x32);
 					else {
 						/* PF1H != PF2H: odd and even planes fetched apart, the even ones shifted */
 						const u8 *e2 = (const u8 *)rgbl;    /* free until ham_line, after the merge */
@@ -2754,7 +2982,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 					if (sm) nsp = spr_ecs_shres(sm, need ? raw + skip : 0, w, x0, c2, clx, half == 0, spx, spc, MAXSP);
 					if (half == 0) { if (need) spr_bplcol(raw + skip, w, 0, clx, clx2, 4); else spr_clx |= 1; }
 				} else {
-					if (half == 0) { if (need) spr_bplcol(raw + skip, w, am, clx, clx2, 1); else spr_clx |= 1; }
+					if (half == 0) { if (need) spr_bplcol(raw + skip + pa, pb - pa, am, clx, clx2, 1); else spr_clx |= 1; }
 					if (sm) nsp = spr_pixels(sm, need ? raw + skip : 0, w, x0, res, pw, c2, c4, clx, clx2, dpf, need ? am : 0, half == 0, spx, spc, MAXSP);
 				}
 				if (!out) break;
@@ -2780,33 +3008,57 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 						if (!dec) for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
 						else for (k = 0; k < nsp; k++) if (!(spx[k] & 1)) L[spx[k] >> 1] = spc[k];
 					} else {
-						if (dpf) { const u8 *t = dpf_map(c2, c3); for (k = 0; k < w; k++) L[k] = t[L[k]]; }
-						else if (swiv) for (k = 0; k < w; k++) if (L[k] & 0x10) L[k] = 0x10;
+						if (dpf) { const u8 *t = dpf_map(c2, c3); for (k = pa; k < pb; k++) L[k] = t[L[k]]; }
+						else if (swiv) for (k = pa; k < pb; k++) if (L[k] & 0x10) L[k] = 0x10;
 						for (k = 0; k < nsp; k++) L[spx[k]] = spc[k];
 						if (dec) dec8(L, w >> 1);
 					}
-					Li = L + cx;
+					Li = L + cx + jx;
 					if (r1 - r0 >= 2) {                                     /* rgbl: free outside HAM */
-						if (fbdepth == 8 && clut_direct && xs == 1) { src = Li; nb = wd; }
-						else nb = line_px((u8 *)rgbl, RGBL_N * 4, wd, xs, Li, 0, pal);
+						if (fbdepth == 8 && clut_direct && xs == 1) { src = Li; nb = jn; }
+						else nb = line_px((u8 *)rgbl, RGBL_N * 4, jn, xs, Li, 0, pal);
 					}
 				}
 				for (rr = r0; rr < r1; rr++) {
 					u32 ra = fb + (u32)rr * fbrow;
 					if ((u32)rr < MAXROWS && (row_x0[rr] != (u16)ox || row_x1[rr] != (u16)(ox + wd * xs)))
 						row_span((u32)rr, ra, (u32)ox, (u32)(ox + wd * xs), bgpx);
-					if (nb) { row_put(ra + (u32)(ox * bpp), src, nb); rnd_rows++; }
+					if (nb) { row_put(ra + (u32)((ox + jx * xs) * bpp), src, nb); rnd_rows++; }
 					else if (ham) out_rgb(ra, ox, wd, xs, Lh);
-					else out_line(ra, ox, wd, xs, Li, pal);
+					else out_line(ra, ox + jx * xs, jn, xs, Li, pal);
 					ROW_MARK(rr);
 				}
 			}
 		}
 		if (band && out) { rnd_bandclk += clk_since(tb, kb); rnd_bandrows += (u32)(rowe - row); }
+	next:
 		for (p = 0; p < (u32)planes; p++) pt[p] += (p & 1) ? adv2 : adv1;
+	}
+	if (!pass) {
+		/* the rows moved under the same row mapping (else a full redraw), then the second pass from the frame's start */
+		int mp[6];
+
+		mp[0] = vfirst; mp[1] = hfirst; mp[2] = hl; mp[3] = oy; mp[4] = ys; mp[5] = shf;
+		for (i = 0; i < 6 && mp[i] == lmap[i]; i++) ;
+		/* the moved lines keep their row signatures (scr_move): the new layout's pages listed anew, its signatures
+		 * not made unknown (pg_frame) */
+		if (i < 6 || vfirst < 0 || (kk = scr_move(rsg, lr_cur, mp, bgpx, map_key != 0)) == ~0u) { sc = 0; full = 1; rnd_full++; }
+		else {
+			rnd_scrrows += kk;
+			if (map_key) { map_key = sig_add(sig, (u32)shf + 1); rsg->pl_ok = 0; }
+			rnd_scroll++;
+		}
+
+		for (i = 0; i < 256; i++) r[i] = CR(i * 2);
+		for (p = 0; p < 8; p++) pt[p] = ((u32)r[(0xE0 >> 1) + 2 * p] << 16) | r[(0xE2 >> 1) + 2 * p];
+		e = 0; lay = 0; lm_next = 0; dhv = 0; vfirst = -1; dmac = dmacon;
+	}
 	}
 	rnd_lineclk += clk_since(tc, kc);
 	if (mb && rsg->rec) rsg->pl_ok = rsg->pl_n <= PL_MAX;       /* the layout's pages listed */
+	if (recd) lr_cur ^= 1;
+	rec_ok = recd || (!full && rec_ok);
+	lmap[0] = vfirst; lmap[1] = hfirst; lmap[2] = hl; lmap[3] = oy; lmap[4] = ys; lmap[5] = shf;
 	for (i = 0; i < MAXROWS / 32; i++) {
 		u32 gone = full ? rows_shown[i] & ~rows_now[i] : 0, k;
 		for (k = 0; gone; k++, gone >>= 1) if (gone & 1) fill_rows(i * 32 + k, i * 32 + k + 1, bgpx);
@@ -2829,7 +3081,8 @@ static const struct dx_ent dx_vecs[] = {
 	DX_V(D_RND_CLK, rnd_clk, DG_RENDER), DX_V(D_RND_ROWS, rnd_rows, DG_RENDER), DX_V(D_RND_FULL, rnd_full, DG_RENDER),
 	DX_V(D_RND_MAX, rnd_max, DG_RENDER), DX_V(D_RND_COPCLK, rnd_copclk, DG_RENDER), DX_V(D_RND_LINECLK, rnd_lineclk, DG_RENDER),
 	DX_V(D_RND_BANDROWS, rnd_bandrows, DG_RENDER), DX_V(D_RND_BANDCLK, rnd_bandclk, DG_RENDER), DX_V(D_RND_SPRLINES, rnd_sprlines, DG_RENDER),
-	DX_V(D_RND_BAND, rnd_band, DG_RENDER), DX_V(D_RND_MPAGES, rnd_mpages, DG_RENDER), DX_V(D_RND_MLINES, rnd_mlines, DG_RENDER), DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
+	DX_V(D_RND_BAND, rnd_band, DG_RENDER), DX_V(D_RND_MPAGES, rnd_mpages, DG_RENDER), DX_V(D_RND_MLINES, rnd_mlines, DG_RENDER),
+	DX_V(D_RND_SCROLL, rnd_scroll, DG_RENDER), DX_V(D_RND_SCRROWS, rnd_scrrows, DG_RENDER), DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
 	DX_V(D_CLUT_OWN, clut_own, DG_RENDER), DX_V(D_CLUT_DIRECT, clut_direct, DG_RENDER), DX_V(D_FB, fb, DG_RENDER),
 	DX_V(D_FBROW, fbrow, DG_RENDER), DX_V(D_FBW, fbw, DG_RENDER), DX_V(D_FBH, fbh, DG_RENDER), DX_V(D_FBDEPTH, fbdepth, DG_RENDER),
 	DX_V(D_COP_C2, cop_c2, DG_RENDER), DX_V(D_LASTCOP, lastcop, DG_RENDER), DX_V(D_LASTC2, lastc2, DG_RENDER),
