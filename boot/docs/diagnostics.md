@@ -80,7 +80,8 @@ none named: all, VBR 0 last (the Amiga vector table stays at page 0 afterwards).
 one trapped custom-register and CIA write (again with the extension's "flush all" cell set, diag.h D_FLUSH_ALL: items
 "<write>, PFLUSHA in every path", the trap paths' descriptor changes flushed with PFLUSHA instead of PFLUSH (An) of the
 page; the VBR 0 reads likewise; analysis/gap-plan.md G2), a BLTAFWM write through the cells' writable alias $DFE000 (no trap; timed at
-IPL 7), the CPU time per word of an emulated blit (A to D copy, A, B and C to D cookie-cut), at IPL 7 an A-line
+IPL 7), a BLTAFWM and an INTREQ write as Line-A sites (the loops' writes made sites through diag.h D_FN_ALINE for the
+measurement; analysis/gap-plan.md G5a, docs/cartridge.md "Line-A sites"), the CPU time per word of an emulated blit (A to D copy, A, B and C to D cookie-cut), at IPL 7 an A-line
 exception with RTE through a private vector table, PFLUSHA and PFLUSH (An) each with the table walk after it, CPUSHA BC
 with clean caches and after 4 KB written, a VIA1 register read and write, the
 renderer per display mode (an unchanged frame with its copper run and signatures, its rolling band and the band's

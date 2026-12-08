@@ -3,6 +3,9 @@
  * "Run >NIL: crashtest":
  *  1. a child process executes ILLEGAL (vector 4): DOS's trap handler ends it with its requester;
  *     the report is written at once;
+ *  1a. a child process ("crashtest A-line") executes the A-line word $A123, which is no Line-A site of the extension
+ *     (cart/cart.S aline_hook, analysis/gap-plan.md G5a): it is reported ("[exc] vector 0A") and passed on to
+ *     exec's handler as before, and the report is written at once;
  *  1b. a child process ("crashtest loop") writes the custom register $DFF1FE after putting that address into the
  *     extension's fault loop test cell (cart/diag.h D_LOOP_TEST, found through the diagnostic table at RTGINFO[15];
  *     development builds): the access fault is taken doing nothing and comes back, the fault-loop guard (cart/chip.c
@@ -62,6 +65,12 @@ static void child_illegal(void)
 	__asm__ volatile(".short 0x4AFC");
 }
 
+static void child_aline(void)
+{
+	say("[crashtest] child 1a: A-line word\n");
+	__asm__ volatile(".short 0xA123");
+}
+
 /* the address of a diagnostic table cell (cart/diag.h), 0 when the build has none */
 static volatile u32 *dx_cell(unsigned id)
 {
@@ -119,6 +128,9 @@ int _start(void)
 	if (!dos) return 20;
 	say("[crashtest] step 1\n");
 	spawn(dos, child_illegal, "crashtest child 1");
+	call(dos, -198, 0, 150, 0, 0);
+	say("[crashtest] step 1a\n");
+	spawn(dos, child_aline, "crashtest A-line");
 	call(dos, -198, 0, 150, 0, 0);
 	say("[crashtest] step 1b\n");
 	spawn(dos, child_loop, "crashtest loop");

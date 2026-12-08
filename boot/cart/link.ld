@@ -18,7 +18,8 @@ SECTIONS {
   /* RAM behind $BFF000, the page of the CIA area that neither CIA decodes (cart/chip.c mmu_enable) */
   cia_none_page = ALIGN(crash_buf + 16448, 4096);
   /* the CPU's vector table (vbr.c), a page of its own (write protected, chip.c mmu_enable): beside the
-   * page above, so one alignment serves both; vbr.c fills it at each cold start */
+   * page above, so one alignment serves both; vbr.c fills it at each cold start: the slots, the Line-A
+   * site set and exec's handlers (vecs.h AL_SET, VBR_EXEC) */
   vbr_tab = cia_none_page + 4096;
   ASSERT(vbr_tab + 4096 <= 0x00F4DC00, "no room for the page at $BFF000 and vbr_tab")
   /* room left: how far the end of the crash record (image, data copy, RAM log and record, in 16-byte

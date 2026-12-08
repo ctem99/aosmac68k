@@ -70,7 +70,9 @@ extern u32 aud_irqs_c, paula_under_c;
 
 /* private vector table (vbr.c): the CPU's table, the Amiga table programs see, the dispatch to a
  * program's own autovector (cart.S l6_handler) */
-extern u32 vbr_tab[], vbr_init_tab[], vbr_exec_tab[], vbr_fault_c;
+extern u32 vbr_tab[], vbr_init_tab[], vbr_fault_c;
+#define VBR_EXEC 768                             /* vbr_exec_tab: the Amiga table's handlers at start (exec's), in */
+#define vbr_exec_tab (vbr_tab + VBR_EXEC)        /* vbr_tab's page behind the Line-A sites (vbr.c) */
 extern volatile u32 *vbr_w, *vbr_amiga;
 extern volatile u16 disp_sr, disp_vec;
 extern u32 disp_prog;
@@ -80,12 +82,17 @@ void vbr_init(void);
 #define IST_CANARY 16                            /* longs at its bottom: the canary (64 bytes) */
 extern u32 istack[], ist_deep, ist_over_c;
 #ifndef RELEASE
-extern u32 ist_reent[4];                         /* cart.S: ISTACKM slots entered while in use */
+extern u32 ist_reent[5];                         /* cart.S: ISTACKM slots entered while in use */
 #endif
 void istack_fill(void);                          /* vbr.c: the pattern, at each cold start */
 void istack_check(u32 pc);                       /* vbr.c: from the VIA1 tick */
 void crash_istack(u32 pc, u32 lo, u32 deep);     /* crash.c: an interrupt stack overflow recorded */
 void vbr_set(int n, u32 handler);
+#define AL_SET 1024                              /* Line-A sites (vbr.c, cart.S aline_hook): their set at vbr_tab + AL_SET, */
+#define AL_N   256                               /* AL_N entries of 8 bytes */
+extern u32 aline_n, aline_sites;
+u32 aline_site(u32 pc, u32 on);                  /* vbr.c: the write at pc made a Line-A site (1) or put back (0) */
+void aline_wb(u32 a, u32 d, u32 size, u32 sr);   /* chip.c: a Line-A site's write that is not a plain register */
 void vbr_wrote(int n, u32 v);
 void vbr_adopt(u32 table);
 int  vbr_ours(int n, u32 v);

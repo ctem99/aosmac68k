@@ -39,7 +39,17 @@
  * page's M and flushes it, then in user mode a read of the page (the ATC entry made by a read) and the collector again:
  * M must be clear; the same with a write of the value read right after the read: M must be set. 16 times each (an
  * interrupt that flushes the ATC between the read and the write would hide a wrong result once, not 16 times). With
- * it the result of the extension's own check at the start (diag.h D_MBIT_SELF). Last, at task level: SERPER written, then 50 frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
+ * it the result of the extension's own check at the start (diag.h D_MBIT_SELF). Then the Line-A sites (analysis/gap-plan.md
+ * G5a; cart/cart.S aline_hook, cart/vbr.c aline_site): six writes of this program made sites through the diagnostic
+ * table (diag.h D_FN_ALINE, in supervisor mode), each run in user mode and checked by the cells it wrote: BLTAFWM by
+ * "move.w d1,$44(a0)" (N and Z of the CCR after it as MOVE sets them), BLTCPT by a long, INTENA off by "move.w
+ * #$4000,$9A(a0)" and on again by "move.w #$C000,$DFF09A" (INTENAR: custom_write ran), BLTBPT by "move.l
+ * #imm,$4C(a0)", BLTALWM from an address register; the first with a0 pointing into RAM (the plain write), and in
+ * supervisor mode; the extension's count of Line-A writes (D_ALINE_N) grown by each; on VBR 0 (the CPU's vector
+ * table is page 0, its slot $28 guarded by the extension: cart/vbr.c vbr_guard_low) the first site again, and
+ * another A-line word, which reaches the handler written at $28 (passed on); exec's handler goes back as the VBR 0
+ * view of $28 (read from vbr_tab's page, cart/vecs.h VBR_EXEC); last the sites put back, their opcode words as
+ * before. Last, at task level: SERPER written, then 50 frames counted on VHPOSR. The Amiga vector table stays page 0 afterwards
  * (vecs.c vecs_service1 at VBR 0). Result on the debug console (RTGINFO[8]). Built by "make
  * traptest", position independent, one hunk. */
 typedef unsigned int u32;
@@ -456,20 +466,21 @@ __asm__(
 "	.text\n");
 extern volatile u32 sc_arg[4];
 
-/* exec AllocMem (LVO -198) and FreeMem (-210) */
+/* exec AllocMem (LVO -198) and FreeMem (-210); a6 saved and loaded inside the asm: GCC may keep its frame pointer
+ * there (it did in _start once the Line-A step was added, and SysBase - 20 was written as a local) */
 static u32 alloc_mem(u32 size, u32 req)
 {
 	register u32 d0 __asm__("d0") = size, d1 __asm__("d1") = req;
-	register u32 a6 __asm__("a6") = *(volatile u32 *)4;
-	__asm__ volatile("jsr -198(%%a6)" : "+d"(d0), "+d"(d1) : "a"(a6) : "a0", "a1", "memory", "cc");
+	__asm__ volatile("move.l %%a6, -(%%sp)\n\tmove.l 4.w, %%a6\n\tjsr -198(%%a6)\n\tmove.l (%%sp)+, %%a6"
+	                 : "+d"(d0), "+d"(d1) :: "a0", "a1", "memory", "cc");
 	return d0;
 }
 static void free_mem(u32 mem, u32 size)
 {
 	register u32 d0 __asm__("d0") = size;
 	register u32 a1 __asm__("a1") = mem;
-	register u32 a6 __asm__("a6") = *(volatile u32 *)4;
-	__asm__ volatile("jsr -210(%%a6)" : "+d"(d0), "+a"(a1) : "a"(a6) : "d1", "a0", "memory", "cc");
+	__asm__ volatile("move.l %%a6, -(%%sp)\n\tmove.l 4.w, %%a6\n\tjsr -210(%%a6)\n\tmove.l (%%sp)+, %%a6"
+	                 : "+d"(d0), "+a"(a1) :: "d1", "a0", "memory", "cc");
 }
 
 /* the M bit in user mode: counts of M found set by the collector after a read alone (low half) and after a read with
@@ -489,6 +500,122 @@ static u32 mbit_user(void)
 		}
 	free_mem(mem, 8192);
 	return set[1] << 16 | set[0];
+}
+
+/* Line-A sites: six subroutines 16 bytes apart from al_base, each a write and "move.w ccr,d0; rts"; al_call(k, a0, v)
+ * runs subroutine k with a0 and d1 = a1 = v and returns the CCR after the write. al_vbr0() in supervisor mode at IPL
+ * 7 on VBR 0: site 0 with $2468 into BLTAFWM, then the A-line word $A123 with al_h0 written at $28; bit 0: BLTAFWM
+ * $2468, bit 1: al_h0 reached. */
+u32 al_call(u32 k, u32 a0, u32 v);
+u32 al_vbr0(void);
+__asm__(
+"	.globl	al_call, al_vbr0, al_base\n"
+"al_call:	move.l	4(%sp), %d0\n"
+"	lsl.l	#4, %d0\n"
+"	lea	al_base(%pc), %a1\n"
+"	add.l	%d0, %a1\n"
+"	move.l	%a1, -(%sp)\n"
+"	move.l	12(%sp), %a0\n"
+"	move.l	16(%sp), %d1\n"
+"	move.l	%d1, %a1\n"
+"	rts\n"						/* into subroutine k, which returns to the caller */
+"	.balignw 16, 0x4E71\n"
+"al_base:	move.w	%d1, 0x44(%a0)\n"		/* 0: BLTAFWM */
+"	move.w	%ccr, %d0\n"
+"	rts\n"
+"	.balignw 16, 0x4E71\n"
+"	move.l	%d1, 0x48(%a0)\n"			/* 1: BLTCPT */
+"	move.w	%ccr, %d0\n"
+"	rts\n"
+"	.balignw 16, 0x4E71\n"
+"	move.w	#0x4000, 0x9A(%a0)\n"		/* 2: INTENA, the master bit off */
+"	move.w	%ccr, %d0\n"
+"	rts\n"
+"	.balignw 16, 0x4E71\n"
+"	move.w	#0xC000, 0xDFF09A\n"		/* 3: INTENA, the master bit on */
+"	move.w	%ccr, %d0\n"
+"	rts\n"
+"	.balignw 16, 0x4E71\n"
+"	move.l	#0x12345678, 0x4C(%a0)\n"		/* 4: BLTBPT */
+"	move.w	%ccr, %d0\n"
+"	rts\n"
+"	.balignw 16, 0x4E71\n"
+"	move.w	%a1, 0x46(%a0)\n"			/* 5: BLTALWM */
+"	move.w	%ccr, %d0\n"
+"	rts\n"
+"al_vbr0:	movem.l	%d2-%d7/%a2-%a6, -(%sp)\n"
+"	move.l	4.w, %a6\n"
+"	lea	1f(%pc), %a5\n"
+"	jsr	-30(%a6)\n"
+"	movem.l	(%sp)+, %d2-%d7/%a2-%a6\n"
+"	rts\n"
+"1:	move.w	%sr, %d6\n"
+"	ori.w	#0x0700, %sr\n"
+"	movec	%vbr, %d2\n"
+"	move.l	%d2, %a0\n"
+"	move.l	0xC28(%a0), %d7\n"			/* exec's handler for vector 10 (vecs.h VBR_EXEC) */
+"	moveq	#0, %d0\n"
+"	movec	%d0, %vbr\n"
+"	lea	2f(%pc), %a0\n"
+"	move.l	%a0, 0x28.w\n"
+"	moveq	#0, %d3\n"
+"	lea	0xDFF000, %a0\n"
+"	move.w	#0x2468, %d1\n"
+"	bsr.w	al_base\n"
+"	.short	0xA123\n"
+"	move.l	%d7, 0x28.w\n"
+"	movec	%d2, %vbr\n"
+"	moveq	#0, %d0\n"
+"	cmp.w	#0x2468, 0xDFF044\n"
+"	bne.s	3f\n"
+"	moveq	#1, %d0\n"
+"3:	or.l	%d3, %d0\n"
+"	move.w	%d6, %sr\n"
+"	rte\n"
+"2:	moveq	#2, %d3\n"					/* al_h0: the other A-line word, stepped over */
+"	addq.l	#2, 2(%sp)\n"
+"	rte\n");
+#define R16(a) (*(volatile unsigned short *)(a))
+#define R32(a) (*(volatile u32 *)(a))
+/* the checks of the message in _start, bit 0 first; ~0 when the diagnostic table has no Line-A function */
+static u32 aline_test(void)
+{
+	u32 fn = dx_addr(D_FN_ALINE), nc = dx_addr(D_ALINE_N), base, k, ok = 0, r = 0, n0, c, c2;
+	unsigned short o[6], buf[2];
+	if (!fn || !nc) return ~0u;
+	__asm__ volatile("lea al_base(%%pc), %0" : "=a"(base));
+	for (k = 0; k < 6; k++) o[k] = R16(base + 16 * k);
+	for (k = 0; k < 6; k++) { sc_arg[0] = fn; sc_arg[1] = base + 16 * k; sc_arg[2] = 1; ok += supcall(); }
+	for (k = 0; k < 6; k++) if ((R16(base + 16 * k) & 0xFC00) != 0xA000) ok = 0;
+	if (ok == 6) r |= 1;
+	n0 = R32(nc);
+	c = al_call(0, 0xDFF000, 0x8001);
+	if (R16(0xDFF044) == 0x8001) r |= 2;
+	c2 = al_call(0, 0xDFF000, 0);
+	if ((c & 0x0F) == 0x08 && (c2 & 0x0F) == 0x04 && R16(0xDFF044) == 0) r |= 4;
+	(void)al_call(1, 0xDFF000, 0x13572468);
+	if (R32(0xDFF048) == 0x13572468) r |= 8;
+	(void)al_call(2, 0xDFF000, 0);
+	if (!(R16(0xDFF01C) & 0x4000)) r |= 16;
+	(void)al_call(3, 0, 0);
+	if (R16(0xDFF01C) & 0x4000) r |= 32;
+	(void)al_call(4, 0xDFF000, 0);
+	if (R32(0xDFF04C) == 0x12345678) r |= 64;
+	(void)al_call(5, 0xDFF000, 0x0FF0);
+	if (R16(0xDFF046) == 0x0FF0) r |= 128;
+	buf[0] = buf[1] = 0;
+	(void)al_call(0, (u32)buf - 0x44, 0x5A5A);
+	if (buf[0] == 0x5A5A && !buf[1]) r |= 256;
+	sc_arg[0] = (u32)al_call; sc_arg[1] = 0; sc_arg[2] = 0xDFF000; sc_arg[3] = 0x7777;
+	(void)supcall();
+	if (R16(0xDFF044) == 0x7777) r |= 512;
+	if (R32(nc) - n0 == 9) r |= 1024;
+	k = al_vbr0();
+	r |= (k & 3) << 11;
+	for (k = 0, ok = 0; k < 6; k++) { sc_arg[0] = fn; sc_arg[1] = base + 16 * k; sc_arg[2] = 0; ok += supcall(); }
+	for (k = 0; k < 6; k++) if (R16(base + 16 * k) != o[k]) ok = 0;
+	if (ok == 6) r |= 1 << 13;
+	return r;
 }
 
 static void hx(char *p, u32 v, int n) { while (n--) { p[n] = "0123456789ABCDEF"[v & 15]; v >>= 4; } }
@@ -544,6 +671,13 @@ int _start(void)
 			mb[100] = (char)('0' + (r >> 16) / 10); mb[101] = (char)('0' + (r >> 16) % 10);
 			say(mb);
 		}
+	}
+	{
+		static char al[] = "[traptest] Line-A: sites made ?, BLTAFWM word ?, N and Z ?, long ?, INTENA off ?, on ?, immediate long ?, An source ?, RAM ?, supervisor mode ?, writes counted ?; on VBR 0: site ?, another A-line word to the handler at $28 ?; sites put back ?\n";
+		char *p;
+		r = aline_test();
+		if (r == ~0u) say("[traptest] Line-A: no Line-A function in the diagnostic table\n");
+		else { for (p = al; *p; p++) if (*p == '?') { *p = (r & 1) ? 'y' : 'n'; r >>= 1; } say(al); }
 	}
 	/* Paula's serial port taken by a SERPER write (9600 baud) on the console's channel, whose Tx
 	 * buffer emptied before the Tx interrupt was enabled; the console's next byte on channel B (Mac

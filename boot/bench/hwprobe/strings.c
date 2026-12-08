@@ -1969,7 +1969,10 @@ const char *const str_tab[S__COUNT] = {
 	[S_SPK_STILL_BAND] = "unchanged, rolling band", [S_SPK_CPU_BAND] = "CPU-drawn change shown after, rolling band",
 	[S_DX_RND_SCROLL] = "Frames reused for scrolling", [S_DX_RND_SCRROWS] = "Rows moved for scrolling",
 	[S_DX_ISTACK] = "Interrupt stack (16 KB)", [S_DX_ISTACK_DEEP] = "Interrupt stack, deepest use (bytes)",
-	[S_DX_ISTACK_OVER] = "Interrupt stack overflows found", [S_DX_ISTACKM_REENT] = "ISTACKM slots entered while in use (l6, acc, trace, scc)",
+	[S_DX_ISTACK_OVER] = "Interrupt stack overflows found", [S_DX_ISTACKM_REENT] = "ISTACKM slots entered while in use (l6, acc, trace, scc, aline)",
+	[S_DX_ALINE_N] = "Line-A site writes carried out", [S_DX_ALINE_SITES] = "Line-A sites", [S_DX_FN_ALINE] = "Line-A site function",
+	[S_SPI_W_ALINE] = "BLTAFWM word write, Line-A", [S_SPI_W_ALINE_IR] = "INTREQ write, Line-A",
+	[S_SP_R_NOSITE] = "the extension took the loop's write as no Line-A site",
 	[S_SPK_SCROLL] = "scrolling frame", [S_SPK_SCROLLX] = "scrolling frame, sideways",
 	[S_SPK_SCROLLOFF] = "scrolling frame, rows unlike a full redraw", [S_SPU_ROWS] = "rows",
 	[S_SP_RNDREUSE] = "Renderer, %s, %s: %u of %u renders reused, %u rows moved, %u rows drawn\n",
@@ -2170,6 +2173,7 @@ const unsigned short dx_label[D_COUNT] = {
 	[D_RND_SCROLL] = S_DX_RND_SCROLL, [D_RND_SCRROWS] = S_DX_RND_SCRROWS,
 	[D_ISTACK] = S_DX_ISTACK, [D_ISTACK_DEEP] = S_DX_ISTACK_DEEP, [D_ISTACK_OVER] = S_DX_ISTACK_OVER,
 	[D_ISTACKM_REENT] = S_DX_ISTACKM_REENT,
+	[D_ALINE_N] = S_DX_ALINE_N, [D_ALINE_SITES] = S_DX_ALINE_SITES, [D_FN_ALINE] = S_DX_FN_ALINE,
 };
 
 /* custom register names by offset / 2 (hardware/custom.h) */

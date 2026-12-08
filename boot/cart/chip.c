@@ -1052,6 +1052,17 @@ u32 mmu_cacr_and = 0xFFFFFFFF, mmu_cacr_or = 0x80008000;
  * not mirror. RAM above 16 MB is not given to exec then (vecs.c add_fast_ram). Returns the user root
  * table, 0 when the room ran out. */
 int mmu_a24;
+
+/* cart.S aline_hook (vector 10; analysis/gap-plan.md G5a): a Line-A site's write that is not to a plain register of
+ * the custom page, completed as the write trap completes a write-back (do_wb, at IPL 7): custom_write for a register
+ * with side effects, the cells' rules for a CIA page, page 0 and the vector table, dropped on a page with nothing
+ * behind it, a plain write elsewhere. size as the SSW has it (2 word, 0 long); sr the stacked SR: from user mode with
+ * 24-bit addressing the address is its low 24 bits (every 16 MB maps the low 16 MB there). */
+void aline_wb(u32 a, u32 d, u32 size, u32 sr)
+{
+	if (mmu_a24 && !(sr & 0x2000)) a &= 0x00FFFFFFu;
+	do_wb(a, d, size, 0, 0, 0);
+}
 static u32 mmu_user_tables(void)
 {
 	volatile u32 *root = (volatile u32 *)mt.w, *ur, *p24, *pio, *pvid, *src;
