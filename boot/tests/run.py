@@ -1013,7 +1013,10 @@ def t_traps(args, d):
     is in the custom page, TAS on the custom page on VBR 0, MOVEM.W of CIA-B ICR on VBR 0 (TB seen once, cleared),
     each by its bytes (qemu has no write-back slots, MA or LK); the M bit (analysis/gap-plan.md G3a): the extension's
     check at the start right (cart/chip.c mbit_check), and in user mode on a chip RAM page through the collector
-    (chip_mod_pages): clear after a read 16 of 16 times, set after a read then a write 16 of 16; after a SERPER write on the Mac ROM start (console on
+    (chip_mod_pages): clear after a read 16 of 16 times, set after a read then a write 16 of 16; Line-A sites
+    (analysis/gap-plan.md G5a, cart/cart.S aline_hook): six writes made sites, each right by the cells it wrote (a plain
+    register, INTENA through custom_write, word, long, immediate, an address register, the CCR, RAM, supervisor mode),
+    counted, on VBR 0 too (slot $28 guarded) with another A-line word passed on to the handler at $28, put back; after a SERPER write on the Mac ROM start (console on
     SCC channel B) the program goes on (devices/serial.c macser_irq, Tx IP reset by RR0)"""
     import re
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'traptest'), 'c/traptest')], ['traptest'])
@@ -1059,12 +1062,20 @@ def t_traps(args, d):
         check(m.group(1) == '1', "Not right: the extension's M bit check at the start (%s: 2 no M after a read then a write, 3 M after a read)" % m.group(1))
         check(int(m.group(2)) == 0, 'Not clear: M after a read alone in user mode (%s of 16)' % m.group(2))
         check(int(m.group(3)) == 16, 'Not set: M after a read then a write in user mode (%s of 16; qemu issue 3486, tests/qemu-m68k-tlb-modified.patch)' % m.group(3))
+        al = ['sites made', 'BLTAFWM word', 'N and Z', 'long', 'INTENA off', 'on', 'immediate long', 'An source', 'RAM',
+              'supervisor mode', 'writes counted', 'site on VBR 0', 'another A-line word to the handler at $28 on VBR 0', 'sites put back']
+        m = q.wait_log(r'\[traptest\] Line-A: (?:sites made (\w), BLTAFWM word (\w), N and Z (\w), long (\w), INTENA off (\w), on (\w), '
+                       r'immediate long (\w), An source (\w), RAM (\w), supervisor mode (\w), writes counted (\w); on VBR 0: site (\w), '
+                       r'another A-line word to the handler at \$28 (\w); sites put back (\w)|no Line-A function)', 30)
+        check(m and m.group(1), 'Not run: traptest Line-A step (cart/cart.S aline_hook, diag.h D_FN_ALINE)')
+        bad = [al[i] for i in range(14) if m.group(i + 1) != 'y']
+        check(not bad, 'Not right: Line-A %s' % ', '.join(bad))
         check(q.wait_log(r'SERPER written, 50 frames later', 30), 'Not run on: traptest after its SERPER write (SCC interrupt storm)')
         check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
         time.sleep(3)
         no_bad(q)
         use = istack_use(q)
-    return ('interrupt stack deepest %s bytes; ' % use) + 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap; MOVE16, TAS, a long across a page start, MOVEM.W of ICR right; M bit right at the start and in user mode (16 of 16)' % below
+    return ('interrupt stack deepest %s bytes; ' % use) + 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap; MOVE16, TAS, a long across a page start, MOVEM.W of ICR right; M bit right at the start and in user mode (16 of 16); Line-A sites right (14 checks)' % below
 
 
 def t_windows(args, d):
@@ -1101,19 +1112,21 @@ def t_windows(args, d):
 def t_vbr0(args, d):
     """bench/vbrtest as C:WHDLoad: the virtual VBR 0 (cart/vbr.c vbr_movec): after a write into page 0 above the
     vectors, MOVEC D0,VBR with 0 is rerouted, MOVEC VBR,D1 reads 0, a TRAP #0 is taken with its handler at
-    $80 and the supervisor stack at $600 in page 0, and the old VBR goes back"""
+    $80 and the supervisor stack at $600 in page 0, an A-line word reaches the handler written at $28 (cart/cart.S
+    aline_hook passes it on), and the old VBR goes back"""
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'vbrtest'), 'c/WHDLoad')], ['WHDLoad'])
     with Q.Qemu('vbr0', d, bench_args(hdf), bios=False, console='A') as q:
-        m = q.wait_log(r'\[vbrtest\] VBR read 0: (\w), trap on a page-0 stack: (\w), MOVEC rerouted: (\w)', 150)
+        m = q.wait_log(r'\[vbrtest\] VBR read 0: (\w), trap on a page-0 stack: (\w), MOVEC rerouted: (\w), A-line word to the handler at \$28: (\w)', 150)
         check(m, 'Not run: vbrtest')
         check(m.group(3) == 'y', 'Not rerouted: the MOVEC to VBR of the program named WHDLoad')
         check(m.group(1) == 'y', 'Not 0: VBR read back after MOVEC 0')
         check(m.group(2) == 'y', 'Not taken: TRAP #0 with the supervisor stack in page 0')
+        check(m.group(4) == 'y', 'Not passed on: an A-line word that is no Line-A site, to the handler written at $28 (cart/cart.S aline_hook)')
         check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after vbrtest')
         time.sleep(3)
         no_bad(q)
         use = istack_use(q)
-    return 'MOVEC rerouted, VBR read 0, trap on a page-0 stack taken' + (', interrupt stack deepest %d bytes' % use if use is not None else '')
+    return 'MOVEC rerouted, VBR read 0, trap on a page-0 stack taken, A-line word passed on' + (', interrupt stack deepest %d bytes' % use if use is not None else '')
 
 
 def t_reboot(args, d):
@@ -1412,8 +1425,9 @@ def t_profile(args, d):
 
 
 def t_crash(args, d):
-    """bench/crashtest: four crashes and an interrupt stack overflow, each recorded by the crash capture (level 2)
-    in Crash report.txt/.bin: an illegal instruction (written at once), an access fault that comes back until the
+    """bench/crashtest: five crashes and an interrupt stack overflow, each recorded by the crash capture (level 2)
+    in Crash report.txt/.bin: an illegal instruction (written at once), an A-line word that is no Line-A site (cart/cart.S
+    aline_hook: reported and passed on to exec's handler; written at once), an access fault that comes back until the
     fault-loop guard (cart/chip.c acc_fault_c) gives it up (written at once, with its "Fault loop" line), the
     canary at the bottom of the interrupt stack written over (found by the VIA1 tick, cart/vbr.c istack_check;
     written at once), a zero divide with the SCSI bus held (written by the VIA1 tick after 10 s) and a dead-end
@@ -1422,14 +1436,16 @@ def t_crash(args, d):
     img = boot_copy(d)
     with Q.Qemu('crash', d, scsi(0, img, snapshot=False) + scsi(1, hdf)) as q:
         check(q.wait_log(r'\[crash\] report 1 written', 150), 'Not written: crash report 1 (illegal instruction)')
+        check(q.wait_log(r'\[exc\] vector 0[aA] ', 60), 'Not reported: the A-line word of step 1a ("[exc] vector 0A")')
+        check(q.wait_log(r'\[crash\] report 2 written', 60), 'Not written: crash report 2 (A-line word)')
         check(q.wait_log(r'\[mmu\] fault loop given up', 60), 'Not given up: the fault loop of step 1b')
-        check(q.wait_log(r'\[crash\] report 2 written', 60), 'Not written: crash report 2 (fault loop)')
+        check(q.wait_log(r'\[crash\] report 3 written', 60), 'Not written: crash report 3 (fault loop)')
         check(q.wait_log(r'\[istack\] overflow: the canary', 60), 'Not found: the interrupt stack canary written over (step 1c)')
-        check(q.wait_log(r'\[crash\] report 3 written', 60), 'Not written: crash report 3 (interrupt stack overflow)')
-        check(q.wait_log(r'\[crash\] report 4 written', 60), 'Not written: crash report 4 (zero divide, bus held)')
+        check(q.wait_log(r'\[crash\] report 4 written', 60), 'Not written: crash report 4 (interrupt stack overflow)')
+        check(q.wait_log(r'\[crash\] report 5 written', 60), 'Not written: crash report 5 (zero divide, bus held)')
         m = q.wait_log(r'boot #02', 120)
         check(m, 'Not reset: dead-end Alert() of step 3')
-        check(q.wait_log(r'\[crash\] report 5 written', 60, start=m.start()), 'Not written: crash report 5 (Alert(), next start)')
+        check(q.wait_log(r'\[crash\] report 6 written', 60, start=m.start()), 'Not written: crash report 6 (Alert(), next start)')
         hb = re.search(r'\[hb\] [^\n]* is [0-9a-fA-F]{4} isover ([0-9a-fA-F]{2})', q.log()[:m.start()])
         check(hb and int(hb.group(1), 16) == 1, 'Not counted: the overflow in the heartbeat ("isover")')
         time.sleep(10)
@@ -1438,9 +1454,11 @@ def t_crash(args, d):
     text = reports(img, '--crash')
     with open(os.path.join(d, 'crash.txt'), 'w') as f: f.write(text)
     ents = text.split('---- entry ')[1:]
-    check(len(ents) == 5, 'Not 5 entries: %d crash report entries' % len(ents))
+    check(len(ents) == 6, 'Not 6 entries: %d crash report entries' % len(ents))
     want = [['Exception: vector 4 (illegal instruction)', 'Mode: user', '"crashtest child 1" (process)',
              'PC in program "crashtest", hunk 0', '== Registers ==', '== Code ==', '== Stack ==', 'registers: D0='],
+            ['Exception: vector 10 (line 1010 emulator)', 'Mode: user', '"crashtest A-line" (process)',
+             'PC in program "crashtest", hunk 0'],
             ['Exception: vector 2 (access fault)', 'Access: address $00DFF1FE', 'Fault loop: the same access fault 16 times',
              '"crashtest loop" (process)', 'Mode: user'],
             ["Interrupt stack overflow: the canary at the bottom of the Kickstart extension's interrupt stack",
@@ -1450,7 +1468,7 @@ def t_crash(args, d):
     for k, (e, w) in enumerate(zip(ents, want)):
         miss = [x for x in w if x not in e]
         check(not miss, 'Not in crash report entry %d: %s' % (k + 1, miss))
-    return '5 entries: written at once (a fault loop and an interrupt stack overflow among them), after 10 s, at the next start'
+    return '6 entries: written at once (an A-line word passed on, a fault loop and an interrupt stack overflow among them), after 10 s, at the next start'
 
 
 def t_diag(args, d):
@@ -1668,7 +1686,7 @@ def t_cpu(args, d):
         fails = [l for l in q.log().split('\n') if l.startswith('[cputest] FAIL')]
         check(m.group(1) == '0000', 'Not passed: %s' % (fails[:1] or m.group(0)))
         no_bad(q)
-    return 'MOVE from SR, 68000 RTE, writes at VBR, program autovector'
+    return 'MOVE from SR, 68000 RTE, writes at VBR, program autovector, A-line word passed on'
 
 
 def t_cpumenu(args, d):

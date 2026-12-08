@@ -27,9 +27,10 @@ sites rewritten (00 at a ColdReboot, -- for another image).
 The CPU runs on the cartridge's own vector table (VBR = vbr_tab, cart/vbr.c); programs see "the Amiga
 table", at address 0 as on a 68000.
 
-- Slots of the cartridge: access fault (2) and trace (9) for the custom-chip and CIA write trap, the
-  error vectors 3-8, 10, 11, 14 and 24 (an exception is reported on the console while the Amiga table
-  still holds exec's handler for it, then goes on to the Amiga table's handler), and the Mac interrupt
+- Slots of the cartridge: access fault (2) and trace (9) for the custom-chip and CIA write trap, Line-A (10)
+  for the Line-A sites (below), the error vectors 3-8, 10 (an A-line word that is no site), 11, 14 and 24 (an
+  exception is reported on the console while the Amiga table still holds exec's handler for it, then goes on to
+  the Amiga table's handler), and the Mac interrupt
   levels: 4 (SCC: serial.device's receive interrupt), 5 (sound chip), 6 (VIA1 tick) and, on the real
   Mac, 1-3. Every other slot jumps to the same
   slot of the Amiga table, with the exception frame unchanged.
@@ -160,6 +161,43 @@ table", at address 0 as on a 68000.
   fails on this CPU as on any 68010 or later; chaining to a value read from vbr_tab, from a handler
   installed through vbr_tab, loops.
 
+### Line-A sites
+
+A custom-register write can be made a Line-A site (analysis/gap-plan.md G5a; cart/cart.S aline_hook, cart/vbr.c
+aline_site): the opcode word of "move.w/move.l Dn/An/#imm,d16(Am)" or "move.w/move.l Dn/An/#imm,abs.l" becomes an
+A-line word $A000-$A3FF (bits 2-0 Am, 6-3 the source register, D0-D7 0-7 and A0-A7 8-15, 7 an immediate source, 8
+long, 9 abs.l; bits 11-10 0, the other values free for other forms), its extension words stay, so the instruction keeps its
+length and one word of the program changes. The CPU then takes an A-line exception (a format 0 frame, 8 bytes on
+the program's stack) instead of the write trap's access fault (format 7, 60 bytes) and trace.
+
+- The handler (vector 10, IPL 7 from its first instruction, its registers on istack: ISTACKM slot al_sp) looks the
+  stacked PC up in the site set and checks that the word there is the entry's; it takes the operands from the
+  program's registers (a7: USP, or the sp before the frame), the immediate and the address from the extension
+  words, steps the PC past them and sets N and Z of the stacked SR as the MOVE does (V and C clear, X kept). A
+  plain register (chip.c cus_plain) is written through the cells' alias $DFE000, a register with side effects
+  through custom_write (a long as two words), any other address (an address register that does not hold $DFF000)
+  as the trap completes a write-back (chip.c aline_wb: CIA pages, page 0, the vector table, empty pages by their
+  rules, RAM plainly; from user mode with 24-bit addressing the low 24 bits). An A-line word that is no site goes on
+  to exc_hook as it came, at its IPL: reported while exec's handler is in the Amiga table, then that table's
+  handler.
+- The site set: 256 entries {PC, A-line word << 16 | the original opcode word} in vbr_tab's page behind the 256
+  slots (cart/vecs.h AL_SET; write protected like the slots), at (PC >> 1 ^ PC >> 9) & 255 or the next free entry
+  after it; emptied at every cold start (vbr_init). exec's handlers at start (vbr_exec_tab) are in the last 1 KB of
+  that page.
+- aline_site(pc, on), supervisor mode, through the diagnostic table (diag.h D_FN_ALINE): on 1 makes the write at
+  pc a site, 0 puts the original word back; refused for another form, for an address outside the RAM a program
+  owns (Kickstart's sites: G5b), for an opcode word that is the last word of a page (an A-line word there is not
+  taken at once when the next page is not resident: analysis/possibilities.md 1.1, M68040 UM 3.5) and with the
+  set full. Both caches are pushed after a change. D_ALINE_N counts the writes carried out, D_ALINE_SITES the
+  sites.
+- On a real VBR 0 the CPU takes the A-line exception through page 0: its slot $28 is guarded like the trap's slots
+  (cart/vbr.c vbr_guard_low), and a program's handler written there is the one an A-line word that is no site goes
+  to.
+- Cost in qemu (-icount, HWProbe SPEED, 2026-12-08): a BLTAFWM word write as a site 2.68 us against 16.6 us
+  trapped, an INTREQ write (custom_write) 4.72 us against 17.2 us for a trapped INTENA write; the bare A-line
+  exception with RTE 95 ns. The real 68040's figures come from
+  H1 (gap plan section 4).
+
 ### Interrupt stack
 
 The handlers' 16 KB stack (cart/vbr.c istack, cart.S ISTACK and ISTACKM) is checked in every build
@@ -178,7 +216,7 @@ The handlers' 16 KB stack (cart/vbr.c istack, cart.S ISTACK and ISTACKM) is chec
   second moved the speed set's Paula mixer value by 9 %). In qemu: 1628 bytes after traps and wb_bench, 1688 after
   serial (tests/run.py shows it), a tenth of the stack.
 - ISTACKM slots (development builds): each handler that keeps the interrupted sp in a long of its own (l6_sp,
-  acc_sp, trace_sp, scc_sp) sets a bit from before it saves sp there to after it pushed it onto istack; an entry
+  acc_sp, trace_sp, scc_sp, al_sp) sets a bit from before it saves sp there to after it pushed it onto istack; an entry
   that finds the bit set counts in cart.S ist_reent (D_ISTACKM_REENT), and the 1 s check logs "[istack] ISTACKM
   slot entered while in use" when a count changes. That entry has overwritten the slot before the outer one
   pushed it, which then returns to the wrong stack. The handlers below cannot do it (none lowers the IPL, no
@@ -198,7 +236,8 @@ The handlers on istack (cart/vecs.c install_diag and vecs_init, cart/chip.c; vec
 | Level 4, 28: SCC (serial.device) | scc_irq | 4; 7 from its first instruction | scc_sp | levels 5-7 before the first instruction |
 | Level 5, 29: sound chip | l5_handler | 5; 7 from its first instruction | none (ISTACK, a register) | levels 6-7 before the first instruction |
 | Levels 2-3, 26-27 (Mac boot): Mac devices | macirq_hook | 2 or 3 | none (ISTACK) | yes |
-| Exceptions 3, 5-8, 10 (Line-A), 11, 14, 24 (spurious), 31 (level 7) | exc_hook | unchanged | none (ISTACK) | yes |
+| Line-A, 10 | aline_hook (an A-line word that is no site: exc_hook below, at the IPL it came with) | unchanged; 7 from its first instruction | al_sp | an interrupt before the first instruction (whose Amiga handler may run sites itself: their entries end before the outer one starts) |
+| Exceptions 3, 5-8, 10 (from aline_hook), 11, 14, 24 (spurious), 31 (level 7) | exc_hook | unchanged | none (ISTACK) | yes |
 | Illegal instruction, 4 | movec_hook | unchanged | none (ISTACK) | yes |
 
 The other slots of vbr_tab lead to the Amiga table (cart.S vbr_stubs) without touching istack.

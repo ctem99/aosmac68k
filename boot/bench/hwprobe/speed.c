@@ -7,7 +7,9 @@
  *   and under Forbid() (every interrupt); the share lost, and per tick.
  * - Trapped writes: loops of custom-register and CIA writes against the same loop writing RAM; BLTAFWM also
  *   through the cells' writable alias $DFE000 (no trap: the mechanism of analysis/gap-plan.md G4), that one and its
- *   RAM loop at IPL 7.
+ *   RAM loop at IPL 7; BLTAFWM and INTREQ also as Line-A sites (analysis/gap-plan.md G5a: the extension's A-line
+ *   dispatcher, cart/cart.S aline_hook; the loops' write instructions made sites through diag.h D_FN_ALINE for the
+ *   measurement and put back after it), a plain register and one with side effects (custom_write).
  * - Renderer: a screen per display mode, 12 frames unchanged, then 24 frames of each of three kinds
  *   (moved down by one line each frame, then back up; a 64 x 64 rectangle drawn each frame; the pointer moved each
  *   frame); from the extension's render counters (diag.h D_RND_CLK, D_RENDERS, D_RND_ROWS) the cost
@@ -202,6 +204,23 @@ static void wloop(u32 n, int kind, u32 v, u32 v2)
 	case 6: while (n--) { __asm__ volatile("move.w %0,0xDFE044" :: "d"(v) : "memory"); v ^= 1; } break;
 	}
 }
+/* Line-A sites (analysis/gap-plan.md G5a): "move.w d1,$44(a0)" (BLTAFWM, a plain register) and "move.w #$4000,$9C(a0)"
+ * (INTREQ through custom_write: bit 14, which no interrupt uses, cleared) with a0 = $DFF000, in loops of n writes; the
+ * extension makes the two writes sites (diag.h D_FN_ALINE, supervisor mode) for the measurement and puts them back
+ * after it. Each on a 16-byte boundary: an A-line word may not be the last word of a page (cart/vbr.c aline_site). */
+extern char al_site_w[], al_site_i[];
+void al_loop_w(u32 n, u32 v), al_loop_i(u32 n);
+__asm__(".text\n\t.globl al_loop_w, al_loop_i, al_site_w, al_site_i\n"
+"al_loop_w:\tmove.l 4(%sp),%d0\n\tmove.l 8(%sp),%d1\n\tlea 0xDFF000,%a0\n\t.balignw 16,0x4E71\n"
+"al_site_w:\tmove.w %d1,0x44(%a0)\n\teori.w #1,%d1\n\tsubq.l #1,%d0\n\tbne.s al_site_w\n\trts\n"
+"al_loop_i:\tmove.l 4(%sp),%d0\n\tlea 0xDFF000,%a0\n\t.balignw 16,0x4E71\n"
+"al_site_i:\tmove.w #0x4000,0x9C(%a0)\n\tsubq.l #1,%d0\n\tbne.s al_site_i\n\trts\n");
+static u32 al_fn;
+static u32 al_reg(u32 on)
+{
+	u32 (*f)(u32, u32) = (u32 (*)(u32, u32))al_fn;
+	return f((u32)al_site_w, on) + f((u32)al_site_i, on);
+}
 /* the RAM loop and the alias loop again at IPL 7 (sv), neither of them trapped: a window of 1000 alias writes (about
  * 100 us in qemu) holds a tick, an Amiga interrupt's work or none, by where it falls, and the alias value is the
  * small difference of two such windows (measured in qemu: 0, 14 or 164 ns per write by the phase of the set) */
@@ -225,12 +244,15 @@ static int flush_all(u32 on)
 }
 static void sp_writes(void)
 {
-	static const u16 item[7] = { 0, S_SPI_W_INTENA, S_SPI_W_WORD, S_SPI_W_LONG, S_SPI_W_MOVEM, S_SPI_W_CIA, S_SPI_W_ALIAS };
+	static const u16 item[9] = { 0, S_SPI_W_INTENA, S_SPI_W_WORD, S_SPI_W_LONG, S_SPI_W_MOVEM, S_SPI_W_CIA, S_SPI_W_ALIAS,
+	                             S_SPI_W_ALINE, S_SPI_W_ALINE_IR };
 	static const u8 per[7] = { 1, 2, 1, 1, 1, 1, 1 };
-	u32 afwm = R32(0xDFF044), cpt = R32(0xDFF048), ddrb = R8(0xBFE301), t[7][REPS], k, r, n = 1000, fa;
+	u32 afwm = R32(0xDFF044), cpt = R32(0xDFF048), ddrb = R8(0xBFE301), t[9][REPS], k, r, n = 1000, fa, al;
 	u16 keep = sv_set;
 	struct tw w;
 	head(S_SP_H_TRAP);
+	al_fn = dx_addr(D_FN_ALINE);
+	al = al_fn && sv(al_reg, 1) == 2;
 	for (fa = 0; fa < 2; fa++) {
 	if (fa && !flush_all(1)) break;
 	for (r = 0; r < REPS; r++) {
@@ -245,13 +267,24 @@ static void sp_writes(void)
 		wal_v = afwm >> 16;
 		sv_set = 0x2700; sv(wal_run, n); sv_set = keep;
 		t[6][r] = wal_t[1] > wal_t[0] ? wal_t[1] - wal_t[0] : 0;
+		if (al && !fa) {
+			tw_start(&w); al_loop_w(n, afwm >> 16); t[7][r] = tw_clk(&w);
+			tw_start(&w); al_loop_i(n); t[8][r] = tw_clk(&w);
+			for (k = 7; k < 9; k++) t[k][r] = t[k][r] > t[0][r] ? t[k][r] - t[0][r] : 0;
+		}
 		R32(0xDFF044) = afwm; R32(0xDFF048) = cpt;
 		Permit();
 		for (k = 1; k < 6; k++) t[k][r] = t[k][r] > t[0][r] ? t[k][r] - t[0][r] : 0;      /* above the RAM loop of the same pass */
 	}
 	if (fa) { (void)flush_all(0); for (k = 1; k < 6; k++) val2(item[k], S_SPK_FLALL, c2ns(median(t[k], REPS), n * per[k]), S_SPU_NS_W); }
-	else for (k = 1; k < 7; k++) val(item[k], c2ns(median(t[k], REPS), n * per[k]), S_SPU_NS_W);
+	else {
+		for (k = 1; k < 7; k++) val(item[k], c2ns(median(t[k], REPS), n * per[k]), S_SPU_NS_W);
+		for (k = 7; k < 9; k++)
+			if (al) val(item[k], c2ns(median(t[k], REPS), n), S_SPU_NS_W);
+			else notdone(S_NOT_MEASURED, item[k], T(al_fn ? S_SP_R_NOSITE : S_R_NODIAG));
 	}
+	}
+	if (al_fn) (void)sv(al_reg, 0);
 }
 
 /* ---- input events ---- */

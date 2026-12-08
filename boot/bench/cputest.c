@@ -9,6 +9,9 @@
  *     of the private table keeps the cartridge's value; writing the value read back restores it.
  *  4. A level-4 handler written at $70(VBR): an AUD3 interrupt (INTREQ bit 10 set by the program,
  *     INTENA AUD3 on) reaches it as an autovector, at IPL 4.
+ *  5. An A-line handler written at $28(VBR): an A-line word that is no Line-A site of the extension
+ *     (cart/cart.S aline_hook, analysis/gap-plan.md G5a) reaches it, the frame's PC at the word; the
+ *     slot of the private table keeps the cartridge's value.
  * "cputest INFO": one line instead, "[cputest] AttnFlags $xxxx CacheControl $xxxxxxxx" (exec
  * ExecBase +296; CacheControl(0, 0) gives the cache bits), for the CPU Options test; with REBOOT
  * also ColdReboot on the cartridge's second boot of the session (HWINFO[13] = 2), once the mouse button
@@ -33,8 +36,8 @@ static u32 super(void (*fn)(void))
 	__asm__ volatile("jsr -30(%%a6)" : "=d"(d0) : "a"(a5), "a"(a6) : "d1", "a0", "a1", "memory", "cc");
 	return d0;
 }
-extern void sv_vbr(void), sv_rte(void), trap_h(void), l4_h(void);
-extern volatile u32 trap_c, l4_c, l4_sr;
+extern void sv_vbr(void), sv_rte(void), trap_h(void), l4_h(void), al_h(void);
+extern volatile u32 trap_c, l4_c, l4_sr, al_c, al_pc;
 __asm__(
 	"	.text\n"
 	"sv_vbr:	movec	%vbr, %d0\n"
@@ -68,8 +71,17 @@ __asm__(
 	"	move.w	#0x0400, 0xDFF09C\n"                 /* INTREQ: AUD3 off */
 	"	move.l	(%sp)+, %a0\n"
 	"	rte\n"
+	"al_h:	move.l	%a0, -(%sp)\n"                  /* A-line: count, the frame's PC, step over the word */
+	"	lea	al_c(%pc), %a0\n"
+	"	addq.l	#1, (%a0)\n"
+	"	move.l	6(%sp), 4(%a0)\n"
+	"	addq.l	#2, 6(%sp)\n"
+	"	move.l	(%sp)+, %a0\n"
+	"	rte\n"
 	"	.data\n"
 	"	.even\n"
+	"al_c:	.long 0\n"
+	"al_pc:	.long 0\n"
 	"trap_c:	.long 0\n"
 	"l4_c:	.long 0\n"
 	"l4_sr:	.long 0\n"
@@ -172,6 +184,17 @@ int cmain(const char *arg, u32 len)
 	*(volatile u32 *)(vbr + 0x70) = old;
 	say("[cputest] level 4: "); hx(l4_c, 4); say(" frame SR "); hx(l4_sr >> 16, 4); say(" handler SR "); hx(l4_sr & 0xFFFF, 4); say("\n");
 	check(l4_c >= 1 && (l4_sr & 0x0700) == 0x0400 && !((l4_sr >> 16) & 0x2000), "level-4 handler written at $70(VBR) entered at IPL 4");
+
+	old = *(volatile u32 *)(vbr + 0x28);
+	*(volatile u32 *)(vbr + 0x28) = (u32)al_h;
+	check(*(volatile u32 *)(vbr + 0x28) == old, "slot $28 of the CPU's table kept after a write");
+	{
+		u32 at;
+		__asm__ volatile("lea 1f(%%pc), %0\n1:\t.short 0xA123" : "=a"(at) :: "memory");
+		say("[cputest] A-line: "); hx(al_c, 4); say(" at "); hx(al_pc, 8); say(" word at "); hx(at, 8); say("\n");
+		check(al_c == 1 && al_pc == at, "A-line word that is no Line-A site to the handler written at $28(VBR)");
+	}
+	*(volatile u32 *)(vbr + 0x28) = old;
 
 	say("[cputest] done, errors "); hx((u32)errors, 4); say("\n");
 	return 0;

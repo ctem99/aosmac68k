@@ -10,6 +10,8 @@ BLTAFWM long write: 18794 ns per write
 BLTAFWM MOVEM write: 18959 ns per write
 CIA-A DDRB write: 12386 ns per write
 BLTAFWM word write through the alias: 0 ns per write
+BLTAFWM word write, Line-A: 2678 ns per write
+INTREQ write, Line-A: 4723 ns per write
 INTENA write, PFLUSHA in every path: 16489 ns per write
 BLTAFWM word write, PFLUSHA in every path: 15981 ns per write
 BLTAFWM long write, PFLUSHA in every path: 18313 ns per write

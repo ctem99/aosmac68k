@@ -129,7 +129,7 @@ rt_init:
 /* Nesting counter per ISTACKM slot (development builds; analysis/pitfalls.md 4.5): ist_busy[slot] is set from
  * before the save into the slot to after the push of its value, ist_reent[slot] counts the entries that found it
  * set, that is a nested entry of the same handler that overwrote the slot before the outer one pushed it (slots:
- * 0 l6_sp, 1 acc_sp, 2 trace_sp, 3 scc_sp). The handlers below cannot do that: each raises the IPL to 7
+ * 0 l6_sp, 1 acc_sp, 2 trace_sp, 3 scc_sp, 4 al_sp). The handlers below cannot do that: each raises the IPL to 7
  * at its first instruction or is entered at its level, and no instruction of the window faults; the counter is
  * for new handlers on the shared stack (vbr.c istack_check reports a change, docs/cartridge.md "Interrupt
  * stack"). Below the frame the stack is filled with a pattern and its lowest 64 bytes are a canary (vbr.c). */
@@ -553,6 +553,162 @@ trace_hook:
 1:	move.l	trace_orig, -(%sp)
 	rts
 
+/* Line-A sites (vector 10; analysis/gap-plan.md G5a, docs/cartridge.md "Line-A sites"): a write "move.w/move.l
+ * Dn/An/#imm,d16(Am)" or "...,abs.l" whose opcode word vbr.c aline_site replaced by an A-line word ($A000-$A3FF;
+ * bits 2-0 Am, 6-3 the source register (D0-D7 0-7, A0-A7 8-15), 7 an immediate source, 8 long, 9 abs.l), its
+ * extension words kept, is carried out here instead of through the write trap: a format 0 frame of 8 bytes on the
+ * interrupted stack instead of the access fault's 60. The stacked PC, the A-line word's address (as
+ * bench/hwprobe/speed.c aline_h has it), is looked up in the site set (vbr.c: {pc, A-line word << 16 | the original word} per site in vbr_tab's page, hashed
+ * (pc >> 1 ^ pc >> 9) & (AL_N - 1), probed onwards; 0 ends a search, 1 is a removed site); the word at the PC must be
+ * the entry's. The operands: the source register from the registers saved here (a7: USP, or the sp before the frame),
+ * the immediate and the address from the extension words; the frame's PC steps past them, and N and Z of the
+ * stacked SR are set as the MOVE sets them, V and C cleared, X kept. A plain register (chip.c cus_plain) at an even
+ * address of the custom page is written through the cells' alias $DFE000, the whole write; one with side effects
+ * goes to custom_write (a long as two words); any other write to chip.c aline_wb, which completes it as the trap
+ * completes a write-back. An A-line word that is not a site goes on to exc_hook as it came, at the IPL it came with. IPL 7 from
+ * the first instruction, as acc_fault; the registers on istack (ISTACKM, slot 4). */
+	.equ	AL_SET, 1024			/* vbr.c AL_SET: the site set's byte offset in vbr_tab */
+	.equ	AL_N, 256			/* vbr.c AL_N: entries of 8 bytes */
+	.globl	aline_hook
+aline_hook:
+	ori.w	#0x0700, %sr
+	ISTACKM	al_sp, 4
+	move.l	(%sp), -(%sp)			/* r[15], the program's a7: set below */
+	movem.l	%d0-%d7/%a0-%a6, -(%sp)		/* r[0-14]; 64(sp): the interrupted sp, where the frame is */
+	move.l	64(%sp), %a0
+	move.l	2(%a0), %d0			/* PC: the A-line word */
+	move.l	%d0, %d1
+	lsr.l	#1, %d1
+	move.l	%d1, %d2
+	lsr.l	#8, %d2
+	eor.l	%d2, %d1
+	lea	vbr_tab + AL_SET, %a1
+.Lal_find:
+	and.l	#AL_N - 1, %d1
+	cmp.l	(%a1, %d1.l*8), %d0
+	beq.s	.Lal_hit
+	tst.l	(%a1, %d1.l*8)
+	beq.w	.Lal_pass
+	addq.l	#1, %d1
+	bra.s	.Lal_find
+.Lal_hit:
+	lea	(%a1, %d1.l*8), %a1		/* the entry */
+	move.l	%d0, %a2
+	move.w	(%a2)+, %d1			/* the A-line word; a2: the extension words */
+	cmp.w	4(%a1), %d1
+	bne.w	.Lal_pass
+	btst	#5, (%a0)			/* S of the stacked SR */
+	bne.s	1f
+	move.l	%usp, %a3
+	move.l	%a3, 60(%sp)
+	bra.s	2f
+1:	addq.l	#8, 60(%sp)			/* the sp before the frame (format 0: 8 bytes) */
+2:	btst	#7, %d1
+	bne.s	3f
+	move.w	%d1, %d2
+	lsr.w	#3, %d2
+	and.w	#15, %d2
+	move.l	(%sp, %d2.w*4), %d2		/* the source register */
+	bra.s	5f
+3:	btst	#8, %d1
+	bne.s	4f
+	move.w	(%a2)+, %d2			/* #imm, word */
+	bra.s	5f
+4:	move.l	(%a2)+, %d2			/* #imm, long */
+5:	btst	#9, %d1
+	bne.s	6f
+	moveq	#7, %d3
+	and.w	%d1, %d3
+	move.l	32(%sp, %d3.w*4), %a1		/* Am */
+	adda.w	(%a2)+, %a1			/* + d16 */
+	bra.s	7f
+6:	move.l	(%a2)+, %a1			/* abs.l */
+7:	move.l	%a2, 2(%a0)			/* PC: the next instruction */
+	btst	#8, %d1
+	bne.s	1f
+	tst.w	%d2
+	bra.s	2f
+1:	tst.l	%d2
+2:	move.w	%ccr, %d3			/* N, Z as the MOVE sets them, V and C clear; X kept */
+	and.b	#0x0F, %d3
+	and.b	#0xF0, 1(%a0)
+	or.b	%d3, 1(%a0)
+	move.l	%a1, %d3
+	sub.l	#0x00DFF000, %d3
+	cmp.l	#0x200, %d3
+	bhs.s	.Lal_slow			/* outside the custom registers */
+	btst	#0, %d3
+	bne.s	.Lal_slow
+	move.l	%d3, %d6			/* the register's offset */
+	lsr.w	#1, %d3				/* register n: bit n & 31 of cus_plain[n >> 5] */
+	lea	cus_plain, %a3
+	move.w	%d3, %d4
+	lsr.w	#5, %d4
+	move.l	(%a3, %d4.w*4), %d5
+	btst	%d3, %d5
+	beq.s	.Lal_cw
+	btst	#8, %d1
+	bne.s	1f
+	move.w	%d2, -0x1000(%a1)		/* the cell through its alias $DFE000 */
+	bra.s	.Lal_done
+1:	addq.w	#1, %d3				/* a long: the next register too */
+	move.w	%d3, %d4
+	lsr.w	#5, %d4
+	cmp.w	#8, %d4
+	bhs.s	.Lal_slow
+	move.l	(%a3, %d4.w*4), %d5
+	btst	%d3, %d5
+	beq.s	.Lal_slow
+	move.l	%d2, -0x1000(%a1)
+	bra.s	.Lal_done
+.Lal_cw:					/* a register with side effects: custom_write(offset, word), a long as two */
+	btst	#8, %d1
+	beq.s	1f
+	cmp.w	#0x1FC, %d6
+	bhi.s	.Lal_slow
+	swap	%d2
+	move.l	%d2, -(%sp)
+	move.l	%d6, -(%sp)
+	jsr	custom_write
+	addq.l	#8, %sp
+	swap	%d2
+	addq.l	#2, %d6
+1:	move.l	%d2, -(%sp)
+	move.l	%d6, -(%sp)
+	jsr	custom_write
+	addq.l	#8, %sp
+.Lal_done:
+	addq.l	#1, aline_n
+	movem.l	(%sp)+, %d0-%d7/%a0-%a6
+	addq.l	#4, %sp
+	move.l	(%sp), %sp
+	rte
+.Lal_slow:
+	moveq	#0, %d3
+	move.w	(%a0), %d3
+	move.l	%d3, -(%sp)			/* the stacked SR */
+	moveq	#2, %d3				/* size as the SSW has it: 2 word, 0 long */
+	btst	#8, %d1
+	beq.s	1f
+	moveq	#0, %d3
+1:	move.l	%d3, -(%sp)
+	move.l	%d2, -(%sp)
+	move.l	%a1, -(%sp)
+	jsr	aline_wb			/* (address, value, size, sr) */
+	lea	16(%sp), %sp
+	bra.s	.Lal_done
+.Lal_pass:
+	movem.l	(%sp)+, %d0-%d7/%a0-%a6
+	addq.l	#4, %sp
+	move.l	(%sp), %sp			/* the frame as the CPU stacked it */
+	move.l	%d0, -(%sp)
+	move.w	4(%sp), %d0
+	and.w	#0x0700, %d0
+	or.w	#0x2000, %d0
+	move.w	%d0, %sr			/* the IPL it came with */
+	move.l	(%sp)+, %d0
+	jmp	exc_hook
+
 /* u32 lvo_call(u32 base, s32 lvo, u32 regs[6] = d0, d1, a0, a1, a2, a3) */
 	.globl	lvo_call
 lvo_call:
@@ -835,10 +991,11 @@ l6_sp:		.long	0			/* ISTACKM: the interrupted sp of each handler */
 acc_sp:		.long	0
 trace_sp:	.long	0
 scc_sp:		.long	0
+al_sp:		.long	0
 #ifndef RELEASE
 	.globl	ist_reent
-ist_reent:	.long	0, 0, 0, 0		/* ISTACKM: entries that found their slot in use, per slot */
-ist_busy:	.byte	0, 0, 0, 0		/* ISTACKM: bit 0 set while the slot holds the interrupted sp */
+ist_reent:	.long	0, 0, 0, 0, 0		/* ISTACKM: entries that found their slot in use, per slot */
+ist_busy:	.byte	0, 0, 0, 0, 0		/* ISTACKM: bit 0 set while the slot holds the interrupted sp */
 #endif
 	.globl	disp_bit, disp_vec, disp_prog
 disp_bit:	.word	0
