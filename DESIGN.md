@@ -27,7 +27,8 @@ Each entry states what holds now and why. How it works in detail: the code named
 - Interrupts: the Mac sources (VIA1 tick, SCC, sound chip) arrive on the cartridge's own vector
   table (boot/cart/vbr.c) and set bits of a software INTREQ. Enabled bits are delivered through exec's
   IntVects as Amiga interrupt levels. exec is the stock one; there is no Mac variant of exec.
-- Every INTENA and INTREQ write takes the trap (D4).
+- INTENA and INTREQ writes take the trap, except Kickstart's DISABLE and ENABLE, which the early hook rewrites
+  to stubs (D4).
 
 ## D3. The Mac layer as a cartridge at $F00000, Kickstart at $F80000, both in RAM
 
@@ -38,7 +39,7 @@ Each entry states what holds now and why. How it works in detail: the code named
 - Kickstart is the stock 3.1 image (40.063), copied to RAM at $F80000. Changes at load time only: the
   RomTags of modules replaced by Mac-native ones are disabled by name (boot/cart/devices/romdev.c:
   battclock.resource, audio.device, bootmenu, trackdisk.device), exec's MOVECs to the TT registers are made
-  NOPs by the early hook, and the checksum is refitted at a ColdReboot.
+  NOPs by the early hook, register write sites are rewritten (D4), and the checksum is refitted at a ColdReboot.
 - Mac-native modules are residents of the cartridge (boot/cart/devices/, scsi.c, floppy/), under the
   Kickstart module's name where they replace one.
 - $F00000-$FFFFFF is one 1 MB block of physical RAM: cartridge, register cells, MMU tables, handoff page and
@@ -60,11 +61,17 @@ Each entry states what holds now and why. How it works in detail: the code named
   Mac OS is needed on the disk.
 - A Mac OS application as loader is not built; it is route C of LATER.md, "Distribution".
 - The qemu q800 -kernel bench stays the fast path for development.
-- DISABLE/ENABLE cost one trap each (D2). Stock Kickstart 40.063 holds 171 `move.w #imm,$DFF09A` sites, of
-  which 75 DISABLE (`33FC 4000 00DF F09A`) and 86 ENABLE (`33FC C000 00DF F09A`), plus 16 $DFF09C sites.
-  Not implemented, open as speed measures: the rewrite of those sites at load time to a cell that does not
-  trap, lazy masking (the cell's page write protected only while a Mac interrupt is pending), and the same
-  rewrite for loaded programs through a LoadSeg hook.
+- Kickstart's write sites are rewritten at load time by the early hook (boot/cart/vecs.c vecs_early), so that
+  they take no trap (D2). Stock Kickstart 40.063 holds 171 `move.w #imm,$DFF09A` sites: the 75 DISABLE
+  (`33FC 4000 00DF F09A`) and 86 ENABLE (`33FC C000 00DF F09A`) become `jsr intena_off.l` or
+  `jsr intena_on.l` and a NOP (cart.S). 221 MOVE and CLR sites to plain registers (those custom_write only
+  stores: chip.c cus_plain) write through the register cells' alias $DFE000 instead, one word changed each: 75
+  with an absolute address, 146 through an address register that holds $DFF000 on every path to them
+  (boot/tests/kssites.py; analysis/gap-plan.md G4). The other INTENA writes, the 16 $DFF09C sites and the
+  registers with side effects stay on the trap.
+- Open as speed measures: lazy masking (the cell's page write protected only while a Mac interrupt is pending),
+  Line-A for the writes that stay on the trap (analysis/gap-plan.md G5), and the same rewrites for loaded
+  programs through a LoadSeg hook.
 
 ## D5. The chipset in software, Picasso96 for speed, no chipset hardware
 

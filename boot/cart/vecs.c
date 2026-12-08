@@ -883,6 +883,45 @@ static int patch_intena(void)
 	return n;
 }
 
+/* Kickstart's writes to plain custom registers (vecs.h CUS_PLAIN: custom_write only stores the cell) -> the same
+ * write through the cells' writable alias $DFE000 (analysis/gap-plan.md G4): the cell is the whole write, so the
+ * access fault and, on qemu, the trace exception of the trapped write go (on qemu 15.7-18.6 us a write). The sites
+ * (out/kssites.h, made by tests/kssites.py from cart/ks.rom): "move/clr ...,$00DFFxxx", whose address word $Fxxx
+ * becomes $Exxx, and "move/clr ...,d16(An)" with An the custom base on every path to it (graphics.library's blitter, line
+ * and vertical blank code), whose displacement becomes d16 - $1000: one word each, the instruction's
+ * length and flags kept, no stub. The image is checked first: Kickstart 40.063 ($F8000C version 40, revision 63)
+ * and a hash of each site's word and the word before it as the image has them (a rewritten site counted as it was),
+ * so another Kickstart is left alone. A site whose register is not plain (any more) is kept. Returns the sites
+ * rewritten now, 0 when they were already (a warm reboot), -1 for another image. */
+#include "kssites.h"
+static int patch_plain(void)
+{
+	volatile u16 *w = (volatile u16 *)0x00F80000;
+	u32 i, k = 0, h = 0, v, ab;
+	int n = 0;
+	if (w[6] != 0x0028 || w[7] != 0x003F) return -1;
+	for (i = 0; i < KS_SITE_N; i++) {
+		k += ks_site[i];
+		ab = (ks_site_abs[i >> 3] >> (i & 7)) & 1;
+		v = w[k];
+		if ((v & 0xF000) == (ab ? 0xE000u : 0xF000u)) v = (v + 0x1000) & 0xFFFF;   /* rewritten: as the image has it */
+		h = ((h << 5) | (h >> 27)) ^ w[k - 1];
+		h = ((h << 5) | (h >> 27)) ^ v;
+	}
+	if (h != KS_SITE_HASH) return -1;
+	for (i = 0, k = 0; i < KS_SITE_N; i++) {
+		k += ks_site[i];
+		ab = (ks_site_abs[i >> 3] >> (i & 7)) & 1;
+		v = w[k];
+		if ((v & 0xF000) != (ab ? 0xF000u : 0)) continue;                            /* rewritten already */
+		v &= 0x0FFE;
+		if (!CUS_PLAIN(v) || (((ks_site_long[i >> 3] >> (i & 7)) & 1) && !CUS_PLAIN(v + 2))) continue;
+		w[k] = (u16)(w[k] - 0x1000);
+		n++;
+	}
+	return n;
+}
+
 /* exec's coldstart check ($F800DA, tested at $F801A6): the end-around-carry sum of the 512K Kickstart
  * must be $FFFFFFFF, or exec shows the red screen and resets. The cold boot passes it with the image
  * the loader copied; the patches above then change that image in RAM, so every warm reboot
@@ -1113,7 +1152,7 @@ COLD void vecs_early(void)
 		puts_("\n[vecs] cartridge early hook (exec coldstart)\n");
 	}
 	{
-		int n, ni;
+		int n, ni, np;
 		/* Start exec the way a cold boot does: on the boot tables (no write protection: custom-chip
 		 * writes are trapped only from vecs_init's mmu_enable), VBR 0 (above). ColdReboot's RESET
 		 * instruction leaves the MMU and VBR as they were; with the full tables exec's first
@@ -1144,6 +1183,7 @@ COLD void vecs_early(void)
 		}
 		n = patch_icr_reads();
 		ni = patch_intena();
+		np = patch_plain();
 		asc_quiet();             /* IPL 7 here: nothing the Mac left in the sound chip may interrupt later */
 		if (n == 0) {
 			/* Kickstart already patched: a warm reboot after audio.device ran. FIFO mode off, as
@@ -1168,7 +1208,9 @@ COLD void vecs_early(void)
 		ks_checksum();
 		__asm__ volatile("cpusha %%bc" ::: "memory");
 		puts_("[vecs] ICR reads rewritten to read-clear stubs: "); hex((u32)n, 2);
-		puts_(", DISABLE/ENABLE to stubs: "); hex((u32)ni, 2); puts_("\n");
+		puts_(", DISABLE/ENABLE to stubs: "); hex((u32)ni, 2);
+		if (np < 0) puts_(", plain-register writes kept (not Kickstart 40.063)\n");
+		else { puts_(", plain-register writes to the alias: "); hex((u32)np, 2); puts_("\n"); }
 	}
 }
 

@@ -24,6 +24,10 @@ extern u16 intena, intreq, dmacon;
 extern u32 chip_mask;
 extern u32 blits_c, wfaults_c, cmfaults_c, trfaults_c, bigblits_c, ciafaults_c, rdfaults_c, lowfaults_c, ciardfaults_c;
 void custom_write(u32 off, u16 v);
+/* the plain custom registers: custom_write only stores their cell, so a write through the alias $DFE000 is the whole
+ * write (chip.c cus_plain; vecs.c patch_plain rewrites Kickstart's write sites to them). off even. */
+extern const u32 cus_plain[8];
+#define CUS_PLAIN(off) ((off) < 0x200 && (cus_plain[(off) >> 6] >> (((off) >> 1) & 31) & 1))
 extern int chip_set, chip_aga, chip_ecs;   /* chip set presented: 0 OCS, 1 ECS, 2 AGA (chip.c) */
 void chip_select(int set);
 /* joystick layer on port 2 (adb.c): functions, keys (raw ADB codes), state */

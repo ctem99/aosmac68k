@@ -11,6 +11,16 @@ the 68000 rules and CPU Options. Index: ../README.md.
 | macscsi.device | Second RomTag in the cartridge: 53C96 driver (block data by blind transfer, the rest polled), device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
 | cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables of the memory layout (memmap.h), all fast RAM of the layout on exec's list, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
 
+Kickstart's register writes rewritten at load time (cart/vecs.c vecs_early, before exec goes on; found again
+rewritten at a ColdReboot, the checksum refitted): its ICR reads to read-clear stubs, DISABLE and ENABLE to the stubs
+intena_off and intena_on (cart.S), and its writes to plain custom registers, the ones custom_write only stores
+(cart/chip.c cus_plain), to the cells' writable alias $DFE000, where they need no trap: 221 sites, of graphics.library (blitter,
+line drawing, display and beam setup, the vertical blank server), potgo.resource (POTGO), syscheck (BEAMCON0) and the
+ROM's trackdisk.device (DSKPT; the cartridge's own replaces it), one word each (the address $00DFFxxx becomes $00DFExxx, or the displacement from $DFF000 in an address register
+becomes the displacement - $1000). The sites are made by tests/kssites.py from cart/ks.rom (out/kssites.h); the hook
+checks Kickstart 40.063 and the sites' words first, and keeps a site whose register is not plain. The serial line
+"plain-register writes to the alias" gives the sites rewritten (00 at a ColdReboot).
+
 ## Vector table and interrupts of programs
 
 The CPU runs on the cartridge's own vector table (VBR = vbr_tab, cart/vbr.c); programs see "the Amiga

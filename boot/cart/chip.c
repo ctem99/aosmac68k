@@ -277,9 +277,18 @@ extern void paula_ser_brk(int on) __attribute__((weak));
 
 
 /* ---------------- register semantics ---------------- */
+/* A bit per word register ($000-$1FE, bit (off >> 1) & 31 of word off >> 6): set for the plain ones, which custom_write
+ * only stores (vecs.h CUS_PLAIN). Clear: the cases of custom_write's switch below (DSKLEN $024, SERDAT $030, SERPER $032,
+ * BLTSIZE $058, BLTCON0L $05A, BLTSIZH $05E, DMACON $096, INTENA $09A, INTREQ $09C, ADKCON $09E, AUDxPER/VOL/DAT) and of
+ * its default (SPRxCTL and SPRxDATA $142-$17C: arm, disarm; colours $180-$1BE: palette). The write sites vecs.c
+ * patch_plain rewrites to the alias are checked against it, so a register that gets a meaning here, taken out of the
+ * table, leaves them too. */
+const u32 cus_plain[8] = { 0xFCFBFFFFu, 0xFFFF4FFFu, 0xC7C717FFu, 0xFFFFC7C7u,
+                           0xFFFFFFFFu, 0x99999999u, 0x00000000u, 0xFFFFFFFFu };
 void custom_write(u32 off, u16 v)
 {
 	u16 s;
+	if (CUS_PLAIN(off)) { CW(off) = v; return; }
 	switch (off) {
 	case 0x096:
 		s = sr_raise();
