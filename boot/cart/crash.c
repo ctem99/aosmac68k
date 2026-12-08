@@ -460,7 +460,6 @@ static void alert_sv(void)
 	else { puts_("[crash] dead-end alert recorded\n"); build(2, 0, 0, a_num, a_caller); try_write(0); }
 	busy = 0;
 }
-void crash_super(void (*fn)(void));
 void crash_alert(u32 num, u32 caller)
 {
 	if (!(num & 0x80000000) || busy) return;

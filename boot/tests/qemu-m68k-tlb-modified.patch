@@ -1,0 +1,28 @@
+qemu 11.1.2 (target/m68k/helper.c): the 68040 MMU sets the modified bit (M, bit 4) of a page descriptor at the
+first write to a page whose ATC entry a read made (aosmac68k analysis/gap-plan.md G3a, analysis/pitfalls.md M5; the
+Kickstart extension's M bit collector, cart/chip.c chip_mod_pages, and its check at every start, mbit_check). Stock
+get_physical_address starts every walk with PAGE_READ | PAGE_WRITE and clears PAGE_WRITE only for a write-protected
+descriptor, so a read through a clean writable page enters it into the TLB with write permission, and the write
+after it hits that entry and never walks the table again: M stays clear (qemu issue 3486, "m68k target TLB filler
+may miss page modification events", https://gitlab.com/qemu-project/qemu/-/issues/3486). A walk for a read now
+leaves PAGE_WRITE out while M is clear; the first write then misses the TLB, walks again and sets M and U (the
+existing store branch). The same mechanism as Laurent Vivier's patch on qemu-devel, June 2026, "target/m68k: fix
+68040 TLB permissions for clean pages" (https://ratatoskr.run/qemu-devel/2026/06/17180780/t), reduced to the leaf
+descriptor. Apply with patch -p1.
+
+--- a/target/m68k/helper.c	2026-12-08 03:40:57
++++ b/target/m68k/helper.c	2026-12-08 03:40:57
+@@ -867,6 +867,14 @@
+             if (txres != MEMTX_OK) {
+                 goto txfail;
+             }
++        }
++        /*
++         * A clean page (M clear) is entered without write permission, so that
++         * the first write through it comes back here and sets M, as the 68040
++         * sets M at the first write to a page (issue 3486).
++         */
++        if (!(next & M68K_DESC_MODIFIED)) {
++            *prot &= ~PAGE_WRITE;
+         }
+     }

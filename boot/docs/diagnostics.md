@@ -84,7 +84,9 @@ IPL 7), the CPU time per word of an emulated blit (A to D copy, A, B and C to D 
 exception with RTE through a private vector table, PFLUSHA and PFLUSH (An) each with the table walk after it, CPUSHA BC
 with clean caches and after 4 KB written, a VIA1 register read and write, the
 renderer per display mode (an unchanged frame with its copper run and signatures, its rolling band and the band's
-rows; a redrawn row, a full frame; on the lores screen an unchanged and a full frame with both caches off), on the
+rows; a redrawn row, a full frame; on the lores screen an unchanged and a full frame with both caches off, and the
+M-bit scan of its five planes through the extension's collector, with no page written since the last scan and with
+every page written before it, analysis/gap-plan.md G3a), on the
 lores screen the frames until a change the CPU draws into a bitplane shows on the Mac screen, Mac.card
 fill, copy, scroll, planar blit, text and pixel, macscsi.device CMD_READ and CMD_WRITE of 64 KB and 512 bytes, the
 Paula mixer per level, a Workbench window drag, 64 pointer moves and a drawer opening (`ICON=x,y`: the volume icon;

@@ -1078,6 +1078,40 @@ static u32 mmu_user_tables(void)
 /* page descriptor slot of logical a in the full tables (tables taken as needed); 0: no room */
 static volatile u32 *mmu_pte(u32 a) { return mm_slot(&mt, a, 1); }
 
+/* M bit self-check (analysis/gap-plan.md G3a; [PIT] M5): the 68040 sets M (bit 4) in a page descriptor at the first
+ * write through the page (M68040 UM 3.2.2.3), also when the page's ATC entry was made by a read before it (UM 3.3). qemu 11.1.2
+ * did not: a read entered a clean writable page into its TLB with write permission, so the write after it found the
+ * entry and set no M (target/m68k/helper.c get_physical_address; qemu issue 3486; tests/qemu-m68k-tlb-modified.patch).
+ * Every start checks it on the page at $BFF000 (cia_none_page, plain RAM nothing has used yet), at IPL 7: U and M
+ * cleared, the page flushed, a read, the descriptor, a write of the value read, the descriptor (the tables are
+ * noncachable, memmap.h MM_NCS: the descriptor read is the table walk's write). Logged; mbit_self (diag.h
+ * D_MBIT_SELF) holds the result for the renderer (G3b) and HWProbe: 1 right (M clear after the read, set after the
+ * write), 2 M still clear after the write, 3 M set by the read, 0 not run. bench/traptest checks the same in user
+ * mode through chip_mod_pages. mmu_enable runs in the exec task (user mode): the check through crash_super. */
+u32 mbit_self;
+static volatile u32 *mbit_d;
+static COLD void mbit_run(void)
+{
+	volatile u32 *d = mbit_d, *p = (volatile u32 *)0x00BFF000;
+	u32 v, mr, mw;
+	*d &= ~0x18u;
+	atc_flush(0x00BFF000);
+	v = *p;
+	mr = *d & 0x10;
+	*p = v;
+	__asm__ volatile("nop" ::: "memory");
+	mw = *d & 0x10;
+	mbit_self = mr ? 3 : mw ? 1 : 2;
+}
+static COLD void mbit_check(void)
+{
+	if (!(mbit_d = mmu_pte(0x00BFF000))) return;
+	crash_super(mbit_run);
+	puts_("[mmu] M bit after a read: "); puts_(mbit_self == 3 ? "set" : "clear");
+	puts_(", after a write: "); puts_(mbit_self == 2 ? "clear" : "set");
+	puts_(mbit_self == 1 ? " (right)\n" : " (wrong: modified pages are not seen)\n");
+}
+
 /* Build the full tables of the layout (memmap.h, MM_REC_ADDR) with the custom page write protected
  * (writable alias $DFE000), the CIA pages, page 0 and the cartridge's vector table likewise, and
  * switch to them. Returns 0, or 1 when the table room ran out (RAM above 16 MB cut short:
@@ -1154,7 +1188,9 @@ COLD int mmu_enable(void)
 		if (urp) puts_("[mmu] 24-bit addressing in user mode: every 16 MB maps the low 16 MB\n");
 		mmu_on(mt.p, urp ? urp : mt.p, urp ? MM_TT0_SUPER : MM_TT0, urp ? MM_TT1_SUPER : MM_TT1);
 		if (!urp) mmu_a24 = 0;
+		flush_all = (flush_all & 1) | (urp ? 2 : 0);    /* the aliases' ATC entries: PFLUSHA (atc_flush) */
 	}
+	mbit_check();
 	cw = (volatile u16 *)0x00DFE000;
 	vbr_w = (volatile u32 *)0x00DFB000;
 	ciaa_p = (volatile u8 *)0x00DFD001; ciab_p = (volatile u8 *)0x00DFC000;
@@ -1164,7 +1200,7 @@ COLD int mmu_enable(void)
 /* Picasso96 board memory in system RAM (memmap.h MM_P96_WIN; RTGINFO[11..14], vecs.c, p96/card.c):
  * the video RAM shows the bitmap in front, RTGINFO[13] for RTGINFO[14] bytes, by copy. Each VIA1
  * tick of an RTG display copies the pages of that bitmap the CPU wrote since the last one: the
- * 68040 sets M (bit 4) in a page descriptor at the first write through it (M68040 UM 3.2.3); the
+ * 68040 sets M (bit 4) in a page descriptor at the first write through it (M68040 UM 3.2.2.3); the
  * bits are cleared and the ATC flushed before the copy, so a write during the copy marks its page
  * again. full: every page (a new bitmap in front, or the RTG display switched in). At most RS_MAX
  * pages a tick; the rest follow at the next ticks. */
@@ -1198,6 +1234,30 @@ void rtg_shadow(int full)
 	rtg_copied_c += k;
 }
 
+/* Modified pages (analysis/gap-plan.md G3a, for the renderer of G3b): the M bits of the page descriptors of [lo, hi),
+ * read as rtg_shadow reads them. Each page whose M was set: bit i of bm[i / 32] (page i from the page of lo; every
+ * word of bm the range reaches is written, bm 0: none), M cleared, the page flushed (atc_flush_n: PFLUSH (An) per page,
+ * PFLUSHA above ATC_FEW pages, with 24-bit user tables and while "flush all" is set), so that the next write through
+ * it sets M again (an ATC entry keeps its own M; M68040 UM 3.3). Pages with no resident descriptor are skipped.
+ * Returns the number of modified pages. Supervisor mode (MOVEC, PFLUSH); bench/traptest and HWProbe SPEED call it
+ * through the diagnostic table (D_FN_MOD_PAGES). */
+u32 chip_mod_pages(u32 lo, u32 hi, u32 *bm)
+{
+	u32 a, i, v, n = 0, fl[ATC_FEW];
+	volatile u32 *d = 0;
+	for (a = lo & ~0xFFFu, i = 0; a < hi && a >= (lo & ~0xFFFu); a += 0x1000, i++) {
+		d = d && (a & 0x3FFFF) ? d + 1 : mm_slot(&mt, a, 0);     /* a page table holds the 64 pages of 256 KB */
+		if (bm && !(i & 31)) bm[i >> 5] = 0;
+		if (!d || ((v = *d) & 0x11) != 0x11) continue;           /* one read of the noncachable descriptor */
+		*d = v & ~0x10u;
+		if (n < ATC_FEW) fl[n] = a;
+		n++;
+		if (bm) bm[i >> 5] |= 1u << (i & 31);
+	}
+	if (n) atc_flush_n(fl, n);
+	return n;
+}
+
 /* diagnostic table part (diag.h) */
 static const struct dx_ent dx_chip[] = {
 	DX_V(D_INTENA, intena, DG_CHIP), DX_V(D_INTREQ, intreq, DG_CHIP), DX_V(D_DMACON, dmacon, DG_CHIP), DX_V(D_ADKCON, adkcon, DG_CHIP),
@@ -1206,6 +1266,7 @@ static const struct dx_ent dx_chip[] = {
 	DX_V(D_LOWFAULTS, lowfaults_c, DG_CHIP), DX_V(D_FIX_TEA, fix_tea_c, DG_CHIP), DX_V(D_FAULT_LOOPS, faultloops_c, DG_CHIP),
 	DX_V(D_DIRTY_N, dr_n, DG_CHIP), DX_V(D_PAL_GEN, pal_gen, DG_CHIP), DX_V(D_PTE_CUSTOM, pte_custom, DG_CHIP),
 	DX_V(D_MMU_PTR_NEXT, mt.p, DG_CHIP), DX_V(D_MMU_PT_NEXT, mt.next, DG_CHIP), DX_V(D_FLUSH_ALL, flush_all, DG_CHIP),
+	DX_V(D_MBIT_SELF, mbit_self, DG_CHIP), DX_P(D_FN_MOD_PAGES, chip_mod_pages, DG_FUNC),
 #ifndef RELEASE
 	DX_S(D_TRAPS, trap_tab, DG_CHIP), DX_V(D_LOOP_TEST, loop_test, DG_CHIP),
 #endif

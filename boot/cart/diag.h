@@ -101,6 +101,10 @@ enum dx_id {
 	/* chip.c: not 0: every descriptor change of the trap paths flushes with PFLUSHA instead of PFLUSH (An) of its page
 	 * (analysis/gap-plan.md G2); bit 0 the cell's own (HWProbe SPEED measures both), bit 1 set with 24-bit user tables */
 	D_FLUSH_ALL,
+	/* chip.c: the M bit self-check at the start (mbit_check: 1 right, 2 M clear after a write that followed a read, 3
+	 * M set by a read, 0 not run) and the modified-page collector u32 chip_mod_pages(u32 lo, u32 hi, u32 *bm),
+	 * supervisor mode (analysis/gap-plan.md G3a) */
+	D_MBIT_SELF, D_FN_MOD_PAGES,
 	D_COUNT
 };
 

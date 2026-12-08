@@ -1000,7 +1000,9 @@ def t_traps(args, d):
     window before it underflows (vecs.c CIA_STEP); the fault contract's cases (cart/chip.c acc_fault_c,
     analysis/gap-plan.md P1a): MOVE16 and TAS into the custom page and page 0, a long write whose second half
     is in the custom page, TAS on the custom page on VBR 0, MOVEM.W of CIA-B ICR on VBR 0 (TB seen once, cleared),
-    each by its bytes (qemu has no write-back slots, MA or LK); after a SERPER write on the Mac ROM start (console on
+    each by its bytes (qemu has no write-back slots, MA or LK); the M bit (analysis/gap-plan.md G3a): the extension's
+    check at the start right (cart/chip.c mbit_check), and in user mode on a chip RAM page through the collector
+    (chip_mod_pages): clear after a read 16 of 16 times, set after a read then a write 16 of 16; after a SERPER write on the Mac ROM start (console on
     SCC channel B) the program goes on (devices/serial.c macser_irq, Tx IP reset by RR0)"""
     import re
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'traptest'), 'c/traptest')], ['traptest'])
@@ -1040,11 +1042,17 @@ def t_traps(args, d):
               'ICR cleared by the MOVEM.W read']
         bad = [p1[i] for i in range(8) if m.group(i + 1) != 'y']
         check(not bad, 'Not right: %s' % ', '.join(bad))
+        m = q.wait_log(r'\[traptest\] M bit (?:at the start: (\S); in user mode set after a read (\d+) of 16, after a read then a write (\d+) of 16|in user mode: no collector)', 30)
+        check(m, 'Not run: traptest M bit step')
+        check(m.group(1), 'Not run: traptest M bit step (no collector in the diagnostic table or no chip memory)')
+        check(m.group(1) == '1', "Not right: the extension's M bit check at the start (%s: 2 no M after a read then a write, 3 M after a read)" % m.group(1))
+        check(int(m.group(2)) == 0, 'Not clear: M after a read alone in user mode (%s of 16)' % m.group(2))
+        check(int(m.group(3)) == 16, 'Not set: M after a read then a write in user mode (%s of 16; qemu issue 3486, tests/qemu-m68k-tlb-modified.patch)' % m.group(3))
         check(q.wait_log(r'SERPER written, 50 frames later', 30), 'Not run on: traptest after its SERPER write (SCC interrupt storm)')
         check(q.wait_log(r'SetSwitch on', 60), 'Not reached: Workbench after traptest')
         time.sleep(3)
         no_bad(q)
-    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap; MOVE16, TAS, a long across a page start, MOVEM.W of ICR right' % below
+    return 'IPL after the instruction that trapped twice: 0; LOF with LACE: both values; %d bytes below sp for a trapped write; ICR cleared by a read; level 6 handler at IPL 6; CIA timers count at IPL 6-7; timer window seen after a gap; MOVE16, TAS, a long across a page start, MOVEM.W of ICR right; M bit right at the start and in user mode (16 of 16)' % below
 
 
 def t_windows(args, d):

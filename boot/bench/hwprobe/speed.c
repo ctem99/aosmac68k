@@ -17,7 +17,10 @@
  *   band (every 64th line redrawn each frame) with its rows. On the lores screen last: the frames until a change
  *   drawn by the CPU into a bitplane shows on the Mac screen (cpu_shown).
  *   Also on the lores screen: an unchanged and a full frame with both caches off (exec CacheControl), the cost a
- *   program that turns them off has ([PIT] C6: WHDLoad with NoMMU and a noncachable region).
+ *   program that turns them off has ([PIT] C6: WHDLoad with NoMMU and a noncachable region); and the M-bit scan of
+ *   its five planes (the extension's collector, diag.h D_FN_MOD_PAGES, cart/chip.c chip_mod_pages; analysis/gap-plan.md
+ *   G3a), the scan the renderer of G3b makes each frame: with no page written since the last scan, and with one long
+ *   written into each page before it (every page found, its M cleared, the pages flushed).
  * - Tick: also its cost with both caches off.
  * - Write forms (FORMS): one write of each form into the custom page (BLTCON0-BLTBPTL cells, $DFF040-$DFF04F) and
  *   into page 0 (vectors 252-255, $3F0-$3FF), with every other interrupt held (Disable): the bytes against the
@@ -334,6 +337,43 @@ static u32 cpu_shown(u32 scr, u32 rp, u32 h)
 	}
 	return 0;
 }
+/* the M-bit scan (cart/chip.c chip_mod_pages) over the planes of a screen's bitmap, at IPL 7 in supervisor mode (sv):
+ * MS_N scans with no page written since the last one, then MS_N with a long of each page written back before each
+ * scan (in the time: the writes and, after the flush, their table searches); VIA clocks per scan, the median of REPS */
+#define MS_N 16
+static u32 ms_fn, ms_np, ms_lo[8], ms_hi[8], ms_t[2];
+static u32 ms_run(u32 n)
+{
+	struct clk c;
+	u32 k, j, p, a;
+	u32 (*fn)(u32, u32, u32 *) = (u32 (*)(u32, u32, u32 *))ms_fn;
+	for (p = 0; p < ms_np; p++) (void)fn(ms_lo[p], ms_hi[p], 0);         /* the M bits of the drawing before */
+	for (k = 0; k < 2; k++) {
+		clk_start(&c);
+		for (j = 0; j < n; j++) {
+			if (k) for (p = 0; p < ms_np; p++) for (a = ms_lo[p]; a < ms_hi[p]; a = (a + 0x1000) & ~0xFFFu) R32(a) = R32(a);
+			for (p = 0; p < ms_np; p++) (void)fn(ms_lo[p], ms_hi[p], 0);
+		}
+		ms_t[k] = clk_poll(&c);
+	}
+	return 0;
+}
+static void rnd_mscan(u32 rp, int nm)
+{
+	u32 bm = R32(rp + 4), bpr, rows, p, g, v[2][REPS];
+	u16 keep = sv_set;
+	ms_fn = dx_addr(D_FN_MOD_PAGES);
+	if (!ms_fn || !bm) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_NODIAG), T(S_SPK_MSCAN)); return; }
+	bpr = R16(bm); rows = R16(bm + 2); ms_np = R8(bm + 5);
+	if (ms_np > 8) ms_np = 8;
+	for (p = 0; p < ms_np; p++) { ms_lo[p] = R32(bm + 8 + 4 * p); ms_hi[p] = ms_lo[p] + bpr * rows; }
+	for (g = 0; g < REPS; g++) {
+		sv_set = 0x2700; sv(ms_run, MS_N); sv_set = keep;
+		v[0][g] = ms_t[0] / MS_N; v[1][g] = ms_t[1] / MS_N;
+	}
+	P(S_SP_RND, T(nm), T(S_SPK_MSCAN), c2us(median(v[0], REPS)), T(S_SPU_US_R));
+	P(S_SP_RND, T(nm), T(S_SPK_MSCANW), c2us(median(v[1], REPS)), T(S_SPU_US_R));
+}
 /* the unchanged and the full (moved) frame with both caches off, as in sp_render: three groups, the median group */
 static void rnd_nocache(u32 scr, int nm)
 {
@@ -439,6 +479,7 @@ static void sp_render(void)
 		if (!m) {
 			u32 f;
 			rnd_nocache(scr, name[m]);                /* before cpu_shown clears the screen */
+			rnd_mscan(rp, name[m]);
 			f = cpu_shown(scr, rp, h);
 			if (f) P(S_SP_RND, T(name[m]), T(S_SPK_CPU), f, T(S_SPU_FRAMES));
 			else notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_TIMEOUT), T(S_SPK_CPU));
