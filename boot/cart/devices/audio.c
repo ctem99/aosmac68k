@@ -118,13 +118,15 @@ static void cycle_end(struct chan *p)
 
 /* CPU cost of Paula's level: the VIA clocks spent rendering (and filtering) while a channel plays,
  * against the time those samples last (35.2 VIA clocks per sample: 783360 / 22254.5), logged in per
- * mille of the CPU after each stretch of at least 2 s of playing (docs/bootmenu.md "Paula levels") */
+ * mille of the CPU after each stretch of at least 2 s of playing (docs/bootmenu.md "Paula levels").
+ * busy, not clk, marks the stretch: a chunk rendered within one VIA tick (1.277 us) measures 0 clocks
+ * and still counts its samples */
 static u32 dith = 1, pc_clk, pc_smp;
 u32 paula_cost_pm;                       /* the last stretch's cost, per mille */
-static void paula_cost(u32 clk, int n)
+static void paula_cost(int busy, u32 clk, int n)
 {
 	static const char *const nm[4] = { "Disabled", "Minimum", "Standard", "Maximum" };
-	if (clk) { pc_clk += clk; pc_smp += (u32)n; return; }
+	if (busy) { pc_clk += clk; pc_smp += (u32)n; return; }
 	if (pc_smp >= 44509) {
 		paula_cost_pm = (u32)(((unsigned long long)pc_clk * 5000) / ((unsigned long long)pc_smp * 176));
 		puts_("[paula] level "); puts_(nm[paula_level & 3]); puts_(": "); dec_(paula_cost_pm);
@@ -165,7 +167,7 @@ static void mix(int n)           /* n <= CHUNK stereo samples into the FIFOs */
 			for (i = 0; i < n; i++) { acc[0][i] += pacc[0][i]; acc[1][i] += pacc[1][i]; }
 		}
 		t1 = vecs_t2();
-		paula_cost(paula_busy() ? (u16)(t0 - t1) : 0, n);
+		paula_cost(paula_busy(), (u16)(t0 - t1), n);
 	}
 	if (!asc_dead)
 		for (i = 0; i < n; i++) {
