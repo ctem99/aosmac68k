@@ -48,7 +48,7 @@ bench):
   area holds about 140 MB of RAM. RAM past that stays unmapped (logged; "Not Mapped" on Memory
   Options).
 
-ColdReboot works: the early hook enters exec like a cold boot and refits the Kickstart checksum;
+ColdReboot: the early hook enters exec like a cold boot and refits the Kickstart checksum;
 the cartridge rebuilds its own data (vecs.c cart_state). Not covered: starting Mac OS from another
 disk (would need the Mac's SCSI probing and xPRAM startup device written from the Amiga side, then
 a jump back into the Mac ROM), CD32 pad serial protocol (programs clocking the pad themselves).

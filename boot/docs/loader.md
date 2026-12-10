@@ -17,13 +17,12 @@ The parts that run after the takeover: cartridge.md "Cartridge".
 ## Use
 
 - Requirements: a Quadra 800, Quadra 610 or 650, or Centris 610 or 650 (Gestalt machine types 35, 53, 36, 52,
-  30), at least 8 MB of RAM (chip RAM, the 1 MB block and fast RAM; see memory.md "Memory layout"). Every other Mac
+  30), at least 8 MB of RAM (chip RAM, the 1 MB block and fast RAM; memory.md "Memory layout"). Every other Mac
   stops cleanly ("Other Macs").
 - File name: HD00_512.hda = SCSI ID 0, LUN 0, 512-byte sectors (BlueSCSI naming).
-- Leave the floppy drive empty.
+- The floppy drive is to be empty.
 - If the Mac is in 24-bit mode, the gate sets 32-bit addressing in PRAM ($8A |= 5, as EMILE does)
-  and restarts once (ROMBase+$0A ReStart at interrupt level 7, analysis/machines.md section 8); only on the
-  supported family.
+  and restarts once (ROMBase+$0A ReStart at interrupt level 7), only on the supported family.
 - Serial: 9600 8N1, the same text on both mini-DIN-8 ports (modem = SCC A, printer = SCC B).
 - Screen: stage 2 paints black bands near the top as it progresses (1: screen found, 2: checks
   passed, 3: takeover; a fourth band below them: Mac profile written, diagnostics.md "Machine reports"). A failed
@@ -46,8 +45,8 @@ supported family it draws, in Kickstart's topaz 8 (fontgen.py), a box in the mid
 A third line, "The ROM differs from its checksum.", appears where the ROM in memory does not match its
 checksum (an emulator that patches the ROM). With P held at the Mac startup or the report table's flag
 set, the Mac profile is written first (diagnostics.md "Machine reports"; 68000 code as well). The message stays 5 s, or
-until a key or the mouse button goes down (KeyMap, MBState); then the boot blocks return to the ROM, which gives up this disk (no System file on its HFS volume) and starts from the next startup
-device, as with a disk that does not start.
+until a key or the mouse button goes down (KeyMap, MBState). Then the boot blocks return to the ROM. The ROM gives up this disk (no System file on its
+HFS volume) and starts from the next startup device, as with a disk that does not start.
 
 - Frame buffer: MainDevice's PixMap with Color QuickDraw, else ScrnBase. In 24-bit mode the address is
   drawn through its low 24 bits when they lie above 24-bit RAM (SE/30, Classic II, IIci, IIcx, IIsi, LC
@@ -64,7 +63,7 @@ device, as with a disk that does not start.
   status (1 identified, 2 supported, 3 restart for 32-bit addressing, 4 message, 5 Kickstart not read,
   6 returned, 7 returned with the Mac profile, 8 precondition failed, 9 takeover); $A7C the Gestalt
   machine type ($FFFFFFFF without Gestalt), $A80 CPUFlag and the ROM version word.
-- Results per model: tests/models.py (tests.md "Test suite") and analysis/machines.md section 6.4.
+- Results per model: tests/models.py (tests.md "Test suite").
 
 ## Disk driver
 
@@ -73,8 +72,7 @@ from the boot disk and from every other disk whose map names it, and the ROM, st
 Mac OS read and write the disk's Apple_HFS partition through it.
 
 - Driver partition: blocks 64-95 hold out/macdrv.bin as the "Macintosh" Apple_Driver. `make DRIVER=<disk image>` copies
-  the driver partition of a disk image instead (DONOR = the A/UX 3.1 disk in
-  resources/os/hddump/appleaux/AUX31).
+  the driver partition of a disk image instead (Makefile DONOR: an A/UX 3.1 disk image).
 - Entry (SuperMario OS/SCSIMgr/SCSIBoot.a OpenIt, OS/SCSIMgr4pt3/BootItt.c LoadDriver): an old-style
   "Apple_Driver" named "Macintosh", entered at its first byte with D5 = SCSI ID and A0 = the first
   Apple_HFS map entry. The Plus ROM passes the map's first entry instead (its buffer of block 1): an entry of

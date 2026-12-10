@@ -7,7 +7,7 @@ the 68000 rules and CPU Options. Index: ../README.md.
 
 | Part | What runs | Source |
 |---|---|---|
-| trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (see floppy.md "Floppy drives") | cart/floppy/ |
+| trackdisk.device | Floppy drives DF0:-DF3: on ADF images in RAM, the drive lines and Paula's disk DMA for trackloaders (floppy.md "Floppy drives") | cart/floppy/ |
 | macscsi.device | Second RomTag in the cartridge: 53C96 driver (block data by blind transfer, the rest polled), device task, mounts "DOS" disks as DHn for booting; CD-ROM units (unit 7 = first CD-ROM drive) for a CD filesystem | cart/scsi.c |
 | cartridge | $F00000: virtual ECS/CIA (VIA1 T1 tick, T2 real-time clock), 040 MMU tables of the memory layout (memmap.h), all fast RAM of the layout on exec's list, custom-page write trap through the 040 MMU, blitter, copper interpreter and renderer, diagnostics (exceptions, Alert(), Mac interrupts, 5 s heartbeat) | cart/ (vecs.c, chip.c, cart.S) |
 
@@ -22,14 +22,14 @@ rewrites them at the first start of a Mac boot, only in the image whose checksum
 with, and keeps a site whose register is not plain. The serial line "plain-register writes to the alias" gives the
 sites rewritten (00 at a ColdReboot, -- for another image).
 
-Kickstart's writes to the custom page that this leaves on the trap become Line-A sites (below; analysis/gap-plan.md
-G5b, cart/vecs.c ks_aline): 134 MOVE.W/MOVE.L of the forms the handler takes (a source register, an immediate or
+Kickstart's writes to the custom page that this leaves on the trap become Line-A sites (below;
+cart/vecs.c ks_aline): 134 MOVE.W/MOVE.L of the forms the handler takes (a source register, an immediate or
 d16(As); the destination $00DFFxxx or d16(An)), 83 with an absolute address to a register with side effects (INTREQ,
 INTENA other than DISABLE and ENABLE, DMACON, BLTSIZE, BLTSIZH, ADKCON, SERDAT, SERPER, DSKLEN, COLOR00; exec's
 interrupt server dispatch "move.w $E(a1),$DFF09C" among them) and 51 through an address register: the registers with
 side effects in the regions above, and every custom register where the address register is loaded from a structure
-or kept from a call that can leave it unset (graphics.library's display and sprite setup, a blitter loop), as G1's
-site log found them writing the custom page. Made by tests/kssites.py with the alias sites (out/kssites.h ks_al). They
+or kept from a call that can leave it unset (graphics.library's display and sprite setup, a blitter loop), as the trap's
+site log (cart/chip.c trap_note) found them writing the custom page. Made by tests/kssites.py with the alias sites (out/kssites.h ks_al). They
 are made at every start in vecs_init, once the handler, its slot $28 on VBR 0 and the trap are in place (until then
 exec runs on its own Line-A handler), and the A-line words a start before left are put back in the early hook first;
 both only in the image whose original words hash to the table's value, the checksum longword following each change.
@@ -50,7 +50,7 @@ table", at address 0 as on a 68000.
   levels: 4 (SCC: serial.device's receive interrupt), 5 (sound chip), 6 (VIA1 tick) and, on the real
   Mac, 1-3. Every other slot jumps to the same
   slot of the Amiga table, with the exception frame unchanged.
-- The access fault slot's contract (cart/chip.c acc_fault_c, analysis/gap-plan.md P1a, P1b): what it does not take
+- The access fault slot's contract (cart/chip.c acc_fault_c): what it does not take
   goes on to the Amiga table's handler, and so does a fault that comes back 16 times in a row with the same PC,
   address and SSW while the instruction it restarted is still traced (the instruction never completes; a fault
   repeated 256 times with no trace pending has that instruction traced once to tell a loop from a hang); such a
@@ -60,16 +60,16 @@ table", at address 0 as on a 68000.
 - A descriptor that the trap paths change (the custom, CIA, page-0 and vector-table pages) is flushed from the ATCs
   by its own page, PFLUSH (An) once with DFC 1 (user entries) and once with DFC 5 (supervisor entries; M68000 PRM
   6-35), the interrupted code's DFC put back; a descriptor rewritten with its old value is not flushed (cart/chip.c
-  atc_flush, pte_put; analysis/gap-plan.md G2). PFLUSHA stays with 24-bit user tables (every page below 16 MB has a
+  atc_flush, pte_put). PFLUSHA stays with 24-bit user tables (every page below 16 MB has a
   user alias), for a page with nothing behind it (its descriptor may be in the page table all empty spans share),
   for more than 8 RTG pages at once (rtg_shadow), and while bit 0 of the diagnostic cell "flush all" (diag.h
   D_FLUSH_ALL) is set: HWProbe SPEED sets it to measure both ways in one start. With 24-bit user tables
   mmu_enable sets bit 1 of that cell.
-- Modified pages (analysis/gap-plan.md G3a): chip_mod_pages(lo, hi, bm) reads the M bits of the page descriptors
+- Modified pages: chip_mod_pages(lo, hi, bm) reads the M bits of the page descriptors
   of [lo, hi), marks the pages whose M was set in a bitmap, clears M and flushes those pages (more than 8 at once:
   PFLUSHA), so that the next write sets M again; bench/traptest and HWProbe SPEED reach it through the diagnostic
   table (D_FN_MOD_PAGES).
-- The renderer on the M bits (analysis/gap-plan.md G3b; cart/vecs.c "Render policy"): a line is drawn in a frame
+- The renderer on the M bits (cart/vecs.c "Render policy"): a line is drawn in a frame
   that is not a full redraw when a blit wrote its rows (dr_lo/dr_hi), its sprites changed, or one of its plane rows
   lies in a chip RAM page written since the last frame and that row's 32-bit signature changed. Each page is looked
   at once a frame (chip_mod_pages; below 2 MB of chip RAM also its mirrors, which have descriptors of their own);
@@ -88,7 +88,8 @@ table", at address 0 as on a 68000.
   after the MMU is on, mbit_check clears M on the page at $BFF000, reads it, writes the value back and reads the
   descriptor after each: "[mmu] M bit after a read: clear, after a write: set (right)" on the console and in the
   RAM log, the result in the diagnostic cell D_MBIT_SELF (1 right, 2 no M after a read then a write, 3 M set by
-  the read). qemu 11.1.2 gave 2 (issue 3486) until tests/qemu-m68k-tlb-modified.patch.
+  the read). Stock qemu 11.1.2 gives 2 (qemu issue 3486); the project's qemu build, with
+  tests/qemu-m68k-tlb-modified.patch, gives 1.
 - Frame reuse for scrolling (cart/vecs.c "Scrolling", scr_move): a frame whose display differs from the last drawn
   one only in the plane pointers and BPLCON1 (ScrollVPort, a game's scroll) keeps its drawn rows. The frame's lines
   are worked out twice: the first pass records each shown line (plane 0's bit address, a key of its mapping, its
@@ -104,7 +105,7 @@ table", at address 0 as on a 68000.
 - CLXDAT bit 0 (bitplane collision) from every shown line, also the lines a frame does not draw: with no plane
   enabled in CLXCON the first shown line sets it; else a line not drawn adds what its pixels gave when last looked
   at (a key of its plane pointers, layout and CLXCON per line, in exec memory), and a line with no such look is
-  looked at without being drawn, until one matches. Before, a frame that drew no line (the M bits, G3b) left it clear.
+  looked at without being drawn, until one matches. A frame that draws no line (M bits) thus still sets it.
 - Display window edges (cart/vecs.c vecs_render): a horizontal stop at or below the start, or past 455, is not met
   after the start on the line (the counter runs from 2 to 455 lores pixels; the window flip-flop set where it equals
   the start, cleared where it equals the stop: Minimig Denise.v, WinUAE drawing.cpp calchdiw), so the window runs
@@ -113,14 +114,14 @@ table", at address 0 as on a 68000.
   gets such a stop: Intuition's DIWSTOP past $1FF, its H8 cleared by DIWHIGH (HWProbe SPEED's scrolling screens:
   DIWSTRT $2C81, DIWSTOP $390A, DIWHIGH $0100). The " diw " of the "[vecs] frame" line also shows DIWHIGH, the
   "[vecs] aga line" DIWSTRT/DIWSTOP of the first shown line.
-- MOVE16 lines (analysis/gap-plan.md G8; boot/move16.h m16_copy, m16_lines, m16_fill): the renderer's rows of a line shown on
+- MOVE16 lines (boot/move16.h m16_copy, m16_lines, m16_fill): the renderer's rows of a line shown on
   more than one row (row_put: the line's pixels are made at the offset in their buffer that the first row's
   destination has in its 16-byte line), its row moves for scrolling, its row fills (fill_rows) and rtg_shadow's
   page copies go by MOVE16 when source and destination lie a multiple of 16 bytes apart and the run is 48 bytes or
   more; the bytes before the first whole line and after the last go as bytes and longs, with a NOP before the first
   MOVE16 (as Apple's BlockMove68040). MOVE16 allocates no cache line and invalidates a hit on write (M68040 UM
   4.3.3), so no push goes with it; its limits (NXP MC68040DE_D items 4, 5, 12; UM 3.2.1) are in move16.h. On the
-  DAFB II a line write is a burst (11 clocks for 16 bytes against 20); the gain is measured on the Quadra. The
+  DAFB II a line write is a burst (11 clocks for 16 bytes against 20); the gain is to be measured on the Quadra. The
   diagnostic cell D_MOVE16 (RTGINFO[16], $00F7F140, set to 0 at each start) not 0 turns it off for the renderer,
   rtg_shadow and Mac.card at their next call (HWProbe SPEED measures both).
 - At every exec cold start after a reset the extension quiets the VIAs and turns the SCC's interrupts off (WR9
@@ -130,11 +131,11 @@ table", at address 0 as on a 68000.
   through exec's IntVects; when a program put its own handler there, that handler is entered as the
   CPU enters an autovector (format 0 frame, vector offset $60 + 4n, the SR of the interrupted code
   stacked, the level's IPL; EXTER at IPL 5 so the VIA1 tick can nest, except a program's own level 6
-  handler on VBR 0, entered at IPL 6 as on an Amiga: see the stack note below).
-- Writes into vbr_tab (a program that reads VBR with MOVEC and writes, say, $6C(VBR)): the page is
+  handler on VBR 0, entered at IPL 6 as on an Amiga: the stack note below).
+- Writes into vbr_tab (a program that reads VBR with MOVEC and writes, for example, $6C(VBR)): the page is
   write protected; each long written goes into the same slot of the Amiga table and vbr_tab keeps its
   value. Writing back a value read from vbr_tab restores the handler the Amiga table had at start.
-- A program that moves VBR to a table of its own (MOVEC to VBR, e.g. 68040.library): the next VIA1
+- A program that moves VBR to a table of its own (MOVEC to VBR, for example 68040.library): the next VIA1
   tick adopts that table as the Amiga table and sets VBR back to vbr_tab; slots of the new table that
   hold the cartridge's values get the previous Amiga table's handlers. This needs the new table to send
   level 6 to the cartridge (a copy of the table found does); a new table with its own handler at $78
@@ -189,11 +190,11 @@ table", at address 0 as on a 68000.
 
 ### Line-A sites
 
-A custom-register write can be made a Line-A site (analysis/gap-plan.md G5a; cart/cart.S aline_hook, cart/vbr.c
+A custom-register write can be made a Line-A site (cart/cart.S aline_hook, cart/vbr.c
 aline_site): the opcode word of "move.w/move.l Dn/An/#imm/d16(As),d16(Am)" or "move.w/move.l Dn/An/#imm/d16(As),abs.l"
 becomes an A-line word $A000-$A7FF (bits 2-0 Am, 6-3 the source register, D0-D7 0-7 and A0-A7 8-15, 7 an immediate
-source, 8 long, 9 abs.l, 10 a d16(As) source with As in bits 5-3 (G5b); bit 11 0, the other values free for other
-forms), its extension words stay (a d16(As) source's before the destination's), so the instruction keeps its
+source, 8 long, 9 abs.l, 10 a d16(As) source with As in bits 5-3; bit 11 0, the other values free for other
+forms). Its extension words stay (a d16(As) source's before the destination's), so the instruction keeps its
 length and one word of the program changes. The CPU then takes an A-line exception (a format 0 frame, 8 bytes on
 the program's stack) instead of the write trap's access fault (format 7, 60 bytes) and trace.
 
@@ -216,7 +217,7 @@ the program's stack) instead of the write trap's access fault (format 7, 60 byte
 - aline_site(pc, on), supervisor mode, through the diagnostic table (diag.h D_FN_ALINE): on 1 makes the write at
   pc a site, 0 puts the original word back; refused for another form, for an address outside the RAM a program
   owns (Kickstart's sites are made without it, above), for an opcode word that is the last word of a page (an A-line word there is not
-  taken at once when the next page is not resident: analysis/possibilities.md 1.1, M68040 UM 3.5) and with the
+  taken at once when the next page is not resident: M68040 UM 3.5) and with the
   set full. Both caches are pushed after a change. D_ALINE_N counts the writes carried out (Kickstart's too),
   D_ALINE_SITES the sites in the set.
 - On a real VBR 0 the CPU takes the A-line exception through page 0: its slot $28 is guarded like the trap's slots
@@ -224,14 +225,13 @@ the program's stack) instead of the write trap's access fault (format 7, 60 byte
   to.
 - Cost in qemu (-icount, HWProbe SPEED, 2026-12-08): a BLTAFWM word write as a site 2.68 us against 16.6 us
   trapped, an INTREQ write (custom_write) 4.72 us against 17.2 us for a trapped INTENA write; the bare A-line
-  exception with RTE 95 ns. With G5b's Kickstart range check and d16(As) form a program's site costs four
-  instructions more (2.82 and 4.85 us); a Kickstart site skips the set. The real 68040's figures come from
-  H1 (gap plan section 4).
+  exception with RTE 95 ns. With the Kickstart range check and the d16(As) form, a program's site costs
+  four instructions more (2.82 and 4.85 us); a Kickstart site skips the set. The figures of a real 68040
+  are to be measured.
 
 ### Interrupt stack
 
-The handlers' 16 KB stack (cart/vbr.c istack, cart.S ISTACK and ISTACKM) is checked in every build
-(analysis/gap-plan.md P6; analysis/pitfalls.md 4.5):
+The handlers' 16 KB stack (cart/vbr.c istack, cart.S ISTACK and ISTACKM) is checked in every build:
 
 - Fill and canary: every exec cold start fills it with $4953544B ("ISTK", vecs_early, before a handler runs on
   it); its lowest 64 bytes are the canary. Every 256th VIA1 tick (65 ms) compares the canary's highest and lowest
@@ -250,8 +250,7 @@ The handlers' 16 KB stack (cart/vbr.c istack, cart.S ISTACK and ISTACKM) is chec
   that finds the bit set counts in cart.S ist_reent (D_ISTACKM_REENT), and the 1 s check logs "[istack] ISTACKM
   slot entered while in use" when a count changes. That entry has overwritten the slot before the outer one
   pushed it, which then returns to the wrong stack. The handlers below cannot do it (none lowers the IPL, no
-  instruction of the window faults); the count is there for a new handler on the shared stack (the Line-A
-  handler, G5). Cost: 3 instructions per entry; in the speed set the trapped writes 1-4 %, the tick 0.6 %.
+  instruction of the window faults); the count is there for a new handler on the shared stack. Cost: 3 instructions per entry; in the speed set the trapped writes 1-4 %, the tick 0.6 %.
 - tests/run.py counts an "[istack]" line as a failure in every test that looks for alerts and exceptions; the
   crash test writes over the canary (bench/crashtest step 1c, through D_ISTACK) and reads the entry back.
 
@@ -259,7 +258,7 @@ The handlers on istack (cart/vecs.c install_diag and vecs_init, cart/chip.c; vec
 
 | Mac level, vector | Handler (cart.S) | IPL at entry | ISTACKM slot | May nest |
 |---|---|---|---|---|
-| Access fault, 2 | acc_fault (from the start of the write trap; exc_hook before) | the faulting code's; 7 from its first instruction | acc_sp | an interrupt before the first instruction (FIRSTINSN: it dispatches nothing into the Amiga level); after the push only an access fault of acc_fault_c itself ([PIT] X8: a write-back into a trapped page) |
+| Access fault, 2 | acc_fault (from the start of the write trap; exc_hook before) | the faulting code's; 7 from its first instruction | acc_sp | an interrupt before the first instruction (FIRSTINSN: it dispatches nothing into the Amiga level); after the push only an access fault of acc_fault_c itself (a write-back into a trapped page) |
 | Trace, 9 | trace_hook | the traced code's; 7 from its first instruction | trace_sp | an interrupt before the first instruction (FIRSTINSN) |
 | Level 6, 30 (GLUE A/UX mapping): VIA1 tick, ADB | l6_handler | 6 (the CPU) | l6_sp | level 7 only, through no slot; the Amiga handler it dispatches runs on the interrupted stack at its own level, after the push, and takes the next tick |
 | Level 1, 25 (Mac boot, GLUE classic mapping): VIA1 | l6_handler | 1 | l6_sp | levels 2-7, through other slots or none |
@@ -282,7 +281,7 @@ global configuration file"). A game started from a Shell needs NoVBRMove on the 
 - NoMMU: WHDLoad leaves the MMU as it finds it ("ignore MMU"). With its own translation tables
   ("use MMU", the 68040 default) the custom-chip and CIA pages are plain memory and the write trap,
   the blitter and every register with a meaning stop working.
-- NoVBRMove: the installed program runs with VBR 0 (see "Vector table and interrupts of programs").
+- NoVBRMove: the installed program runs with VBR 0 ("Vector table and interrupts of programs").
   With a vector table of WHDLoad's own, its level 5 and 6 entries pass the interrupt on to the vector
   at $74 / $78 of the program's memory, which WHDLoad fills with $CCCCCCCC: the first Mac interrupt
   jumps there, WHDLoad ends with an access fault (its exit code 24) and then waits at IPL 7 for a
@@ -326,8 +325,8 @@ its exceptions as on any 68040 (cart/m68k.c).
   (SetPatch or 68040.library on Workbench 3.1: the cartridge then uses that table as the Amiga
   table), an exception whose slot at address 0 a program wrote since goes to that handler. Last
   Ninja 3 (CD32) sets $20 and enters supervisor mode with MOVE #$2700,SR in user mode; it then
-  drives the CD32's Akiko NVRAM (I2C at $B80030), which the Mac does not have: that belongs to the
-  CD32 profile work.
+  drives the CD32's Akiko NVRAM (I2C at $B80030), which the Mac does not have. That is planned as part of a
+  CD32 Kickstart profile (cd-hfs.md "CD32 programs").
 
 ### CPU Options
 

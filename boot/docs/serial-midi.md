@@ -104,10 +104,12 @@ Bit rates 110-57600; 7-wire handshake: HSKo (DTR) out, HSKi (CTS) in, GPi (DCD) 
 
 ## serial.device
 
-cart/devices/serial.c is serial.device (receive through the SCC interrupt, Mac level 4: the
-FIFOs are drained at once, and by every VIA tick as a fallback; the renderer draws at IPL 3 so the
-interrupt gets through, and a long blit drains the FIFOs every 32 lines; units: "Other serial uses"; the HWINFO[48] boot-selector word is described there). Test: `make sertest`,
-copy out/sertest to the Workbench disk and run it, then on the host
+cart/devices/serial.c is serial.device. It receives through the SCC interrupt (Mac level 4): the FIFOs
+are drained at once, and by every VIA tick as a fallback. The renderer draws at IPL 3, so that the
+interrupt gets through, and a long blit drains the FIFOs every 32 lines. Units: "Other serial uses". The
+serial configuration word HWINFO[48] (bootcfg.h; the settings block's [9]): "MIDI and the serial ports".
+Test: `make sertest`
+builds out/sertest, which is to be copied to the Workbench disk and started; the host then runs
 `python3 bench/sertest_host.py tcp:127.0.0.1:PORT` (qemu: `-chardev socket,id=sa,host=127.0.0.1,port=PORT,server=on,wait=off
 -serial chardev:sa -serial file:B.log`) or `python3 bench/sertest_host.py /dev/cu.usbserial-X` (a
 serial adapter on the Mac's modem port, 9600 8N1).

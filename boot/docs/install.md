@@ -4,8 +4,7 @@ mkcd.py, the CD layout, the installer Install, OS 3.9. Index: ../README.md.
 
 ## Install CD
 
-mkcd.py builds the install CD (the install CD route of LATER.md, "Distribution"): an image with an Apple
-partition map that a 68040 Mac boots like a Mac OS CD, and one read-only AmigaOS partition per system,
+mkcd.py builds the install CD: an image with an Apple partition map that a 68040 Mac boots like a Mac OS CD, and one read-only AmigaOS partition per system,
 each sized to its files. It needs amitools (the venv python) and a build of the boot pieces:
 
     make RELEASE=1 cd CD_ADFS=<drawer of the six ADFs> [CD_ADVSP=<volume image>] [CD_OS39=<volume image>]
@@ -111,11 +110,11 @@ Block transfers of macscsi.device and their rates: devices.md "SCSI block transf
 
 OS 3.9 itself is installed by its own installer from the OS 3.9 CD, as on an Amiga:
 
-1. Install Workbench 3.1 with Install, on a partition with room for OS 3.9 (Size 300 MB or more).
-2. Start that disk. Put the OS 3.9 CD in the CD-ROM drive (on a BlueSCSI: an image "CD3 <name>.iso"); it
-   mounts as CD0: (cdfs/install.py: macscsi.device unit 7, the first CD-ROM drive).
-3. Start the OS 3.9 installer in the drawer OS-Version3.9 of CD0: and choose the Workbench 3.1 partition
+1. Workbench 3.1 is installed with Install, on a partition with room for OS 3.9 (Size 300 MB or more).
+2. That disk is started. The OS 3.9 CD goes into the CD-ROM drive (on a BlueSCSI: an image
+   "CD3 <name>.iso"). It mounts as CD0: (cdfs/install.py: macscsi.device unit 7, the first CD-ROM drive).
+3. The OS 3.9 installer in the drawer OS-Version3.9 of CD0: is started, with the Workbench 3.1 partition
    as the target.
-4. Restart. Picasso96 2.0 and Mac.card stay in LIBS:Picasso96 and DEVS:Monitors.
+4. The Mac is restarted. Picasso96 2.0 and Mac.card stay in LIBS:Picasso96 and DEVS:Monitors.
 
-Not tested here: no OS 3.9 CD among the inputs.
+Not tested: no OS 3.9 CD among the test inputs.

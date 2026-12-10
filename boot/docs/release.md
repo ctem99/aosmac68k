@@ -23,7 +23,9 @@ Commands: ../README.md "Release".
 
 ## Releases
 
-- release/v0.1: boot path and takeover only.
-- release/v0.2: Kickstart 3.1 insert-disk screen (see its NOTES.md).
-- release/v0.3: v0.2 plus the serial give-up fix.
-- release/v0.4: Workbench 3.1 from a second SCSI disk (an HDF image as HD10_512.hda); see its NOTES.md.
+Release builds are kept outside this repository.
+
+- v0.1: boot path and takeover only.
+- v0.2: Kickstart 3.1 insert-disk screen.
+- v0.3: v0.2 plus the serial give-up fix.
+- v0.4: Workbench 3.1 from a second SCSI disk (an HDF image as HD10_512.hda).

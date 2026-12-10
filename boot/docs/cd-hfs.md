@@ -63,11 +63,10 @@ power-on, the CD32 boot animation) is not covered.
   answer, because no CD controller is behind $B80000. Last Ninja 3 (System 3, 1994) is one: its NINJA3,
   started by the disc's S:Startup-Sequence, writes $0 to address 4, sets SR to $2700, reads the pad through
   CIA-A PRA bit 7 and POTGO, then opens "cd0:" and loads NINJA.A with its own CD driver, repeating each
-  call until it succeeds, so the screen stays black. Traced with `make AKIKO=2`:
+  call until it succeeds. The screen stays black. Traced with `make AKIKO=2`:
   writes to $B80010, $B80014, $B8001D, $B8001F, $B80024, $B80008 and $B80020, reads of the ring indices
   $B80019, $B8001A and $B8001F. Its NVRAM routine uses $B80030. Such discs need
-  Akiko's CD controller on macscsi.device, a part of the CD32 Kickstart profile (../../LATER.md
-  "Kickstart profiles"). The WHDLoad install LastNinja3CD32 runs the same game files (its Disk.1 and
+  Akiko's CD controller on macscsi.device, which is planned as part of a CD32 Kickstart profile. The WHDLoad install LastNinja3CD32 runs the same game files (its Disk.1 and
   Disk.2 are the disc's NINJA.A and NINJA.B, byte for byte).
 - Not covered: Akiko in normal builds; the CD32 controller's serial protocol (programs that clock the pad
   through CIA-A PRA bit 7 and POTGO, WHDLoad CD32 installs among them); CD audio as digital samples.
@@ -169,7 +168,7 @@ files), macfs/handler.c the packet side, macfs/libc.c the C library subset the p
 - Read test: images made by hdiutil (ISO 9660 with Joliet; HFS+ with a partition map, bare and journaled,
   HFSX; an HFS+ and ISO 9660 hybrid) and by xorriso (ISO 9660 level 1, Rock Ridge, Rock Ridge with
   Joliet, Joliet, a symbolic link) from one tree, every name, size and CRC-32 equal to the tree's, the
-  resource fork included on HFS+; 26 disc images of the resource folders (AmigaOS 3.2 to 4.1, AROS, CD32
+  resource fork included on HFS+; 26 disc images (AmigaOS 3.2 to 4.1, AROS, CD32
   titles, Mac OS 7.6 to 8.6 HFS discs and hybrids) read in full without an error.
 - Speed against AmiCDROM 1.15 in qemu (-kernel bench, the same images, bench/fstest; two runs each):
 

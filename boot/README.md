@@ -61,7 +61,6 @@ A release build scans what it produces; a hit fails the build (docs/release.md).
 
 - Stage 2 must be position independent. The Makefile links it at two addresses and the two
   binaries must be identical.
-- Every text follows ../LANGUAGE.md.
 - Rules of one area stand in its topic file: the menu's call table (docs/bootmenu.md), the report files
   (docs/diagnostics.md "Machine reports"), release builds and the scan lists (docs/release.md), the test
   volume image (docs/tests.md).
