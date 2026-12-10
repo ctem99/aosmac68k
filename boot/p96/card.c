@@ -20,6 +20,8 @@
  * soft sprite, drawn into board memory while switched off, is handled in set_switch.
  * Single instance, never expunged: static data is fine here. */
 #include "card.h"
+#define M16_DEFINE
+#include "../move16.h"
 
 extern void cb_SetSwitch(void), cb_SetColorArray(void), cb_SetGC(void), cb_SetPanning(void), cb_CalcBPR(void),
 	cb_CalcMem(void), cb_GetCompat(void), cb_ResolvePC(void), cb_GetPC(void), cb_nop(void), cb_zero(void),
@@ -58,6 +60,7 @@ static void *gfx;
 static void copy32(volatile u32 *d, const volatile u32 *s, u32 bytes)
 {
 	u32 n = bytes >> 2;
+	if (m16_copy((u32)d, (u32)s, bytes)) return;           /* by MOVE16 lines when the two meet (../move16.h) */
 	while (n--) *d++ = *s++;
 }
 
@@ -420,8 +423,8 @@ static u32 px_long(u32 pen, u32 size)
 
 /* h rows of n bytes from row on, set to v (xor 0) or changed by v (xor 1); v holds whole pixels. Up to
  * 4 bytes and 8 bytes: one and two accesses per row (window borders and the drag frame are 1 and 2
- * pixels wide). Otherwise long accesses on an aligned address, 16 in a pass. Pixels off their own
- * boundary go one by one. */
+ * pixels wide). Otherwise a fill by MOVE16 lines (../move16.h m16_fill, rows of 48 bytes or more), else long
+ * accesses on an aligned address, 16 in a pass. Pixels off their own boundary go one by one. */
 INLINE void rows_op(u8 *row, u32 n, s32 h, s32 bpr, u32 v, const int xor, u32 size)
 {
 #define PUT(type, p) do { if (xor) *(type *)(p) ^= (type)v; else *(type *)(p) = (type)v; } while (0)
@@ -445,6 +448,7 @@ INLINE void rows_op(u8 *row, u32 n, s32 h, s32 bpr, u32 v, const int xor, u32 si
 		}
 		return;
 	}
+	if (!xor && m16_fill((u32)row, v, n, (u32)h, (u32)bpr)) return;   /* by MOVE16 lines (../move16.h) */
 	hb = (0 - (u32)row) & 3;
 	n -= hb; n64 = n >> 6; n16 = (n >> 4) & 3; n4 = (n >> 2) & 3; tb = n & 3;
 	for (; h; h--, row += bpr) {
@@ -553,17 +557,20 @@ int blit_rect(struct regs *r)
 	s32 w = W16(r->d[4]), h = W16(r->d[5]), bpr = ri->BytesPerRow;
 	u32 n = (u32)w * size;
 	u8 *s, *d;
+	int m16;
 	if (!size || (r->d[6] & 0xFF) != 0xFF) return -1;
 	if (w <= 0 || h <= 0) return 0;
 	s = ri->Memory + sy * bpr + sx * (s32)size;
 	d = ri->Memory + dy * bpr + dx * (s32)size;
+	/* the rows upward by MOVE16 lines when the two meet (../move16.h): d - s and n are the same for every row */
+	m16 = m16_can((u32)d, (u32)s, n);
 	if (dy > sy) {
 		s += (h - 1) * bpr; d += (h - 1) * bpr;
-		for (; h; h--, s -= bpr, d -= bpr) copy_up(d, s, n);
+		for (; h; h--, s -= bpr, d -= bpr) if (m16) m16_lines((u32)d, (u32)s, n); else copy_up(d, s, n);
 	} else if (dy == sy && dx > sx) {
 		for (; h; h--, s += bpr, d += bpr) copy_down(d + n, s + n, n);
 	} else {
-		for (; h; h--, s += bpr, d += bpr) copy_up(d, s, n);
+		for (; h; h--, s += bpr, d += bpr) if (m16) m16_lines((u32)d, (u32)s, n); else copy_up(d, s, n);
 	}
 	return 0;
 }

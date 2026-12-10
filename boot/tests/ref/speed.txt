@@ -39,6 +39,8 @@ Renderer, lores 32 colours, scrolling frame, rows unlike a full redraw: 0 rows
 Renderer, lores 32 colours, unchanged, caches off: 3364 us per render
 Renderer, lores 32 colours, full frame, caches off: 20797 us per render
 Renderer, lores 32 colours, unchanged, rolling band: 4115 us per render
+# G8 (MOVE16): the three "MOVE16 off" values added from the G8 branch's run (host arm64, the qemu build above), the rest unchanged
+Renderer, lores 32 colours, full frame, MOVE16 off: 20880 us per render
 Renderer, lores 32 colours, M-bit scan per frame: 20 us per render
 Renderer, lores 32 colours, M-bit scan per frame, every page written: 37 us per render
 Renderer, lores 32 colours, CPU-drawn change shown after: 2 frames
@@ -123,6 +125,8 @@ Renderer, lores 32 colours with a copper gradient, redrawn row: 150935 ns per ro
 Renderer, lores 32 colours with a copper gradient, full frame: 30388 us per render
 Mac.card fill 256 x 256: 920 us per operation
 Mac.card copy 256 x 256: 864 us per operation
+Mac.card fill 256 x 256, MOVE16 off: 930 us per operation
+Mac.card copy 256 x 256, MOVE16 off: 864 us per operation
 Mac.card screen scroll: 2807 us per operation
 Mac.card planar 256 x 256: 23932 us per operation
 Mac.card text 64 characters: 638 us per operation

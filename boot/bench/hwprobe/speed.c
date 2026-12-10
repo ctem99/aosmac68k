@@ -19,6 +19,8 @@
  *   band (every 64th line redrawn each frame; 0 rows when the renderer reads the M bits, analysis/gap-plan.md G3b)
  *   with its rows. On the lores screen last: the frames until a change drawn by the CPU into a bitplane shows on the
  *   Mac screen (cpu_shown); both also with the extension's rolling band cell set (diag.h D_RND_BAND: the A/B of G3b).
+ *   A full frame also with the extension's MOVE16 cell set (diag.h D_MOVE16: the A/B of G8, rows copied and filled by
+ *   longs instead of MOVE16 lines; Mac.card's fill and copy below likewise).
  *   Then the CPU share the renderer takes with the screen changed each frame, with Display Updates every frame and
  *   every second frame (rnd_share; analysis/gap-plan.md G7).
  *   Also on the lores screen: an unchanged and a full frame with both caches off (exec CacheControl), the cost a
@@ -49,7 +51,8 @@
  * Parts by name (TICK WRITES RENDER MACCARD SCSI PAULA WORKBENCH VBR0 FORMS BLITTER CPU); none named: all, in the order
  * TICK WRITES BLITTER CPU RENDER MACCARD SCSI PAULA WORKBENCH FORMS VBR0.
  * - Mac.card: graphics.library calls on a screen in the Workbench's display mode (Picasso96 board
- *   functions FillRect, BlitRect, BlitPlanar2Chunky, BlitTemplate, or its CPU paths).
+ *   functions FillRect, BlitRect, BlitPlanar2Chunky, BlitTemplate, or its CPU paths); the fill and the copy also with
+ *   the extension's MOVE16 cell set (diag.h D_MOVE16).
  * - SCSI: CMD_READ and CMD_WRITE (exec/io.h: io_Command +28, io_Length +36, io_Data +40, io_Offset
  *   +44) of 64 KB and of 512 bytes on macscsi.device unit UNIT=; the writes only with WRITE.
  * - Paula: the counting loop while the four channels play by DMA, per Paula level (diag.h
@@ -441,6 +444,31 @@ static void rnd_band(int nm)
 	band_on(0);
 	if (ng) P(S_SP_RND, T(nm), T(S_SPK_STILL_BAND), c2us(median(gv, ng)), T(S_SPU_US_R));
 }
+/* the extension's MOVE16 switch (diag.h D_MOVE16, boot/move16.h; analysis/gap-plan.md G8): set, the renderer's row
+ * copies and fills, rtg_shadow and Mac.card move longs instead of MOVE16 lines (the Quadra compares both in one start);
+ * 0: the cell is not there */
+static u32 m16_off(u32 off)
+{
+	u32 a = dx_addr(D_MOVE16);
+	if (a) R32(a) = off;
+	return a;
+}
+/* a full frame with MOVE16 off, as rnd_kinds' moved frames: three groups of eight frames (MoveScreen a line down
+ * each frame, then up), the median group */
+static void rnd_m16(u32 scr, int nm)
+{
+	u32 g, i, gv[3], ng = 0;
+	struct rc a, b;
+	if (!m16_off(1)) { notdone(S_NOT_MEASURED, S_FMT_S, T(S_R_NODIAG), T(S_SPK_FULL_NOM16)); return; }
+	for (g = 0; g < 3; g++) {
+		rc_get(&a);
+		for (i = 0; i < 8; i++) { INTU(-162, [XA0] = scr, [XD0] = 0, [XD1] = i < 4 ? 1 : (u32)-1); GFX(-270); }
+		rc_get(&b);
+		if (b.n != a.n) gv[ng++] = (b.clk - a.clk) / (b.n - a.n);
+	}
+	m16_off(0);
+	if (ng) P(S_SP_RND, T(nm), T(S_SPK_FULL_NOM16), c2us(median(gv, ng)), T(S_SPU_US_R));
+}
 /* The renderer's share of the CPU with the display changed each frame, with Display Updates every frame and every
  * second frame (analysis/gap-plan.md G7: the extension's render divisor, diag.h D_RENDER_DIV, set for the measurement
  * and put back): the counting loop of the tick part under Disable() (the VIA1 tick only, which holds the renderer)
@@ -717,6 +745,7 @@ static void sp_render(void)
 			u32 f;
 			rnd_nocache(scr, name[m]);                /* before cpu_shown clears the screen */
 			rnd_band(name[m]);
+			rnd_m16(scr, name[m]);
 			rnd_mscan(rp, name[m]);
 			f = cpu_shown(scr, rp, h);
 			if (f) P(S_SP_RND, T(name[m]), T(S_SPK_CPU), f, T(S_SPU_FRAMES));
@@ -779,6 +808,11 @@ static void sp_rtg(void)
 	/* each operation over whole frames (rtg_ops) */
 	val(S_SPI_R_FILL, rtg_ops(op_fill, 1, 1) / 1000, S_SPU_US_OP);
 	val(S_SPI_R_COPY, rtg_ops(op_copy, 1, 1) / 1000, S_SPU_US_OP);
+	if (m16_off(1)) {                               /* the same with MOVE16 off (D_MOVE16, Mac.card reads it each call) */
+		val(S_SPI_R_FILL_NOM16, rtg_ops(op_fill, 1, 1) / 1000, S_SPU_US_OP);
+		val(S_SPI_R_COPY_NOM16, rtg_ops(op_copy, 1, 1) / 1000, S_SPU_US_OP);
+		m16_off(0);
+	}
 	val(S_SPI_R_SCROLL, rtg_ops(op_scroll, 2, 1) / 1000, S_SPU_US_OP);
 	op_bm = GFX(-918, [XD0] = 256, [XD1] = 256, [XD2] = 8, [XD3] = 1, [XA0] = 0);      /* AllocBitMap, BMF_CLEAR */
 	if (op_bm) {

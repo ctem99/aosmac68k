@@ -118,6 +118,9 @@ enum dx_id {
 	 * among them), the sites in the set (programs' only), and
 	 * u32 aline_site(u32 pc, u32 on), supervisor mode: on 1 makes the write at pc a site, 0 puts it back; 1 done */
 	D_ALINE_N, D_ALINE_SITES, D_FN_ALINE,
+	/* move16.h: not 0 = no MOVE16 in the renderer's row copies and fills, rtg_shadow and Mac.card (analysis/gap-plan.md
+	 * G8: the A/B; HWProbe SPEED measures both); the cell is RTGINFO[16] ($00F7F140), which Mac.card reads too */
+	D_MOVE16,
 	D_COUNT
 };
 

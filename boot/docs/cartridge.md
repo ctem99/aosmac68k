@@ -93,8 +93,8 @@ table", at address 0 as on a 68000.
   one only in the plane pointers and BPLCON1 (ScrollVPort, a game's scroll) keeps its drawn rows. The frame's lines
   are worked out twice: the first pass records each shown line (plane 0's bit address, a key of its mapping, its
   advance), scr_move gives each field row the rows of the line before with the same key a whole number of rows
-  away and moves them in the frame buffer (MOVEM.L, top down then bottom up, so that no source is overwritten
-  first), or shifts them sideways when the address differs by less than the line's width (one fetch for all planes,
+  away and moves them in the frame buffer (by MOVE16 lines when source and destination lie a multiple of 16 bytes
+  apart, else MOVEM.L; top down then bottom up, so that no source is overwritten first), or shifts them sideways when the address differs by less than the line's width (one fetch for all planes,
   no HAM, no ECS super-hires, 8 bits a pixel or more), and the second pass draws only the exposed strip, the lines
   with no source, and the lines a write, blit or sprite changed (M bits; the moved lines keep their row
   signatures and sprite signatures). A new row mapping, a line layout change or the rolling band make it a full
@@ -113,6 +113,16 @@ table", at address 0 as on a 68000.
   gets such a stop: Intuition's DIWSTOP past $1FF, its H8 cleared by DIWHIGH (HWProbe SPEED's scrolling screens:
   DIWSTRT $2C81, DIWSTOP $390A, DIWHIGH $0100). The " diw " of the "[vecs] frame" line also shows DIWHIGH, the
   "[vecs] aga line" DIWSTRT/DIWSTOP of the first shown line.
+- MOVE16 lines (analysis/gap-plan.md G8; boot/move16.h m16_copy, m16_lines, m16_fill): the renderer's rows of a line shown on
+  more than one row (row_put: the line's pixels are made at the offset in their buffer that the first row's
+  destination has in its 16-byte line), its row moves for scrolling, its row fills (fill_rows) and rtg_shadow's
+  page copies go by MOVE16 when source and destination lie a multiple of 16 bytes apart and the run is 48 bytes or
+  more; the bytes before the first whole line and after the last go as bytes and longs, with a NOP before the first
+  MOVE16 (as Apple's BlockMove68040). MOVE16 allocates no cache line and invalidates a hit on write (M68040 UM
+  4.3.3), so no push goes with it; its limits (NXP MC68040DE_D items 4, 5, 12; UM 3.2.1) are in move16.h. On the
+  DAFB II a line write is a burst (11 clocks for 16 bytes against 20); the gain is measured on the Quadra. The
+  diagnostic cell D_MOVE16 (RTGINFO[16], $00F7F140, set to 0 at each start) not 0 turns it off for the renderer,
+  rtg_shadow and Mac.card at their next call (HWProbe SPEED measures both).
 - At every exec cold start after a reset the extension quiets the VIAs and turns the SCC's interrupts off (WR9
   master enable, WR1 of both channels) before exec lowers the IPL: exec's own level 4 handler cannot clear an SCC
   interrupt that Paula's serial port or serial.device left on.

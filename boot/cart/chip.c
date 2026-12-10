@@ -32,6 +32,7 @@
  * hardware/custom.i. */
 #include "vecs.h"
 #include "../memmap.h"
+#include "../move16.h"
 #include "diag.h"
 #define MREC ((const struct mm_rec *)MM_REC_ADDR)
 
@@ -1223,7 +1224,8 @@ COLD int mmu_enable(void)
  * 68040 sets M (bit 4) in a page descriptor at the first write through it (M68040 UM 3.2.2.3); the
  * bits are cleared and the ATC flushed before the copy, so a write during the copy marks its page
  * again. full: every page (a new bitmap in front, or the RTG display switched in). At most RS_MAX
- * pages a tick; the rest follow at the next ticks. */
+ * pages a tick; the rest follow at the next ticks. A page goes by MOVE16 lines when the bitmap and the frame buffer
+ * lie a multiple of 16 bytes apart (../move16.h m16_copy), else long by long. */
 #define RS_MAX 64
 #define RTGINFO ((volatile u32 *)0x00F7F100)   /* vecs.c */
 u32 rtg_copied_c;
@@ -1249,6 +1251,7 @@ void rtg_shadow(int full)
 		volatile u32 *f = (volatile u32 *)(fbp + (s - src));
 		const volatile u32 *q = (const volatile u32 *)s;
 		u32 w = (e - s) >> 2;
+		if (m16_copy((u32)f, s, e - s)) continue;          /* by MOVE16 lines when the two meet (../move16.h) */
 		while (w--) { u32 v = *q++; __asm__ volatile("" : "+d"(v)); *f++ = v; }
 	}
 	rtg_copied_c += k;
