@@ -39,6 +39,10 @@ Further targets (hwprobe, installer, shutdown, floppy, macmidi, cd32, cd, the be
 build variables (O=, S2FLAGS=, DRIVER=, KEYLOG=, AKIKO=, HTFLAGS=) are named in the topic file of their
 area and in the Makefile.
 
+A changed header, compile flag, build variable or compiler rebuilds exactly the outputs that use it: each
+compile records its flags and the headers it read, so no "make clean" is needed (deps.mk, which also says
+how a compile rule is written).
+
 ## Test
 
     make test TEST_HDF=<hdf>        # the whole suite in qemu: docs/tests.md "Test suite"

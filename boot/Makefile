@@ -52,13 +52,14 @@ $(O):
 
 # Mac disk driver of the driver partition (docs/loader.md "Disk driver"): position independent, entered at 0;
 # the ROM of every 68k Mac enters it, so it is assembled for the 68000
-$(O)/macdrv.bin: macdrv/macdrv.S Makefile | $(O)
-	$(CC) $(CFLAGS) $(M68000) -c macdrv/macdrv.S -o $(O)/macdrv.o
+$(O)/macdrv.bin: CF = $(M68000)
+$(O)/macdrv.bin: macdrv/macdrv.S $(O)/macdrv.bin.cmd | $(O)
+	$(CCMD) $(DEP) -c macdrv/macdrv.S -o $(O)/macdrv.o
 	$(LD) -Ttext=0 -o $(O)/macdrv.elf $(O)/macdrv.o
 	$(OBJCOPY) -O binary $(O)/macdrv.elf $@
 
-$(O)/stage1.bin: stage1.S | $(O)
-	$(CC) $(CFLAGS) -c stage1.S -o $(O)/stage1.o
+$(O)/stage1.bin: stage1.S $(O)/stage1.bin.cmd | $(O)
+	$(CCMD) $(DEP) -c stage1.S -o $(O)/stage1.o
 	$(LD) -Ttext=0 -o $(O)/stage1.elf $(O)/stage1.o
 	$(OBJCOPY) -O binary $(O)/stage1.elf $@
 	test $$(wc -c < $@) -eq 1024
@@ -67,13 +68,15 @@ $(O)/stage1.bin: stage1.S | $(O)
 # word (HWINFO[48], layout in cart/devices/serial.c) whatever the saved settings say;
 # make S2FLAGS=-DRAMCAP=0x01400000 O=out/r20: the loader hands over that many bytes of RAM (stage2.c)
 S2FLAGS ?=
-$(O)/stage2.o: stage2.c bootcfg.h caps.h autocfg.h memmap.h hwctx.h report.h | $(O)
-	$(CC) $(CFLAGS) $(CHIPFLAGS) $(S2FLAGS) -mpcrel -c stage2.c -o $@
+$(O)/stage2.o: CF = $(CHIPFLAGS) $(S2FLAGS) -mpcrel
+$(O)/stage2.o: stage2.c $(O)/stage2.o.cmd | $(O)
+	$(CCMD) $(DEP) -c stage2.c -o $@
 # boot settings (bootcfg.c, bootcfg.h): the settings block of the boot disk -> HWINFO
-$(O)/bootcfg.o: bootcfg.c bootcfg.h autocfg.h | $(O)
-	$(CC) $(CFLAGS) -mpcrel -c bootcfg.c -o $@
-$(O)/stage2s.o: stage2.S mactrap.inc | $(O)
-	$(CC) $(CFLAGS) -c stage2.S -o $@
+$(O)/bootcfg.o: CF = -mpcrel
+$(O)/bootcfg.o: bootcfg.c $(O)/bootcfg.o.cmd | $(O)
+	$(CCMD) $(DEP) -c bootcfg.c -o $@
+$(O)/stage2s.o: stage2.S $(O)/stage2s.o.cmd | $(O)
+	$(CCMD) $(DEP) -c stage2.S -o $@
 # 68000 code of the loader: everything that runs before the machine is known to be supported (gate.c,
 # the machine gate; s2prof.c, the Mac profile, which also runs on machines that are not supported;
 # divmul.c, their 32-bit multiply and divide). -mcpu=68000 after CFLAGS' -mcpu=68040: the last one counts.
@@ -84,13 +87,16 @@ M68000  = -mcpu=68000 -fno-merge-constants
 # the message font: Kickstart's topaz 8 (fontgen.py)
 $(O)/gatefont.h: fontgen.py cart/ks.rom | $(O)
 	$(PY) fontgen.py cart/ks.rom $@
-$(O)/gate.o: gate.c $(O)/gatefont.h Makefile | $(O)
-	$(CC) $(CFLAGS) $(M68000) -Os -mpcrel -I$(O) -c gate.c -o $@
-$(O)/divmul.o: divmul.c Makefile | $(O)
-	$(CC) $(CFLAGS) $(M68000) -O2 -mpcrel -c divmul.c -o $@
+$(O)/gate.o: CF = $(M68000) -Os -mpcrel -I$(O)
+$(O)/gate.o: gate.c $(O)/gatefont.h $(O)/gate.o.cmd | $(O)
+	$(CCMD) $(DEP) -c gate.c -o $@
+$(O)/divmul.o: CF = $(M68000) -O2 -mpcrel
+$(O)/divmul.o: divmul.c $(O)/divmul.o.cmd | $(O)
+	$(CCMD) $(DEP) -c divmul.c -o $@
 # Mac profile (s2prof.c, report.h): level 1 of the machine reports
-$(O)/s2prof.o: s2prof.c report.h caps.h Makefile | $(O)
-	$(CC) $(CFLAGS) $(M68000) -Os -mpcrel -c s2prof.c -o $@
+$(O)/s2prof.o: CF = $(M68000) -Os -mpcrel
+$(O)/s2prof.o: s2prof.c $(O)/s2prof.o.cmd | $(O)
+	$(CCMD) $(DEP) -c s2prof.c -o $@
 
 # PIC check: link at 0 and at 0x10000; the binaries must be identical
 S2OBJ = stage2s.o gate.o s2prof.o divmul.o stage2.o bootcfg.o
@@ -107,18 +113,11 @@ $(O)/stage2.bin: $(O)/stage2.o $(O)/bootcfg.o $(O)/s2prof.o $(O)/stage2s.o $(O)/
 DEVOBJ  = romdev.o battclock.o romtags.o audio.o serial.o parallel.o selftest.o bm_stub.o bm_tag.o bootlog.o
 # make DEVFLAGS=-DDEV_SELFTEST: boot-time self test of the devices (cart/devices/selftest.c)
 # make DEVFLAGS=-DFD_TRACE: every trackdisk.device command and disk DMA start on the console (cart/floppy/)
-# make DEVFLAGS=-DDEV_SNDTEST: four boot beeps, one per sound chip set-up (selftest.c dev_sndtest);
-#   out/ must be rebuilt (make clean) when DEVFLAGS changes
+# make DEVFLAGS=-DDEV_SNDTEST: four boot beeps, one per sound chip set-up (selftest.c dev_sndtest)
 DEVFLAGS ?=
-DEVSRC  = cart/devices/romdev.c cart/devices/battclock.c cart/devices/romtags.S cart/devices/devs.h \
-          cart/devices/audio.c cart/devices/serial.c cart/devices/parallel.c cart/devices/selftest.c \
-          cart/bootmenu/bm_stub.c cart/bootmenu/bm_calls.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_tag.S \
-          cart/bootlog.c
 # floppy drives without floppy hardware (cart/floppy/): trackdisk.device, drive lines, disk DMA, MFM
 FDOBJ   = fd_drive.o fd_mfm.o fd_td.o fd_adf.o fd_tag.o
-FDSRC   = cart/floppy/fd.h cart/floppy/fdf.h cart/floppy/drive.c cart/floppy/mfm.c cart/floppy/trackdisk.c cart/floppy/adffile.c cart/floppy/fd_tag.S
 DEVOBJ += $(FDOBJ)
-DEVSRC += $(FDSRC)
 # Early Startup Control fork (cart/bootmenu/): the 3.1 source's headers (NDK v40 include, internal/)
 OS31SRC ?= /Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1
 BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-pointer -Wno-int-conversion \
@@ -130,35 +129,37 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
 # the Kickstart write sites to plain custom registers that vecs.c patch_plain rewrites (analysis/gap-plan.md G4)
 $(O)/kssites.h: tests/kssites.py cart/ks.rom | $(O)
 	$(PY) tests/kssites.py --rom cart/ks.rom -o $@
-$(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c cart/scsi.c cart/adb.c cart/vbr.c cart/m68k.c cart/crash.c cart/diagrun.c cart/akiko.c cart/vecs.h cart/diag.h report.h caps.h autocfg.h cart/link.ld $(O)/kssites.h $(DEVSRC) | $(O)
-	$(CC) $(CFLAGS) -c cart/cart.S -o $(O)/cart.o
-	$(CC) $(CFLAGS) $(CHIPFLAGS) -I$(O) -c cart/vecs.c -o $(O)/vecs.o
-	$(CC) $(CFLAGS) $(CHIPFLAGS) -c cart/chip.c -o $(O)/chip.o
-	$(CC) $(CFLAGS) -c cart/paula.c -o $(O)/paula.o
-	$(CC) $(CFLAGS) -c cart/sprite.c -o $(O)/sprite.o
-	$(CC) $(CFLAGS) -c cart/scsi.c -o $(O)/scsi.o
-	$(CC) $(CFLAGS) -c cart/adb.c -o $(O)/adb.o
-	$(CC) $(CFLAGS) -c cart/vbr.c -o $(O)/vbr.o
-	$(CC) $(CFLAGS) -c cart/m68k.c -o $(O)/m68k.o
-	$(CC) $(CFLAGS) -c cart/akiko.c -o $(O)/akiko.o
-	$(CC) $(CFLAGS) -Os -c cart/crash.c -o $(O)/crash.o
-	$(CC) $(CFLAGS) -Os -c cart/diagrun.c -o $(O)/diagrun.o
-	$(CC) $(CFLAGS) -Os -c cart/devices/romdev.c -o $(O)/romdev.o
-	$(CC) $(CFLAGS) -Os -c cart/devices/battclock.c -o $(O)/battclock.o
-	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/devices/romtags.S -o $(O)/romtags.o
-	$(CC) $(CFLAGS) -c cart/devices/audio.c -o $(O)/audio.o
-	$(CC) $(CFLAGS) -c cart/devices/serial.c -o $(O)/serial.o
-	$(CC) $(CFLAGS) -c cart/devices/parallel.c -o $(O)/parallel.o
-	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/devices/selftest.c -o $(O)/selftest.o
-	$(CC) $(CFLAGS) $(CHIPFLAGS) $(BMFLAGS) -c cart/bootmenu/bm_stub.c -o $(O)/bm_stub.o
-	$(CC) $(CFLAGS) -c cart/bootmenu/bm_tag.S -o $(O)/bm_tag.o
-	$(CC) $(CFLAGS) -fomit-frame-pointer -c cart/bootlog.c -o $(O)/bootlog.o
-	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/drive.c -o $(O)/fd_drive.o
-	$(CC) $(CFLAGS) -c cart/floppy/mfm.c -o $(O)/fd_mfm.o
-	$(CC) $(CFLAGS) $(DEVFLAGS) -c cart/floppy/trackdisk.c -o $(O)/fd_td.o
-	$(CC) $(CFLAGS) -Os -c cart/floppy/adffile.c -o $(O)/fd_adf.o
-	$(CC) $(CFLAGS) -c cart/floppy/fd_tag.S -o $(O)/fd_tag.o
-	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+# the cartridge's objects in link order; each one's flags after $(CFLAGS) in CF (deps.mk)
+CARTOBJ = cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ)
+$(O)/vecs.o: CF = $(CHIPFLAGS) -I$(O)
+$(O)/vecs.o: $(O)/kssites.h
+$(O)/chip.o: CF = $(CHIPFLAGS)
+$(O)/crash.o $(O)/diagrun.o $(O)/romdev.o $(O)/battclock.o $(O)/fd_adf.o: CF = -Os
+$(O)/romtags.o $(O)/selftest.o $(O)/fd_drive.o $(O)/fd_td.o: CF = $(DEVFLAGS)
+$(O)/bm_stub.o: CF = $(CHIPFLAGS) $(BMFLAGS)
+$(O)/bootlog.o: CF = -fomit-frame-pointer
+$(O)/%.o: cart/%.c $(O)/%.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/%.o: cart/%.S $(O)/%.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/%.o: cart/devices/%.c $(O)/%.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/%.o: cart/devices/%.S $(O)/%.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/%.o: cart/bootmenu/%.c $(O)/%.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/%.o: cart/bootmenu/%.S $(O)/%.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/fd_%.o: cart/floppy/%.c $(O)/fd_%.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/fd_td.o: cart/floppy/trackdisk.c $(O)/fd_td.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/fd_adf.o: cart/floppy/adffile.c $(O)/fd_adf.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/fd_tag.o: cart/floppy/fd_tag.S $(O)/fd_tag.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/cart.bin: $(addprefix $(O)/,$(CARTOBJ)) cart/link.ld
+	cd $(O) && $(LD) -T $(CURDIR)/cart/link.ld -o cart.elf $(CARTOBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKBIN) --fpu $(O)/cart.elf
 	$(OBJCOPY) -O binary -j .cart $(O)/cart.elf $@
 	@echo "cartridge: $$(( 0x$$(m68k-elf-nm $(O)/cart.elf | awk '/ cart_room$$/ {print $$1}') )) bytes free before the pages at \$$BFF000 and vbr_tab reach \$$F4DC00 (cart/link.ld cart_room)"
@@ -167,11 +168,8 @@ $(O)/cart.bin: cart/cart.S cart/vecs.c cart/chip.c cart/sprite.c cart/paula.c ca
 # partition (mkimage.py --menu), loaded by the stub bm_stub.c only when the menu is wanted.
 # -fno-auto-inc-dec: the m68k-elf-gcc 16.2 -O2 auto-increment miscompile (net/chkautoinc.py) showed up
 # in EventLoop of the release build
-BMSRC = cart/bootmenu/bootmenu.c cart/bootmenu/bm_gcc.h cart/bootmenu/bm_lvo.h cart/bootmenu/bm_calls.h \
-        cart/bootmenu/bm_mod.S cart/bootmenu/bm_mod.ld cart/floppy/fdf.h caps.h autocfg.h bootcfg.h memmap.h p96/elf2hunk.py
-$(O)/bootmenu.mod: $(BMSRC) | $(O)
-	$(CC) $(CFLAGS) $(BMFLAGS) -fno-auto-inc-dec -c cart/bootmenu/bootmenu.c -o $(O)/bootmenu.o
-	$(CC) $(CFLAGS) -c cart/bootmenu/bm_mod.S -o $(O)/bm_mod.o
+$(O)/bootmenu.o: CF = $(BMFLAGS) -fno-auto-inc-dec
+$(O)/bootmenu.mod: $(O)/bootmenu.o $(O)/bm_mod.o cart/bootmenu/bm_mod.ld p96/elf2hunk.py
 	$(LD) -q -T cart/bootmenu/bm_mod.ld -o $(O)/bootmenu.elf $(O)/bootmenu.o $(O)/bm_mod.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKBIN) $(O)/bootmenu.elf
 	$(PY) p96/elf2hunk.py $(O)/bootmenu.elf $@ > /dev/null
@@ -180,7 +178,7 @@ $(O)/bootmenu.mod: $(BMSRC) | $(O)
 $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 	cp cart/ks.rom $(O)/ks.rom
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
-	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
+	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf $(CARTOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
 # hardware test (hwtest/, docs/diagnostics.md "Hardware test"): linked at 0, relocated and started by stage 2 when D
 # or F is held at the Mac startup; placed after the payload in the AOS31_Payload partition (mkimage.py)
@@ -190,17 +188,19 @@ HWT     = $(O)/hwtest/hwtest.img
 $(O)/hwtest/font.c: hwtest/mkfont.py cart/ks.rom
 	@mkdir -p $(O)/hwtest
 	$(PY) hwtest/mkfont.py cart/ks.rom $@
-$(O)/hwtest/font.o: $(O)/hwtest/font.c
-	$(CC) $(CFLAGS) -Os -c $< -o $@
+$(O)/hwtest/font.o: CF = -Os
+$(O)/hwtest/font.o: $(O)/hwtest/font.c $(O)/hwtest/font.o.cmd
+	$(CCMD) $(DEP) -c $< -o $@
 # make HTFLAGS=-DHT_ONLY=0x3FFF O=out/htq: test build of the hardware test with a subset of its part-2 tests
 # (hwtest/main.c run_test: bit 14 = RAM)
 HTFLAGS ?=
-$(O)/hwtest/%.c.o: hwtest/%.c hwtest/hwtest.h hwtest/str.h hwctx.h report.h sccclk.h
+$(O)/hwtest/%.c.o: CF = $(HTFLAGS) -Os -fno-auto-inc-dec
+$(O)/hwtest/%.c.o: hwtest/%.c $(O)/hwtest/%.c.o.cmd
 	@mkdir -p $(O)/hwtest
-	$(CC) $(CFLAGS) $(HTFLAGS) -Os -fno-auto-inc-dec -c $< -o $@
-$(O)/hwtest/%.S.o: hwtest/%.S mactrap.inc
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/hwtest/%.S.o: hwtest/%.S $(O)/hwtest/%.S.o.cmd
 	@mkdir -p $(O)/hwtest
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CCMD) $(DEP) -c $< -o $@
 $(HWT): $(HWT_OBJ) hwtest/hwtest.ld hwtest/mkimg.py
 	$(LD) -q -T hwtest/hwtest.ld -o $(O)/hwtest/hwtest.elf $(HWT_OBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKBIN) --allow t_cpu:CAS $(O)/hwtest/hwtest.elf
@@ -270,8 +270,9 @@ net:
 # bench/agatest: AGA register test (an AmigaDOS load file: copy it to a test disk, run it from a
 # CLI or S:User-Startup); position-independent code in one hunk, no relocations
 agatest: out/agatest
-out/agatest: bench/agatest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/agatest.c -o out/agatest.o
+out/agatest: CF = -mpcrel -fomit-frame-pointer
+out/agatest: bench/agatest.c bench/mkhunk.py stage2.ld out/agatest.cmd | out
+	$(CCMD) $(DEP) -c bench/agatest.c -o out/agatest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/agatest.elf out/agatest.o
 	$(CHKBIN) out/agatest.elf
 	$(OBJCOPY) -O binary out/agatest.elf out/agatest.bin
@@ -281,8 +282,9 @@ out/agatest: bench/agatest.c bench/mkhunk.py stage2.ld | out
 # bench/sprtest: sprite test (all 8 sprites, DMA and manual mode, attached pairs, priorities, dual
 # playfield, collisions, AGA colour banks); expected pixels in bench/check_sprtest.py
 sprtest: out/sprtest
-out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/sprtest.c -o out/sprtest.o
+out/sprtest: CF = -mpcrel -fomit-frame-pointer
+out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld out/sprtest.cmd | out
+	$(CCMD) $(DEP) -c bench/sprtest.c -o out/sprtest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/sprtest.elf out/sprtest.o
 	$(CHKBIN) out/sprtest.elf
 	$(OBJCOPY) -O binary out/sprtest.elf out/sprtest.bin
@@ -292,8 +294,9 @@ out/sprtest: bench/sprtest.c bench/mkhunk.py stage2.ld | out
 # bench/shrtest: super-hires test (ECS Denise colour registers, sprites, border, plane limits; AGA 8
 # planes and 35 ns sprites); expected pixels in bench/check_shrtest.py
 shrtest: out/shrtest
-out/shrtest: bench/shrtest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/shrtest.c -o out/shrtest.o
+out/shrtest: CF = -mpcrel -fomit-frame-pointer
+out/shrtest: bench/shrtest.c bench/mkhunk.py stage2.ld out/shrtest.cmd | out
+	$(CCMD) $(DEP) -c bench/shrtest.c -o out/shrtest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/shrtest.elf out/shrtest.o
 	$(CHKBIN) out/shrtest.elf
 	$(OBJCOPY) -O binary out/shrtest.elf out/shrtest.bin
@@ -306,12 +309,13 @@ out/shrtest: bench/shrtest.c bench/mkhunk.py stage2.ld | out
 HWP_SRC = $(wildcard bench/hwprobe/*.c) bench/hwprobe/rt.S
 HWP_OBJ = $(patsubst bench/hwprobe/%,out/hwp/%.o,$(HWP_SRC))
 hwprobe: out/hwp/HWProbe
-out/hwp/%.c.o: bench/hwprobe/%.c bench/hwprobe/hwp.h bench/hwprobe/hwp_str.h cart/diag.h sccclk.h
+out/hwp/%.c.o: CF = -fno-auto-inc-dec -fomit-frame-pointer
+out/hwp/%.c.o: bench/hwprobe/%.c out/hwp/%.c.o.cmd
 	@mkdir -p out/hwp
-	$(CC) $(CFLAGS) -fno-auto-inc-dec -fomit-frame-pointer -c $< -o $@
-out/hwp/%.S.o: bench/hwprobe/%.S
+	$(CCMD) $(DEP) -c $< -o $@
+out/hwp/%.S.o: bench/hwprobe/%.S out/hwp/%.S.o.cmd
 	@mkdir -p out/hwp
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CCMD) $(DEP) -c $< -o $@
 out/hwp/HWProbe: $(HWP_OBJ) bench/hwprobe/hwprobe.ld p96/elf2hunk.py
 	$(LD) -q -T bench/hwprobe/hwprobe.ld -o out/hwp/hwprobe.elf $(HWP_OBJ) $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKBIN) --allow fm_do:MOVE16,fm_do:TAS,m16_line:MOVE16,m16_run:MOVE16 out/hwp/hwprobe.elf
@@ -321,8 +325,9 @@ out/hwp/HWProbe: $(HWP_OBJ) bench/hwprobe/hwprobe.ld p96/elf2hunk.py
 # bench/sertest: serial.device test program, remote-controlled by bench/sertest_host.py over unit 0
 # (same one-hunk build as agatest)
 sertest: out/sertest
-out/sertest: bench/sertest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/sertest.c -o out/sertest.o
+out/sertest: CF = -mpcrel -fomit-frame-pointer
+out/sertest: bench/sertest.c bench/mkhunk.py stage2.ld out/sertest.cmd | out
+	$(CCMD) $(DEP) -c bench/sertest.c -o out/sertest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/sertest.elf out/sertest.o
 	$(CHKBIN) out/sertest.elf
 	$(OBJCOPY) -O binary out/sertest.elf out/sertest.bin
@@ -332,8 +337,9 @@ out/sertest: bench/sertest.c bench/mkhunk.py stage2.ld | out
 # bench/paulaser: Paula's serial port on the SCC (SERPER, SERDAT, SERDATR, TBE and RBF interrupts,
 # UARTBRK), remote-controlled by bench/paulaser_host.py over the modem port (same one-hunk build)
 paulaser: out/paulaser
-out/paulaser: bench/paulaser.c bench/mkhunk.py stage2.ld cart/diag.h | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/paulaser.c -o out/paulaser.o
+out/paulaser: CF = -mpcrel -fomit-frame-pointer
+out/paulaser: bench/paulaser.c bench/mkhunk.py stage2.ld out/paulaser.cmd | out
+	$(CCMD) $(DEP) -c bench/paulaser.c -o out/paulaser.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/paulaser.elf out/paulaser.o
 	$(CHKBIN) out/paulaser.elf
 	$(OBJCOPY) -O binary out/paulaser.elf out/paulaser.bin
@@ -342,8 +348,9 @@ out/paulaser: bench/paulaser.c bench/mkhunk.py stage2.ld cart/diag.h | out
 
 # bench/camdtest: the CAMD driver amiga/macmidi.c through camd.library, against bench/camdtest_host.py
 camdtest: out/camdtest
-out/camdtest: bench/camdtest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/camdtest.c -o out/camdtest.o
+out/camdtest: CF = -mpcrel -fomit-frame-pointer
+out/camdtest: bench/camdtest.c bench/mkhunk.py stage2.ld out/camdtest.cmd | out
+	$(CCMD) $(DEP) -c bench/camdtest.c -o out/camdtest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/camdtest.elf out/camdtest.o
 	$(CHKBIN) out/camdtest.elf
 	$(OBJCOPY) -O binary out/camdtest.elf out/camdtest.bin
@@ -353,8 +360,9 @@ out/camdtest: bench/camdtest.c bench/mkhunk.py stage2.ld | out
 # bench/clocktest: system time (timer.device GetSysTime) on the console every 2 s, for a drift
 # measurement against the host clock; run it from S:User-Startup ("Run >NIL: clocktest")
 clocktest: out/clocktest
-out/clocktest: bench/clocktest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/clocktest.c -o out/clocktest.o
+out/clocktest: CF = -mpcrel -fomit-frame-pointer
+out/clocktest: bench/clocktest.c bench/mkhunk.py stage2.ld out/clocktest.cmd | out
+	$(CCMD) $(DEP) -c bench/clocktest.c -o out/clocktest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/clocktest.elf out/clocktest.o
 	$(CHKBIN) out/clocktest.elf
 	$(OBJCOPY) -O binary out/clocktest.elf out/clocktest.bin
@@ -364,8 +372,9 @@ out/clocktest: bench/clocktest.c bench/mkhunk.py stage2.ld | out
 # bench/joytest: game pad layer test (ReadJoyPort(1), JOY1DAT, CIA-A PRA, POTINP to the serial
 # console); copy it to a test disk and run it from S:User-Startup ("Run >NIL: joytest")
 joytest: out/joytest
-out/joytest: bench/joytest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/joytest.c -o out/joytest.o
+out/joytest: CF = -mpcrel -fomit-frame-pointer
+out/joytest: bench/joytest.c bench/mkhunk.py stage2.ld out/joytest.cmd | out
+	$(CCMD) $(DEP) -c bench/joytest.c -o out/joytest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/joytest.elf out/joytest.o
 	$(CHKBIN) out/joytest.elf
 	$(OBJCOPY) -O binary out/joytest.elf out/joytest.bin
@@ -374,8 +383,9 @@ out/joytest: bench/joytest.c bench/mkhunk.py stage2.ld | out
 
 # bench/audtest: audio.device test tone (pitch and duration checked by tests/run.py on qemu's WAV output)
 audtest: out/audtest
-out/audtest: bench/audtest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/audtest.c -o out/audtest.o
+out/audtest: CF = -mpcrel -fomit-frame-pointer
+out/audtest: bench/audtest.c bench/mkhunk.py stage2.ld out/audtest.cmd | out
+	$(CCMD) $(DEP) -c bench/audtest.c -o out/audtest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/audtest.elf out/audtest.o
 	$(CHKBIN) out/audtest.elf
 	$(OBJCOPY) -O binary out/audtest.elf out/audtest.bin
@@ -386,8 +396,9 @@ out/audtest: bench/audtest.c bench/mkhunk.py stage2.ld | out
 # bench/cdtest checks cd.device (install: python3 -I cd32/install.py <hdf>)
 cd32: out/cdtest
 	$(MAKE) -C cd32 O=$(abspath $(O))/cd32
-out/cdtest: bench/cdtest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -fno-auto-inc-dec -c bench/cdtest.c -o out/cdtest.o
+out/cdtest: CF = -mpcrel -fomit-frame-pointer -fno-auto-inc-dec
+out/cdtest: bench/cdtest.c bench/mkhunk.py stage2.ld out/cdtest.cmd | out
+	$(CCMD) $(DEP) -c bench/cdtest.c -o out/cdtest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/cdtest.elf out/cdtest.o
 	$(CHKBIN) out/cdtest.elf
 	$(OBJCOPY) -O binary out/cdtest.elf out/cdtest.bin
@@ -397,8 +408,9 @@ out/cdtest: bench/cdtest.c bench/mkhunk.py stage2.ld | out
 # amiga/shutdown.c: the ShutDown command (flush and inhibit every disk filesystem, switch the Mac off
 # through VIA2; same one-hunk build as agatest). amiga/install.py <hdf> puts it on a Workbench volume.
 shutdown: out/ShutDown
-out/ShutDown: amiga/shutdown.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c amiga/shutdown.c -o out/shutdown.o
+out/ShutDown: CF = -mpcrel -fomit-frame-pointer
+out/ShutDown: amiga/shutdown.c bench/mkhunk.py stage2.ld out/ShutDown.cmd | out
+	$(CCMD) $(DEP) -c amiga/shutdown.c -o out/shutdown.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/shutdown.elf out/shutdown.o
 	$(CHKBIN) out/shutdown.elf
 	$(OBJCOPY) -O binary out/shutdown.elf out/shutdown.bin
@@ -408,9 +420,10 @@ out/ShutDown: amiga/shutdown.c bench/mkhunk.py stage2.ld | out
 # amiga/macmidi.c: CAMD driver for MIDI interfaces on the Mac serial ports (DEVS:Midi/macmidi; one hunk
 # with RELOC32, amiga/macmidi.ld, p96/elf2hunk.py); amiga/midi_install.py <hdf> installs it with camd.library
 macmidi: out/macmidi
-out/macmidi: amiga/macmidi.c amiga/macmidi.ld p96/elf2hunk.py | out
-	$(CC) $(CFLAGS) -fno-auto-inc-dec -fomit-frame-pointer -c amiga/macmidi.c -o out/macmidi.o
-	$(LD) -q -T amiga/macmidi.ld -o out/macmidi.elf out/macmidi.o $($(CC) -mcpu=68040 -print-libgcc-file-name)
+out/macmidi: CF = -fno-auto-inc-dec -fomit-frame-pointer
+out/macmidi: amiga/macmidi.c amiga/macmidi.ld p96/elf2hunk.py out/macmidi.cmd | out
+	$(CCMD) $(DEP) -c amiga/macmidi.c -o out/macmidi.o
+	$(LD) -q -T amiga/macmidi.ld -o out/macmidi.elf out/macmidi.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKBIN) out/macmidi.elf
 	$(PY) p96/elf2hunk.py out/macmidi.elf $@ > /dev/null
 .PHONY: macmidi
@@ -418,8 +431,9 @@ out/macmidi: amiga/macmidi.c amiga/macmidi.ld p96/elf2hunk.py | out
 # amiga/floppy.c: the Floppy command (disk images into the floppy drives DF0:-DF3:, cart/floppy/);
 # amiga/install.py <hdf> puts it on a Workbench volume
 floppy: out/Floppy
-out/Floppy: amiga/floppy.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c amiga/floppy.c -o out/floppy.o
+out/Floppy: CF = -mpcrel -fomit-frame-pointer
+out/Floppy: amiga/floppy.c bench/mkhunk.py stage2.ld out/Floppy.cmd | out
+	$(CCMD) $(DEP) -c amiga/floppy.c -o out/floppy.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/floppy.elf out/floppy.o
 	$(CHKBIN) out/floppy.elf
 	$(OBJCOPY) -O binary out/floppy.elf out/floppy.bin
@@ -428,12 +442,16 @@ out/Floppy: amiga/floppy.c bench/mkhunk.py stage2.ld | out
 
 # bench/fdhw/: floppy hardware test disks (out/fdhw/fdhw.adf, fdhw2.adf, blank.adf; tests/run.py "floppy")
 fdhw: out/fdhw/fdhw.adf
-out/fdhw/fdhw.adf: bench/fdhw/bb.S bench/fdhw/fdhw.c bench/fdhw/mkadf.py stage2.ld | out
-	mkdir -p out/fdhw
-	$(CC) $(CFLAGS) -c bench/fdhw/bb.S -o out/fdhw/bb.o
+out/fdhw/fdhw.o: CF = -mpcrel -fomit-frame-pointer
+out/fdhw/%.o: bench/fdhw/%.S out/fdhw/%.o.cmd
+	@mkdir -p out/fdhw
+	$(CCMD) $(DEP) -c $< -o $@
+out/fdhw/%.o: bench/fdhw/%.c out/fdhw/%.o.cmd
+	@mkdir -p out/fdhw
+	$(CCMD) $(DEP) -c $< -o $@
+out/fdhw/fdhw.adf: out/fdhw/bb.o out/fdhw/fdhw.o bench/fdhw/mkadf.py stage2.ld
 	$(LD) -Ttext=0 -o out/fdhw/bb.elf out/fdhw/bb.o
 	$(OBJCOPY) -O binary out/fdhw/bb.elf out/fdhw/bb.bin
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/fdhw/fdhw.c -o out/fdhw/fdhw.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/fdhw/fdhw.elf out/fdhw/fdhw.o
 	$(CHKBIN) out/fdhw/fdhw.elf
 	$(OBJCOPY) -O binary out/fdhw/fdhw.elf out/fdhw/fdhw.bin
@@ -442,8 +460,9 @@ out/fdhw/fdhw.adf: bench/fdhw/bb.S bench/fdhw/fdhw.c bench/fdhw/mkadf.py stage2.
 
 # bench/fdtest: trackdisk.device test on disk images (cart/floppy/), run from S:User-Startup
 fdtest: out/fdtest
-out/fdtest: bench/fdtest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/fdtest.c -o out/fdtest.o
+out/fdtest: CF = -mpcrel -fomit-frame-pointer
+out/fdtest: bench/fdtest.c bench/mkhunk.py stage2.ld out/fdtest.cmd | out
+	$(CCMD) $(DEP) -c bench/fdtest.c -o out/fdtest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/fdtest.elf out/fdtest.o
 	$(CHKBIN) out/fdtest.elf
 	$(OBJCOPY) -O binary out/fdtest.elf out/fdtest.bin
@@ -453,8 +472,9 @@ out/fdtest: bench/fdtest.c bench/mkhunk.py stage2.ld | out
 # bench/cputest: private vector table and 68000 compatibility test (cart/vbr.c, cart/m68k.c); run it
 # from S:User-Startup, it reports on the serial console
 cputest: out/cputest
-out/cputest: bench/cputest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/cputest.c -o out/cputest.o
+out/cputest: CF = -mpcrel -fomit-frame-pointer
+out/cputest: bench/cputest.c bench/mkhunk.py stage2.ld out/cputest.cmd | out
+	$(CCMD) $(DEP) -c bench/cputest.c -o out/cputest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/cputest.elf out/cputest.o
 	$(CHKBIN) out/cputest.elf
 	$(OBJCOPY) -O binary out/cputest.elf out/cputest.bin
@@ -463,8 +483,9 @@ out/cputest: bench/cputest.c bench/mkhunk.py stage2.ld | out
 
 # bench/p96swap: Picasso96 screens beyond the board memory (run it from S:User-Startup)
 p96swap: out/p96swap
-out/p96swap: bench/p96swap.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/p96swap.c -o out/p96swap.o
+out/p96swap: CF = -mpcrel -fomit-frame-pointer
+out/p96swap: bench/p96swap.c bench/mkhunk.py stage2.ld out/p96swap.cmd | out
+	$(CCMD) $(DEP) -c bench/p96swap.c -o out/p96swap.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/p96swap.elf out/p96swap.o
 	$(CHKBIN) out/p96swap.elf
 	$(OBJCOPY) -O binary out/p96swap.elf out/p96swap.bin
@@ -473,8 +494,9 @@ out/p96swap: bench/p96swap.c bench/mkhunk.py stage2.ld | out
 # amiga/installer.c: the installer of the install CD (Install, mkcd.py); NDK v40 headers for the structures,
 # one HUNK_CODE with RELOC32 (p96/elf2hunk.py)
 installer: $(O)/Install
-$(O)/Install: amiga/installer.c bench/hwprobe/hwprobe.ld p96/elf2hunk.py | $(O)
-	$(CC) $(CFLAGS) $(BMFLAGS) -fno-auto-inc-dec -c amiga/installer.c -o $(O)/installer.o
+$(O)/Install: CF = $(BMFLAGS) -fno-auto-inc-dec
+$(O)/Install: amiga/installer.c bench/hwprobe/hwprobe.ld p96/elf2hunk.py $(O)/Install.cmd | $(O)
+	$(CCMD) $(DEP) -c amiga/installer.c -o $(O)/installer.o
 	$(LD) -q -T bench/hwprobe/hwprobe.ld -o $(O)/installer.elf $(O)/installer.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKBIN) $(O)/installer.elf
 	$(PY) p96/elf2hunk.py $(O)/installer.elf $@ > /dev/null
@@ -487,8 +509,9 @@ $(O)/Install: amiga/installer.c bench/hwprobe/hwprobe.ld p96/elf2hunk.py | $(O)
 macfs: out/fstest
 	$(MAKE) -C macfs O=$(abspath $(O))/macfs RELEASE=$(RELEASE)
 	$(SCAN) $(O)/macfs/MacFileSystem
-out/fstest: bench/fstest.c macfs/stress.h bench/hwprobe/hwprobe.ld p96/elf2hunk.py | out
-	$(CC) $(CFLAGS) -fno-auto-inc-dec -fomit-frame-pointer -c bench/fstest.c -o out/fstest.o
+out/fstest: CF = -fno-auto-inc-dec -fomit-frame-pointer
+out/fstest: bench/fstest.c bench/hwprobe/hwprobe.ld p96/elf2hunk.py out/fstest.cmd | out
+	$(CCMD) $(DEP) -c bench/fstest.c -o out/fstest.o
 	$(LD) -q -T bench/hwprobe/hwprobe.ld -o out/fstest.elf out/fstest.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 	$(CHKBIN) out/fstest.elf
 	$(PY) p96/elf2hunk.py out/fstest.elf $@ > /dev/null
@@ -498,8 +521,9 @@ macfs-host:
 
 # bench/reboot: ColdReboot test (reboots once per qemu session; run it from S:User-Startup)
 reboot: out/reboot
-out/reboot: bench/reboot.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/reboot.c -o out/reboot.o
+out/reboot: CF = -mpcrel -fomit-frame-pointer
+out/reboot: bench/reboot.c bench/mkhunk.py stage2.ld out/reboot.cmd | out
+	$(CCMD) $(DEP) -c bench/reboot.c -o out/reboot.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/reboot.elf out/reboot.o
 	$(CHKBIN) out/reboot.elf
 	$(OBJCOPY) -O binary out/reboot.elf out/reboot.bin
@@ -516,8 +540,9 @@ chkautoinc-test:
 # bench/wintest: a frame of two display windows (a DIWHIGH bar, then a view) for the renderer's
 # vertical scaling; run it from S:User-Startup (one-hunk build as agatest)
 wintest: out/wintest
-out/wintest: bench/wintest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/wintest.c -o out/wintest.o
+out/wintest: CF = -mpcrel -fomit-frame-pointer
+out/wintest: bench/wintest.c bench/mkhunk.py stage2.ld out/wintest.cmd | out
+	$(CCMD) $(DEP) -c bench/wintest.c -o out/wintest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/wintest.elf out/wintest.o
 	$(CHKBIN) out/wintest.elf
 	$(OBJCOPY) -O binary out/wintest.elf out/wintest.bin
@@ -526,8 +551,9 @@ out/wintest: bench/wintest.c bench/mkhunk.py stage2.ld | out
 
 # bench/vbrtest: the virtual VBR 0 of WHDLoad (cart/vbr.c); installed as C:WHDLoad on a test volume
 vbrtest: out/vbrtest
-out/vbrtest: bench/vbrtest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/vbrtest.c -o out/vbrtest.o
+out/vbrtest: CF = -mpcrel -fomit-frame-pointer
+out/vbrtest: bench/vbrtest.c bench/mkhunk.py stage2.ld out/vbrtest.cmd | out
+	$(CCMD) $(DEP) -c bench/vbrtest.c -o out/vbrtest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/vbrtest.elf out/vbrtest.o
 	$(CHKBIN) out/vbrtest.elf
 	$(OBJCOPY) -O binary out/vbrtest.elf out/vbrtest.bin
@@ -537,8 +563,9 @@ out/vbrtest: bench/vbrtest.c bench/mkhunk.py stage2.ld | out
 # bench/traptest: an instruction that traps twice in the write trap (cart/chip.c trace_one) on VBR 0;
 # run it from S:User-Startup (one-hunk build as crashtest)
 traptest: out/traptest
-out/traptest: bench/traptest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/traptest.c -o out/traptest.o
+out/traptest: CF = -mpcrel -fomit-frame-pointer
+out/traptest: bench/traptest.c bench/mkhunk.py stage2.ld out/traptest.cmd | out
+	$(CCMD) $(DEP) -c bench/traptest.c -o out/traptest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/traptest.elf out/traptest.o
 	$(CHKBIN) --allow p1a:MOVE16,p1a:TAS out/traptest.elf
 	$(OBJCOPY) -O binary out/traptest.elf out/traptest.bin
@@ -548,8 +575,9 @@ out/traptest: bench/traptest.c bench/mkhunk.py stage2.ld | out
 # bench/crashtest: deliberate crashes for the crash report (cart/crash.c); run it from S:User-Startup
 # ("Run >NIL: crashtest"); the three steps in the source header (same one-hunk build as agatest)
 crashtest: out/crashtest
-out/crashtest: bench/crashtest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/crashtest.c -o out/crashtest.o
+out/crashtest: CF = -mpcrel -fomit-frame-pointer
+out/crashtest: bench/crashtest.c bench/mkhunk.py stage2.ld out/crashtest.cmd | out
+	$(CCMD) $(DEP) -c bench/crashtest.c -o out/crashtest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/crashtest.elf out/crashtest.o
 	$(CHKBIN) --allow child_illegal:ILLEGAL out/crashtest.elf
 	$(OBJCOPY) -O binary out/crashtest.elf out/crashtest.bin
@@ -559,8 +587,9 @@ out/crashtest: bench/crashtest.c bench/mkhunk.py stage2.ld | out
 # bench/paulatest: Paula audio test (direct DMA, manual AUDxDAT, attach, with audio.device); run it
 # from S:User-Startup with a WAV capture (qemu -audiodev wav); segments in the source header
 paulatest: out/paulatest
-out/paulatest: bench/paulatest.c bench/mkhunk.py stage2.ld | out
-	$(CC) $(CFLAGS) -mpcrel -fomit-frame-pointer -c bench/paulatest.c -o out/paulatest.o
+out/paulatest: CF = -mpcrel -fomit-frame-pointer
+out/paulatest: bench/paulatest.c bench/mkhunk.py stage2.ld out/paulatest.cmd | out
+	$(CCMD) $(DEP) -c bench/paulatest.c -o out/paulatest.o
 	$(LD) --defsym BASE=0 -T stage2.ld -o out/paulatest.elf out/paulatest.o
 	$(CHKBIN) out/paulatest.elf
 	$(OBJCOPY) -O binary out/paulatest.elf out/paulatest.bin
@@ -569,3 +598,7 @@ out/paulatest: bench/paulatest.c bench/mkhunk.py stage2.ld | out
 
 clean:
 	rm -rf out
+
+# build dependencies (deps.mk): each compile's flag record and the headers it read
+include deps.mk
+-include $(sort $(wildcard $(O)/*.d $(O)/hwtest/*.d out/*.d out/hwp/*.d out/fdhw/*.d))

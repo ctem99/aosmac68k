@@ -13,14 +13,22 @@ all: $(O)/freeanim.library $(O)/cd.device
 $(O):
 	mkdir -p $(O)
 
-$(O)/freeanim.library: freeanim.S cd32.ld | $(O)
-	$(CC) $(CFLAGS) -c freeanim.S -o $(O)/freeanim.o
+$(O)/%.o: %.S $(O)/%.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/cdds.o: cdd.S $(O)/cdds.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+$(O)/cddc.o: cdd.c $(O)/cddc.o.cmd | $(O)
+	$(CCMD) $(DEP) -c $< -o $@
+
+$(O)/freeanim.library: $(O)/freeanim.o cd32.ld
 	$(LD) -q -T cd32.ld -o $(O)/freeanim.elf $(O)/freeanim.o
 	$(H2E) $(O)/freeanim.elf $@
 
-$(O)/cd.device: cdd.S cdd.c cd32.ld | $(O)
-	$(CC) $(CFLAGS) -c cdd.S -o $(O)/cdds.o
-	$(CC) $(CFLAGS) -c cdd.c -o $(O)/cddc.o
+$(O)/cd.device: $(O)/cdds.o $(O)/cddc.o cd32.ld
 	$(LD) -q -T cd32.ld -o $(O)/cdd.elf $(O)/cdds.o $(O)/cddc.o $$($(CC) -mcpu=68020 -print-libgcc-file-name)
 	python3 -I ../net/chkops.py $(O)/cdd.elf
 	$(H2E) $(O)/cdd.elf $@
+
+# build dependencies (../deps.mk): each compile's flag record and the headers it read
+include ../deps.mk
+-include $(wildcard $(O)/*.d)
