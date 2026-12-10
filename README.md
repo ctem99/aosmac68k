@@ -13,11 +13,23 @@ AmigaOS 3.1 on the Macintosh Quadra 800: a 68040 Mac with no Amiga chipset boots
 Status: in development. The target is the Quadra 800 only; the test suite runs in a patched qemu
 (boot/docs/tests.md).
 
+## The ROM
+
+The port is made for Kickstart 3.1 (40.063), and its compatibility work is measured on it: the test suite, the
+Kickstart write-site rewrites (DESIGN.md D4) and every game and program result. No Kickstart is in this
+repository. With your own image as `boot/cart/ks.rom`, the build uses it.
+
+Without `boot/cart/ks.rom`, the build boots the AROS ROM in `boot/rom/aros/`: the AROS Kickstart replacement
+ROM by the AROS Development Team (https://aros.sourceforge.io), unmodified, under the AROS Public License 1.1;
+its licence, source and the changes the port makes to its RAM copy at run time are in
+`boot/rom/aros/NOTICE.md`. On it the port reaches AROS's Workbench; it is not what the port's compatibility is
+measured on.
+
 ## Not included
 
 No Kickstart, Workbench or Mac ROM image is in this repository; the build takes your own:
 
-- a Kickstart 3.1 (40.063) image as `boot/cart/ks.rom`;
+- a Kickstart 3.1 (40.063) image as `boot/cart/ks.rom` (else the AROS ROM above);
 - a Workbench 3.1 hard-disk image (`AMIGA_PART=<hdf>` for the single-disk image);
 - the Mac ROM is the one in the Quadra; qemu tests take a Quadra 800 ROM image (`MAC_ROM`).
 
