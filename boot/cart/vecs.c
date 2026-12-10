@@ -1092,7 +1092,7 @@ static void kernel_layout(void)
 		p += size;
 	}
 	par.chip = 0x00200000u; par.place = MMP_FIXED; par.arg = MM_BLOCK; par.rlo = 0; par.rhi = 0xFFFFFFFFu;
-	par.fb_lo = par.fb_hi = 0; par.p96 = 0;
+	par.fb_lo = par.fb_hi = 0; par.p96 = 0; par.romx = 0;
 	if (mm_layout(MREC, c, n, &par)) { puts_("[vecs] no memory layout for this RAM\n"); return; }
 	for (i = MM_CUSTOM_CELLS; i < MM_BOOT_TAB; i += 4) *(volatile u32 *)i = 0;
 	MREC->boot_root = MM_BOOT_TAB;
@@ -1119,7 +1119,7 @@ static void relayout(u32 chip, u32 p96)
 	if (p96) p96 += HWINFO[1] >= 4 && HWINFO[43] > HWINFO[3] ? HWINFO[43] - HWINFO[3] : MM_BLOCK_SIZE;   /* with the video RAM's share */
 	if (chip == r->chip && p96 == r->p96) return;
 	par.chip = chip; par.p96 = p96; par.place = MMP_FIXED; par.arg = r->block; par.rlo = r->rlo; par.rhi = r->rhi;
-	par.fb_lo = r->fb_lo; par.fb_hi = r->fb_hi;
+	par.fb_lo = r->fb_lo; par.fb_hi = r->fb_hi; par.romx = (r->flags & MMF_ROMX) != 0;
 	if (mm_layout(&relaid, r->ck, (int)r->nck, &par)) { puts_("[vecs] chip RAM size does not fit this RAM: layout kept\n"); return; }
 	relaid.boot_root = MM_BPHYS(&relaid, MM_FULL_TAB);
 	mm_tab_init(&t, MM_FULL_TAB, relaid.boot_root, MM_TAB_END - MM_FULL_TAB);
@@ -1161,11 +1161,16 @@ static int patch_locmem(u32 chip)
  * coldstart.asm 437 and 845). The words are found again patched at a ColdReboot. 1 = done. */
 static int patch_ttregs(void)
 {
-	static const u16 pat[14] = { 0x223C, 0x0000, 0xC040, 0x4E7B, 0x1006, 0x223C, 0x00FF, 0xC000,
-	                             0x4E7B, 0x1007, 0x4E7B, 0x1004, 0x4E7B, 0x1005 };
+	/* Kickstart 40.063's TypeOfCPU; the AROS ROM's cpu_detect (arch/m68k-amiga/boot/cpu_detect.S: itt1 0,
+	 * dtt0 $0000E040, dtt1 and itt0 $00FFE000) */
+	static const u16 pats[2][14] = {
+		{ 0x223C, 0x0000, 0xC040, 0x4E7B, 0x1006, 0x223C, 0x00FF, 0xC000, 0x4E7B, 0x1007, 0x4E7B, 0x1004, 0x4E7B, 0x1005 },
+		{ 0x4E7B, 0x0005, 0x203C, 0x0000, 0xE040, 0x4E7B, 0x0006, 0x203C, 0x00FF, 0xE000, 0x4E7B, 0x0007, 0x4E7B, 0x0004 } };
+	const u16 *pat;
 	volatile u16 *p;
-	int i;
-	for (p = (volatile u16 *)MM_KS; p < (volatile u16 *)(MM_KS + 0x80000 - 28); p++) {
+	int i, k;
+	for (k = 0; k < 2; k++)
+	for (pat = pats[k], p = (volatile u16 *)MM_KS; p < (volatile u16 *)(MM_KS + 0x80000 - 28); p++) {
 		for (i = 0; i < 14; i++) {
 			if (p[i] == pat[i]) continue;
 			if (pat[i] == 0x4E7B && p[i] == 0x4E71 && p[i + 1] == 0x4E71) { i++; continue; }
@@ -1176,6 +1181,69 @@ static int patch_ttregs(void)
 		return 1;
 	}
 	return 0;
+}
+
+/* kernel.resource's serial output (its DebugPutChar: "link a5,#0; move.l d2,-(sp); move.l 8(a5),d2; moveq #10,d0" and
+ * the TBE poll of SERDATR) jumps here: the character on the cartridge's console, so that AROS's boot log is seen from
+ * its first line, before vecs_init traps SERDAT */
+int aros_putc(u32 c)
+{
+#ifndef RELEASE
+	if ((c & 0xFF) == '\n') putc_('\r');
+	putc_((char)c);
+#else
+	(void)c;                         /* no console in a release build: the characters are dropped */
+#endif
+	return 1;
+}
+
+/* The AROS ROM (header "AROS ROM" at $F80018): kernel.resource's Timer_Init (arch/m68k-amiga/kernel/kernel_timer.c)
+ * waits twice for CIA-A's TOD to tick, before any resident's init; the cartridge's TOD runs from the VIA1 tick, which
+ * vecs_init starts later. The two waits ("move.b $BFE801,d0; cmp.b d1,d0; beq.s" 1039 00BF E801 B001 67F6) lose their
+ * branch: PowerSupplyFrequency then comes from whatever timer A reads. Returns the changes made: the waits in bits 0-7, the
+ * character routine bit 8, the Zorro III read bit 16, the RAM scan bit 20 (each comment below); 0 for Kickstart. */
+static int patch_aros(void)
+{
+	volatile u16 *p;
+	int n = 0;
+	if (*(volatile u32 *)(MM_KS + 0x18) != 0x41524F53u) return 0;           /* "AROS" */
+	/* SERDATR with TBE and TSRE (Paula at rest): kernel.resource's debug output polls TBE before each character from
+	 * its first line on; until vecs_init the SERDAT writes are not trapped and its characters are lost */
+	*(volatile u16 *)0x00DFF018 = 0x3800;
+	for (p = (volatile u16 *)MM_KS; p < (volatile u16 *)(MM_KS + 0x80000 - 10); p++)
+		if (p[0] == 0x1039 && p[1] == 0x00BF && p[2] == 0xE801 && p[3] == 0xB001 && (p[4] == 0x67F6 || p[4] == 0x4E71)) {
+			p[4] = 0x4E71;
+			n++;
+		}
+	for (p = (volatile u16 *)MM_KS; p < (volatile u16 *)(MM_KS + 0x80000 - 64); p++)
+		if (p[0] == 0x4E55 && p[1] == 0 && p[2] == 0x2F02 && p[3] == 0x242D && p[4] == 8 && p[5] == 0x700A &&
+		    p[16] == 0x3039 && p[17] == 0x00DF && p[18] == 0xF018) {
+			p[0] = 0x4EF9; p[1] = (u16)((u32)aros_putc >> 16); p[2] = (u16)(u32)aros_putc;   /* jmp aros_putc.l */
+			n += 0x100;
+			break;
+		}
+	/* expansion.library's ConfigChain (arch/m68k-amiga/expansion/configchain.c) reads Zorro III configuration space
+	 * at $FF000000 when AttnFlags has AFF_ADDR32 ("move.w AttnFlags(a0),d5; andi.w #$2000,d5; move.l #$FF000000,d3;
+	 * move.l #$E80000,d4"): on the Mac that address is TT1's, NuBus slot space, and the read faults. maybeZ3 becomes 0
+	 * ("moveq #0,d5; nop"): Zorro II space only, as Kickstart 3.1 on an A1200. */
+	for (p = (volatile u16 *)MM_KS; p < (volatile u16 *)(MM_KS + 0x80000 - 20); p++)
+		if (p[0] == 0x3A28 && p[1] == 0x0128 && p[2] == 0x0245 && p[3] == 0x2000 && p[4] == 0x263C && p[5] == 0xFF00 &&
+		    p[6] == 0 && p[7] == 0x283C && p[8] == 0x00E8 && p[9] == 0) {
+			p[2] = 0x7A00; p[3] = 0x4E71;
+			n += 0x10000;
+			break;
+		}
+	/* and its findmbram (the same file) scans $01000000-$7F000000 for motherboard RAM ("move.w AttnFlags(a0),d0;
+	 * btst #1,d0; beq.w out; andi.w #$2002,d0; cmpi.w #2,d0"): through TT0 that reaches the Mac's I/O at $50000000.
+	 * The beq.w becomes bra.w: the cartridge adds the RAM above 16 MB itself. */
+	for (p = (volatile u16 *)MM_KS; p < (volatile u16 *)(MM_KS + 0x80000 - 20); p++)
+		if (p[0] == 0x3028 && p[1] == 0x0128 && p[2] == 0x0800 && p[3] == 0x0001 && (p[4] == 0x6700 || p[4] == 0x6000) &&
+		    p[6] == 0x0240 && p[7] == 0x2002 && p[8] == 0x0C40 && p[9] == 0x0002) {
+			p[4] = 0x6000;
+			n += 0x100000;
+			break;
+		}
+	return n;
 }
 
 COLD void vecs_early(void)
@@ -1247,6 +1315,10 @@ COLD void vecs_early(void)
 		cpu_rom_restore();       /* CPU Options: exec's AttnFlags reads as Kickstart has them (m68k.c) */
 		if (patch_goaway()) puts_("[vecs] ColdReboot/CrashReset: IPL 7, data cache pushed and off before RESET\n");
 		if (!patch_ttregs()) puts_("[vecs] TypeOfCPU's TT register setup not found\n");
+		{
+			int na2 = patch_aros();
+			if (na2) { puts_("[vecs] AROS ROM patched (Z3 probe, putchar, TOD waits): "); hex((u32)na2, 8); puts_("\n"); }
+		}
 		{
 			/* exec sizes no more of $C00000 than the layout put RAM behind (memmap.h), nor more than
 			 * the boot settings' fast RAM limit */

@@ -84,9 +84,19 @@ $(O)/stage2s.o: stage2.S $(O)/stage2s.o.cmd | $(O)
 # mergeable strings the linker gave stage2.o's equal strings their copies, which lie more than 32 KB
 # from stage2.o's code (16-bit PC offsets, -mpcrel).
 M68000  = -mcpu=68000 -fno-merge-constants
+# The ROM: your Kickstart 3.1 (40.063) as cart/ks.rom; without it the AROS ROM of rom/aros/ (rom/aros/NOTICE.md), whose
+# aros-rom.bin goes to $F80000 and its extension image aros-ext.bin to $E00000 (KSEXT; stage 2 maps it, memmap.h
+# MMX_ROMX). topaz.font may lie in the extension image (fontgen.py --ext).
+KSROM   ?= $(if $(wildcard cart/ks.rom),cart/ks.rom,rom/aros/aros-rom.bin)
+KSEXT   ?= $(if $(filter rom/aros/aros-rom.bin,$(KSROM)),rom/aros/aros-ext.bin)
+KSEXTARG = $(if $(KSEXT),--ext $(KSEXT))
+# the ROM chosen, rewritten only when the choice changes: what is made from the ROM follows a switch to an older file
+KSSEL    = $(O)/rom.sel
+$(KSSEL): FORCE | $(O)
+	@c='$(KSROM) $(KSEXT)'; [ "$$(cat $@ 2>/dev/null)" = "$$c" ] || printf '%s\n' "$$c" > $@
 # the message font: Kickstart's topaz 8 (fontgen.py)
-$(O)/gatefont.h: fontgen.py cart/ks.rom | $(O)
-	$(PY) fontgen.py cart/ks.rom $@
+$(O)/gatefont.h: fontgen.py $(KSROM) $(KSEXT) $(KSSEL) | $(O)
+	$(PY) fontgen.py $(KSROM) $@ $(KSEXTARG)
 $(O)/gate.o: CF = $(M68000) -Os -mpcrel -I$(O)
 $(O)/gate.o: gate.c $(O)/gatefont.h $(O)/gate.o.cmd | $(O)
 	$(CCMD) $(DEP) -c gate.c -o $@
@@ -127,11 +137,11 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
 # cart.bin: -Os for the code that runs once or seldom (crash records, diagnostics, the RomTag patch,
 # the RTC, the ADF file search), so the cartridge fits below $F4DC00 (cart/link.ld)
 # the Kickstart write sites to plain custom registers that vecs.c patch_plain rewrites (analysis/gap-plan.md G4)
-$(O)/kssites.h: tests/kssites.py cart/ks.rom | $(O)
-	$(PY) tests/kssites.py --rom cart/ks.rom -o $@
+$(O)/kssites.h: tests/kssites.py $(KSROM) $(KSSEL) | $(O)
+	$(PY) tests/kssites.py --rom $(KSROM) -o $@
 # where Kickstart's topaz 8 glyphs lie at run time: the status overlay's font (cart/vecs.c ovl_draw)
-$(O)/topaz8.h: fontgen.py cart/ks.rom | $(O)
-	$(PY) fontgen.py --where cart/ks.rom $@
+$(O)/topaz8.h: fontgen.py $(KSROM) $(KSEXT) $(KSSEL) | $(O)
+	$(PY) fontgen.py --where $(KSROM) $@ $(KSEXTARG)
 # the cartridge's objects in link order; each one's flags after $(CFLAGS) in CF (deps.mk)
 CARTOBJ = cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ)
 $(O)/vecs.o: CF = $(CHIPFLAGS) -I$(O)
@@ -178,8 +188,8 @@ $(O)/bootmenu.mod: $(O)/bootmenu.o $(O)/bm_mod.o cart/bootmenu/bm_mod.ld p96/elf
 	$(PY) p96/elf2hunk.py $(O)/bootmenu.elf $@ > /dev/null
 
 # qemu -kernel bench ELF of the same cartridge (no Mac ROM boot; bootinfo path)
-$(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
-	cp cart/ks.rom $(O)/ks.rom
+$(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld $(KSROM) $(KSSEL)
+	cp $(KSROM) $(O)/ks.rom
 	cd $(O) && $(OBJCOPY) -I binary -O elf32-m68k -B m68k ks.rom ks.o && \
 	  $(LD) -T $(CURDIR)/cart/link_kernel.ld -o vecs.elf $(CARTOBJ) ks.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
 
@@ -188,9 +198,9 @@ $(O)/vecs.elf: $(O)/cart.bin cart/link_kernel.ld
 HWT_SRC = $(wildcard hwtest/*.c) hwtest/hwtest.S
 HWT_OBJ = $(patsubst hwtest/%,$(O)/hwtest/%.o,$(HWT_SRC)) $(O)/hwtest/font.o
 HWT     = $(O)/hwtest/hwtest.img
-$(O)/hwtest/font.c: hwtest/mkfont.py cart/ks.rom
+$(O)/hwtest/font.c: hwtest/mkfont.py $(KSROM) $(KSEXT) $(KSSEL)
 	@mkdir -p $(O)/hwtest
-	$(PY) hwtest/mkfont.py cart/ks.rom $@
+	$(PY) hwtest/mkfont.py $(KSROM) $@ $(KSEXTARG)
 $(O)/hwtest/font.o: CF = -Os
 $(O)/hwtest/font.o: $(O)/hwtest/font.c $(O)/hwtest/font.o.cmd
 	$(CCMD) $(DEP) -c $< -o $@
@@ -209,13 +219,13 @@ $(HWT): $(HWT_OBJ) hwtest/hwtest.ld hwtest/mkimg.py
 	$(CHKBIN) --allow t_cpu:CAS $(O)/hwtest/hwtest.elf
 	$(PY) hwtest/mkimg.py $(O)/hwtest/hwtest.elf $@
 
-$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py $(HWT)
-	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod --hwtest $(HWT)
+$(OUT): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) $(KSROM) $(KSEXT) $(KSSEL) mkimage.py $(HWT)
+	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(KSROM) $$(cat $(O)/alloc.txt) $@ $(MKREL) --menu $(O)/bootmenu.mod --hwtest $(HWT) $(KSEXTARG)
 
 single: $(SINGLE)
 	$(SCAN) $(SINGLE)
-$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) cart/ks.rom mkimage.py $(HWT)
-	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin cart/ks.rom $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod --hwtest $(HWT)
+$(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRIVER) $(KSROM) $(KSEXT) $(KSSEL) mkimage.py $(HWT)
+	$(PY) mkimage.py $(DRIVER) $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(KSROM) $$(cat $(O)/alloc.txt) $@ "$(AMIGA_PART)" $(MKREL) --menu $(O)/bootmenu.mod --hwtest $(HWT) $(KSEXTARG)
 
 # Install CD (mkcd.py, docs/install.md "Install CD"): the boot pieces of this build, Workbench 3.1 from the six ADFs in
 # CD_ADFS, ClassicWB ADVSP and ClassicWB OS 3.9 from the volume images CD_ADVSP and CD_OS39 when given;

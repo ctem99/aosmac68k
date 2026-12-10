@@ -93,7 +93,8 @@ static u32 tc, pgmask;
 static u32 hwinfo[64];
 static struct mm_rec mrec[1];      /* the memory layout (memmap.h) */
 static u32 p96_vram;               /* video RAM from the frame buffer on (vid_setup) */
-static u32 handoff[13];
+static u32 handoff[14];
+static u32 romx;                   /* the payload holds an extension ROM image after Kickstart (ks_len 1 MB) */
 static u32 caps[2 * CAPS_LONGS];   /* the capability table, then HWX (autocfg.h): $F7F800-$F7F9FF */
 static u32 meas[3];                /* CAPS_M0..: CPU index, RAM read KB/s, video RAM read and write KB/s */
 /* the big buffers last in the image (stage2.ld .bss.big): code reaches the rest with 16-bit PC offsets */
@@ -478,6 +479,7 @@ static int mem_layout(struct cfg *c, int final)
 	par.chip = MMCHIP;                 /* test builds (make S2FLAGS=-DMMCHIP=n): n bytes of chip RAM */
 #endif
 	par.place = MMP_LOW; par.arg = 0; par.rlo = 0; par.rhi = 0xFFFFFFFFu;
+	par.romx = romx;
 #ifdef MMTOP
 	par.place = MMP_TOP; par.arg = MMTOP;
 #endif
@@ -694,7 +696,8 @@ void stage2_main(u32 base, u32 scsi_id)
 	kv(" ", phys(0x00FFF000)); puts_("\n");
 
 	if (cpu != 4) halt("not a 68040 (CPUFlag != 4)", S_CPU);
-	if (h->ks_len != 0x80000 || !h->cart_len) halt("payload header is wrong", S_PAYLOAD);
+	if ((h->ks_len != 0x80000 && h->ks_len != 0x100000) || !h->cart_len) halt("payload header is wrong", S_PAYLOAD);
+	romx = h->ks_len == 0x100000;
 	ok = identity(base, h->alloc) && identity((u32)stack_area, sizeof stack_area) && identity((u32)handoff, sizeof handoff);
 	if (!ok) halt("loader memory is not identity mapped; cannot switch the MMU off here", S_MAP);
 	{
@@ -854,7 +857,7 @@ void stage2_main(u32 base, u32 scsi_id)
 	kv(" ", hwinfo[21]); kv(" serial [48] ", hwinfo[48]); puts_("\n");
 
 	handoff[0] = base + h->cart_off; handoff[1] = h->cart_len;
-	handoff[2] = base + h->ks_off;   handoff[3] = h->ks_len;
+	handoff[2] = base + h->ks_off;   handoff[3] = 0x80000;
 	handoff[5] = ((u32)stack_area + sizeof stack_area) & ~15u;
 	handoff[6] = mrec->block;
 	handoff[8] = relocation(base, (h->alloc + 15) & ~15u);
@@ -862,6 +865,15 @@ void stage2_main(u32 base, u32 scsi_id)
 	handoff[10] = (h->alloc + 15) & ~15u;
 	handoff[11] = mrec->boot_root;
 	handoff[12] = 0;                         /* the ROM's vectors in low memory (physical) -> MM_ROMVEC */
+	/* +52: where the extension image goes (physical; 0: none). takeover copies it after Kickstart and before the boot
+	 * tables and the handoff page, which handoff_build puts after the payload file (512-aligned: page 4 KB, tables
+	 * 16 KB): it must not lie on the payload file or on them. */
+	handoff[13] = romx ? mm_phys(mrec, MM_ROMX) : 0;
+	if (handoff[13]) {
+		u32 pb = base + handoff[8], pe = pb + ((h->file_len + 15) & ~15u) + 511 + 0x1000 + 0x4000;
+		if (handoff[13] < pe && handoff[13] + MM_ROMX_SIZE > pb) halt("the extension ROM's RAM lies on the payload buffer", S_MAP);
+		kv("[s2]   extension ROM -> $E00000 at phys $", handoff[13]); puts_("\n");
+	}
 
 	puts_("[s2] takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches+MMU off,\n");
 	if (handoff[8]) { kv("[s2]   payload buffer moved to $", base + handoff[8]); puts_(" (it overlaps the block),\n"); }

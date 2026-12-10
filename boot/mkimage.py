@@ -237,7 +237,9 @@ def payload(s2, cart, ks, alloc, hw=b''):
     allocation (header +8) holds the payload, the Mac profile's buffers after it and the room of the
     hardware test image hw after those. Returns (bytearray, cart_off, ks_off)."""
     assert s2[4:8] == b'AOSB', 'stage2 header magic'
-    assert len(ks) == 0x80000, 'Kickstart must be 512K'
+    # 512K, or 1M: a ROM with an extension image (the AROS ROM: aros-rom.bin, then aros-ext.bin, which stage 2 maps at
+    # $E00000; mkimage.py --ext)
+    assert len(ks) in (0x80000, 0x100000), 'Kickstart must be 512K (with an extension image 1M)'
     def pad4(b): return b + b'\0' * (-len(b) % 4)
     cart_off = (alloc + 15) & ~15
     assert len(s2) <= cart_off
@@ -399,6 +401,12 @@ def main(argv):
         menu = rd(argv[i + 1])
         del argv[i:i + 2]
     hw = b''
+    ext = b''
+    if '--ext' in argv:
+        i = argv.index('--ext')
+        ext = rd(argv[i + 1])
+        assert len(ext) == 0x80000, 'extension image must be 512K'
+        del argv[i:i + 2]
     if '--hwtest' in argv:
         i = argv.index('--hwtest')
         hw = rd(argv[i + 1])
@@ -407,7 +415,7 @@ def main(argv):
     argv = [a for a in argv if a not in ('--release', '--profile-always')]
     driver, s1p, s2p, cartp, ksp, alloc_s, out = argv[1:8]
     amiga = argv[8] if len(argv) > 8 and argv[8] else None
-    img, lay = build_image(driver, rd(s1p), rd(s2p), rd(cartp), rd(ksp), int(alloc_s, 0), out, amiga, release,
+    img, lay = build_image(driver, rd(s1p), rd(s2p), rd(cartp), rd(ksp) + ext, int(alloc_s, 0), out, amiga, release,
                            menu, profile_always, hw=hw)
     print('image %s: %d blocks (%.1f MB); HFS %d+%d; payload LBA %d, %d blocks, %d bytes; cart %d bytes at +%#x, ks at +%#x; menu module LBA %d, %d blocks; hwtest LBA %d, %d bytes; scratch LBA %d; report table LBA %d; settings LBA %d%s'
           % (out, lay['total'], lay['total'] * B / 1048576, HFS_START, HFS_BLOCKS, lay['start'], lay['pay_blocks'], lay['file_len'],

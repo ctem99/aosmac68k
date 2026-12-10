@@ -4,12 +4,20 @@ table for the hardware test's screen text (hwtest/out.c): characters 32-126, 8 b
 bit 7 = left pixel. The font is found through its TextFont structure (graphics/text.h: tf_Message (20
 bytes, ln_Name at +10), tf_YSize +20, tf_XSize +24, tf_LoChar +32, tf_HiChar +33, tf_CharData +34,
 tf_Modulo +38, tf_CharLoc +40 (per character: bit offset, bit width, 16 bits each)); the ROM is mapped
-at $F80000."""
+at $F80000. "mkfont.py rom out.c --ext ext.rom": a ROM whose topaz.font lies in an extension image (AROS:
+aros-ext.bin, mapped at $E00000 by its README.txt) reads it from there."""
 import struct, sys
 
+ext = None
+if '--ext' in sys.argv:
+    i = sys.argv.index('--ext')
+    ext = open(sys.argv[i + 1], 'rb').read()
+    del sys.argv[i:i + 2]
 rom = open(sys.argv[1], 'rb').read()
 assert len(rom) == 0x80000, 'Kickstart image must be 512 KB'
 BASE = 0xF80000
+if b'topaz.font\0' not in rom and ext is not None:
+    rom, BASE = ext, 0xE00000
 name = rom.find(b'topaz.font\0')
 assert name > 0, 'topaz.font not found'
 want = struct.pack('>I', BASE + name)
