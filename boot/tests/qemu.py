@@ -9,7 +9,7 @@ import os, platform, re, shutil, socket, subprocess, tempfile, threading, time
 # architecture, when it is built; the QEMU environment variable overrides it
 AOS_QEMU = '/Volumes/osport/common/qemu-aos%s/bin/qemu-system-m68k' % ('-arm64' if platform.machine() == 'arm64' else '')
 QEMU = os.environ.get('QEMU') or (AOS_QEMU if os.path.exists(AOS_QEMU) else 'qemu-system-m68k')
-MAC_ROM = os.environ.get('MAC_ROM', '/Volumes/osport/resources/dumps/oldworldmac/1MB ROMs/'
+MAC_ROM = os.environ.get('MAC_ROM', '/Volumes/osport/resources/dumps/oldworldmac/ROMDump/1MB ROMs/'
                          '1993-02 - F1ACAD13 - Quadra, Centris 610,650,800.ROM')
 PING = 0.3
 # the Mac's RAM in MB for every run (tests/run.py --mem); qemu's q800 starts the Mac ROM with 2^n MB
