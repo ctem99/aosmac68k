@@ -11,8 +11,8 @@ There is no floppy hardware; DF0:-DF3: are disk images of 880 KB (ADF, 901120 by
 - trackdisk.device (cart/floppy/trackdisk.c) replaces Kickstart's: the same commands, errors and public
   unit structure (CMD_READ/WRITE, TD_FORMAT, TD_RAWREAD/TD_RAWWRITE with MFM, TD_MOTOR, TD_SEEK,
   TD_CHANGENUM, TD_CHANGESTATE, TD_PROTSTATUS, TD_GETDRIVETYPE, TD_GETNUMTRACKS, TD_GETGEOMETRY,
-  TD_REMOVE, TD_ADDCHANGEINT/TD_REMCHANGEINT, TD_EJECT, the ETD_ forms, TD_READ64 etc. and
-  NSCMD_DEVICEQUERY). Sector I/O is a copy from or to the image. A disk change (insert, eject, write
+  TD_REMOVE, TD_ADDCHANGEINT/TD_REMCHANGEINT, TD_EJECT, the ETD_ forms, TD_READ64, TD_WRITE64, TD_SEEK64,
+  TD_FORMAT64 and their NSCMD_TD_ forms, and NSCMD_DEVICEQUERY). Sector I/O is a copy from or to the image. A disk change (insert, eject, write
   protection) counts the change counter and runs the change interrupts at once.
 - Kickstart's disk.resource stays. It reads the drive IDs from the emulated lines, strap mounts DFn:
   for each drive, and trackdisk.device allocates a unit with AllocUnit as Kickstart's does.
@@ -65,11 +65,11 @@ Before DOS runs there is no filesystem, so an image reaches the drives in one of
   into the settings block (bootcfg.h). The cartridge reads the partitions itself (cart/floppy/
   adffile.c: AmigaDOS root block, hash tables and drawers; HFS master directory block and catalog leaf
   nodes; an HFS file in at most 3 extents). The picker (FilePick in cart/bootmenu/bootmenu.c) takes a
-  title, a default folder and a file test, for other lists of files later. Write Protected. A disk
+  title, a default folder and a file test, so that other file lists can use it. Write Protected. A disk
   from a file that was written to goes back into its file in place (the same blocks): on HFS whenever
   it leaves the drive, on FFS while DOS does not run (Floppy Options, the next start after a
-  ColdReboot); afterwards C:Floppy writes it back through DOS (its name is the DOS path, e.g.
-  DH0:Floppies/game.adf). OFS files are read only. fdf_blocks() gives a file's block list in file
+  ColdReboot); afterwards C:Floppy writes it back through DOS (its name is the DOS path, for
+  example DH0:Floppies/game.adf). OFS files are read only. fdf_blocks() gives a file's block list in file
   order for block I/O on files in place.
 - The disks in the drives stay across a ColdReboot (Floppy ... BOOT, Early Startup Control Boot,
   Ctrl-Amiga-Amiga): a record in the handoff page ($F7F400, zeroed by the loader at every Mac
@@ -90,5 +90,5 @@ reserved area on the boot disk (each disk change would write the boot disk).
   instead of DMA do not work.
 - The Mac's own floppy drive is not used. Whether its SWIM can read Amiga disks is open: the ISM
   reads IBM MFM sectors (PC disks), and it flags the $A1 mark an Amiga sync carries, but an Amiga
-  sector has a shorter preamble than the ISM's start condition (see diagnostics.md "Machine reports", floppy research,
+  sector has a shorter preamble than the ISM's start condition (diagnostics.md "Machine reports", floppy research,
   and HWProbe FLOPPY captures). If it reads them, a driver could fill the images here from real disks.

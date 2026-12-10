@@ -6,21 +6,21 @@ floppy.md. Serial Options: serial-midi.md. Index: ../README.md.
 
 ## Early Startup Control and boot settings
 
-Hold the mouse button while Kickstart starts (from the loader's countdown on; stage 2 hands the
-button state over in HWINFO[22]): the fork of Kickstart 3.1's Early Startup Control (cart/bootmenu/,
+With the mouse button held while Kickstart starts (from the loader's countdown on; stage 2 hands the
+button state over in HWINFO[22]), the fork of Kickstart 3.1's Early Startup Control (cart/bootmenu/,
 built from the v40 bootmenu.c with GCC, replacing the ROM's "bootmenu" module) opens. Its own pages are unchanged; added: Hardware Options (Chip Set OCS/ECS/AGA, Memory: the
-setting in effect and Memory Options..., Floppy Options..., Picasso96 Enabled/Disabled, Paula (see "Paula levels"), Display Updates (Every Frame or Every Second Frame: how
+setting in effect and Memory Options..., Floppy Options..., Picasso96 Enabled/Disabled, Paula ("Paula levels"), Display Updates (Every Frame or Every Second Frame: how
 often the Amiga display is drawn onto the Mac screen, HWINFO[14], the cartridge's render divisor; the program's
 frames, interrupts and beam position stay at 50 Hz), Display Mode: Mac Default or one of the Mac
 video driver's resolution x depth modes with 8, 16 or 32 bits that fit in the video RAM), Memory Options
 (reached from Hardware Options; Use and Save return there), Joystick Options (keyboard joystick on port 2:
 layer, Layout 1 Button/2 Buttons/CD32, keys, presets; Command-Control-J toggles it in AmigaOS;
 lowlevel.library ReadJoyPort is redirected for port 1) and Serial Options (debug console, default
-baud, MIDI Clock, Paula Serial: see serial-midi.md "MIDI and the serial ports"). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot as before, which applies
+baud, MIDI Clock, Paula Serial: serial-midi.md "MIDI and the serial ports"). Use keeps them in the handoff page HWINFO; Boot ends with ColdReboot, which applies
 them. Full Check... (left column) opens the Full Check page, whose Restart restarts the Mac into the
 Full Check (diagnostics.md "Full check"). Save also writes them to the reserved last block of the AOS31_Payload partition (bootcfg.h),
 which stage 2 reads at every Mac startup. Display Mode takes effect there: stage 2 sets the depth
-through the video driver (cscSetMode); another resolution of the display's mode family (e.g. VGA /
+through the video driver (cscSetMode); another resolution of the display's mode family (for example VGA /
 SuperVGA) is set as the driver's default (cscSetDefaultMode) and the Mac restarts once into it. A mode
 the driver does not offer, or a restart that did not select it, leaves the Mac's mode as it is.
 Mac.card offers the mode the Mac runs in to Picasso96: 8 bits CLUT, 16 bits R5G5B5 or 32 bits
@@ -69,7 +69,7 @@ What this machine or configuration cannot do is ghosted (cart/bootmenu/bootmenu.
 | Helper | Use |
 |---|---|
 | `GhostGadget(gd, gadget, ghost, label)` | a whole gadget: GA_Disabled, gadtools' own rendering; after CompletePage, or at creation with GA_Disabled |
-| `GhostEntries(gd, gadget, kind, &ng, labels, spacing, mask, active)` | single entries of an MX_KIND or CYCLE_KIND gadget: bit n of mask = entry n; ng is the NewGadget the gadget was made from, spacing its GTMX_Spacing, active the entry it shows. Call right after creating the gadget, before CompletePage |
+| `GhostEntries(gd, gadget, kind, &ng, labels, spacing, mask, active)` | single entries of an MX_KIND or CYCLE_KIND gadget: bit n of mask = entry n; ng is the NewGadget the gadget was made from, spacing its GTMX_Spacing, active the entry it shows. Called right after the gadget is created, before CompletePage |
 | `GhostEvent(gd, gadget, &code)` | called by EventLoop for every GADGETDOWN/GADGETUP: a ghosted MX entry is refused (the gadget returns to its entry, TRUE), a cycle gadget moves on to the next entry it can take in the direction it was turned (FALSE, code corrected) |
 | `capVideo()`, `capSerial()` | capability checks on the capability table (no table: TRUE) |
 
@@ -147,7 +147,7 @@ block v4 [49]): Disabled, Minimum, Standard, Maximum, with Automatic first.
 
 - 16-bit output: every sound chip audio.c drives (ASC, EASC; the capability table's sound output
   bits are 8 on all of them) has 8-bit FIFOs, so Standard and Maximum always dither to 8 bits. A
-  16-bit path needs a driver for a 16-bit sound chip (AV Macs: roadmap 3.3, AHI).
+  16-bit path needs a driver for a 16-bit sound chip (AV Macs, AHI).
 - Ghosting (autocfg.h paula_ghost): without a sound chip every level but Disabled; otherwise a level
   whose cost exceeds half the CPU (CPU index from stage 2). Automatic takes the highest level that
   costs at most 20 % (auto_paula).
@@ -160,8 +160,7 @@ block v4 [49]): Disabled, Minimum, Standard, Maximum, with Automatic first.
   on an arm64 host (2026-12-10); qemu's CPU index (about 4000) makes them unusable as 25 MHz figures. The
   cost table (autocfg.h paula_cost: 50, 60, 85 per mille of a 25 MHz 68040) takes paula.c's estimate for
   Minimum and the measured ratios for the others; on a Quadra 800 every level is within the Automatic
-  budget, so Automatic resolves to Maximum. A measurement on the Mac is part of the real-hardware
-  campaign.
+  budget, so Automatic resolves to Maximum. A measurement on the Mac is to be made.
 - Test "paula": one boot per level; qemu's WAV output of paulatest's segment A (554.2 Hz) is silent
   on the left at Disabled, at 554.3 Hz otherwise, and the high-frequency ratio (first-difference energy
   against a pure sine's) falls Minimum 1.20, Standard 1.03, Maximum 1.01.

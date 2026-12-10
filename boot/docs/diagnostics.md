@@ -12,7 +12,7 @@ the Kickstart extension and AmigaOS from the Shell. Build and install:
     python3 -I bench/hwprobe/install.py <hdf>      # C:HWProbe on a Workbench volume image
 
 `HWProbe <command> [arguments] [switches]`. A probe set writes its report to S:Probe/<set>.txt
-(`TO=<file>` selects another file; a drawer it names that does not exist yet is created, one level) and shows it in the Shell (`QUIET`: headings and failures only).
+(`TO=<file>` selects another file; a drawer it names that does not exist is created, one level) and shows it in the Shell (`QUIET`: headings and failures only).
 Monitor commands show their output in the Shell (`TO=<file>`: also in that file). Ctrl-C ends a set.
 
 Monitor:
@@ -56,7 +56,7 @@ Probe sets:
 | `SNAPSHOT` | levels 1 and 2 as recorded on the boot disk, then SYSTEM, SOFTWARE, CART, CPU, REGS ALL, TIMERS, ADB, SCSI, DAYNA and FLOPPY (no motor); also written to Snapshot.txt on the HFS partition ("Machine reports") | Snapshot.txt on the boot disk |
 | `PROFILE [ALWAYS\|KEY] [WRITE]` | when stage 2 collects the Mac profile: at every Mac startup or with P held | `WRITE`: the report table's flag |
 | `VALIDATE [WRITE] [KEYS=n] [POWEROFF] [PENDING]` | the Full Check's AmigaOS part ("Full check"): one PASS / FAIL / CHECK line per item with the measured value and the expected range, into S:Probe/Validate.txt and slot 1 of Full check.txt; the Mac part appended as recorded | `WRITE`: the scratch area; `POWEROFF`: switches the Mac off |
-| `SPEED [TICK] [WRITES] [RENDER] [MACCARD] [SCSI] [PAULA] [WORKBENCH] [VBR0] [FORMS] [BLITTER] [CPU] [UNIT=id] [ICON=x,y] [WRITE] [FORCE]` | the costs of the extension's chip set emulation and of the Mac drivers, the write forms, the blitter, exceptions, flushes and VIA accesses ("Speed set"), into S:Probe/Speed.txt | screens and windows opened and closed; Paula level set per measurement and restored; caches off for some measurements and restored; the write forms' cells and page 0's vectors 252-255 written and restored; `WRITE`: SCSI writes to unit `UNIT=`; `FORCE`: the write forms a 68040 does not survive before P1a; VBR 0 last |
+| `SPEED [TICK] [WRITES] [RENDER] [MACCARD] [SCSI] [PAULA] [WORKBENCH] [VBR0] [FORMS] [BLITTER] [CPU] [UNIT=id] [ICON=x,y] [WRITE] [FORCE]` | the costs of the extension's chip set emulation and of the Mac drivers, the write forms, the blitter, exceptions, flushes and VIA accesses ("Speed set"), into S:Probe/Speed.txt | screens and windows opened and closed; Paula level set per measurement and restored; caches off for some measurements and restored; the write forms' cells and page 0's vectors 252-255 written and restored; `WRITE`: SCSI writes to unit `UNIT=`; `FORCE`: the write forms a real 68040 has not run; VBR 0 last |
 | `DAFB` | the DAFB and Swatch registers as found, decoded; the current line; the three Swatch interrupts (assertion, clear address, period); colour registers, page mode and the block write map on a saved VRAM area; VRAM timing with page mode off and on; the CLUT read, compared and written back without NOP ("DAFB set") | at IPL 7, each part put back: VRAM test area, colour registers, page mode, block write, interrupt mask, cursor and animation lines; CLUT rewritten with the values read, only when they are the palette in use |
 | `DISPLAY50 [SECS=n]` | the opt-in 50 Hz trial: 512 active lines at 50 Hz with the running line timing, into S:Probe/Display50.txt ("DAFB set"); not part of ALL | Swatch VHLINE, VSYNC, VFP, VFPEQ; put back at once when the frame period does not become 20 ms, else after n seconds (10) unless Return confirms; a confirmed timing stays until the next restart |
 | `PDMA [UNIT=id] [SIZE=KB] [WRITE]` | the blind transfers of macscsi.device against polled reads ("PDMA, EASC and NMI sets"): SIZE KB (2048) read in commands of 1-128 blocks over the whole drive (the boot disk, or `UNIT=`: a disk, CD-ROM or optical drive of 512, 1024 or 2048-byte blocks), each polled, blind into a long-aligned buffer and into one at 2 mod 4, compared; READ(10) past the last block, TEST UNIT READY and a compared read after it; with `WRITE` also a WRITE(10) past the end and patterns written to the scratch area (long and word moves in turn, SIZE KB at least two passes), read back polled and blind, compared; KB/s and the longest command per kind | `WRITE`: the scratch area |
@@ -75,40 +75,40 @@ S:User-Startup).
 ### Speed set
 
 `HWProbe SPEED` writes one line per value, `<item>: <value> <unit>`, timed on VIA1 timer 2 and the extension's
-tick count (bench/hwprobe/speed.c, its header lists the method per part). Parts named on the command line run alone;
+tick count (bench/hwprobe/speed.c; its header lists the method per part). Parts named on the command line run alone;
 none named: all, VBR 0 last (the Amiga vector table stays at page 0 afterwards). Values: the tick's cost and share (the cost also with both caches off),
 one trapped custom-register and CIA write (again with the extension's "flush all" cell set, diag.h D_FLUSH_ALL: items
 "<write>, PFLUSHA in every path", the trap paths' descriptor changes flushed with PFLUSHA instead of PFLUSH (An) of the
-page; the VBR 0 reads likewise; analysis/gap-plan.md G2), a BLTAFWM write through the cells' writable alias $DFE000 (no trap; timed at
+page; the VBR 0 reads likewise), a BLTAFWM write through the cells' writable alias $DFE000 (no trap; timed at
 IPL 7), a BLTAFWM and an INTREQ write as Line-A sites (the loops' writes made sites through diag.h D_FN_ALINE for the
-measurement; analysis/gap-plan.md G5a, docs/cartridge.md "Line-A sites"), the CPU time per word of an emulated blit (A to D copy, A, B and C to D cookie-cut), at IPL 7 an A-line
+measurement; cartridge.md "Line-A sites"), the CPU time per word of an emulated blit (A to D copy, A, B and C to D cookie-cut), at IPL 7 an A-line
 exception with RTE through a private vector table, PFLUSHA and PFLUSH (An) each with the table walk after it, CPUSHA BC
 with clean caches and after 4 KB written, a VIA1 register read and write, the
 renderer per display mode (an unchanged frame with its copper run and signatures, its rolling band and the band's
 rows, 0 while the renderer reads the M bits; a redrawn row, a full frame; on the lores screen an unchanged and a full
 frame with both caches off, an unchanged frame with the extension's rolling band cell set, diag.h D_RND_BAND, and the
 M-bit scan of its five planes through the extension's collector, with no page written since the last scan and with
-every page written before it, analysis/gap-plan.md G3a and G3b; per mode a scrolling frame (a bitmap 64 pixels wider and
+every page written before it; per mode a scrolling frame (a bitmap 64 pixels wider and
 32 lines taller than the display: its display window's stop lies past $1FF), ScrollVPort a line and
 a pixel each frame, and the first without the frame reuse, bit 1 of D_RND_BAND, with the renders reused, the rows
 moved and the rows of a reused frame unlike a full redraw), on the
 lores screen the frames until a change the CPU draws into a bitplane shows on the Mac screen (again with the rolling
 band cell set) and the CPU share lost while 32 of its lines change each frame (the tick part's counting loop under
 Disable(), the VIA1 tick and the renderer, over 6 frames against the loop at IPL 7), with Display Updates every frame
-and every second frame (diag.h D_RENDER_DIV set for the measurement; analysis/gap-plan.md G7), last a lores screen with a copper gradient (a graphics.library user copper list: colour 0 every
+and every second frame (diag.h D_RENDER_DIV set for the measurement), last a lores screen with a copper gradient (a graphics.library user copper list: colour 0 every
 second line to one of 128 colours, colour 1 every fourth line to one of 64; the renderer's frame CLUT in the 8-bit
-mode, analysis/gap-plan.md G6) with its unchanged frame and parts, a redrawn row and a full frame; on the lores screen
+mode) with its unchanged frame and parts, a redrawn row and a full frame; on the lores screen
 also a full frame with the extension's MOVE16 cell set (diag.h D_MOVE16: rows copied and filled by longs instead of
-MOVE16 lines, the A/B of analysis/gap-plan.md G8), Mac.card
+MOVE16 lines, for the comparison of both), Mac.card
 fill, copy (both again with D_MOVE16 set), scroll, planar blit, text and pixel, macscsi.device CMD_READ and CMD_WRITE of 64 KB and 512 bytes, the
 Paula mixer per level, a Workbench window drag, 64 pointer moves and a drawer opening (`ICON=x,y`: the volume icon;
 the first opening, then the later ones), the trapped custom-register writes per second on the idle Workbench and in
 a window drag; the write forms: one byte, word, long, long at an odd address and MOVEM.L write into the custom page
 ($DFF040-$DFF04F) and into page 0 (vectors 252-255), each "right" or "wrong" against the bytes expected, with the
-extension's fault count (`FORCE`: also a long across the custom page's start, MOVE16 and TAS, which the extension did
-not complete on a 68040 with write-back slots before analysis/gap-plan.md P1a (cart/chip.c acc_fault_c since); until a
-real 68040 has run them, `HWProbe SPEED FORMS FORCE` runs them on their own, so that a hang loses no other value); CIA-A PRA and VHPOSR reads on VBR 0. The real-machine figures of these values answer
-analysis/gap-plan.md H1 (Q6, R2, R5); the reference holds qemu's. Last, the section "Trapped custom-register writes" of a
+extension's fault count (`FORCE`: also a long across the custom page's start, MOVE16 and TAS, which cart/chip.c
+acc_fault_c completes from a 68040's write-back slots; until a real 68040 has run them, `HWProbe SPEED FORMS FORCE`
+runs them on their own, so that a hang loses no other value); CIA-A PRA and VHPOSR reads on VBR 0. The reference
+holds qemu's values; those of the real machine are to be measured. Last, the section "Trapped custom-register writes" of a
 development build: the writes since the extension's start per register, and its most frequent writing sites
 from one write in 7 (PC, samples, form, register, the five words at the PC when the report is written;
 cart/chip.c trap_note). In qemu the PC is the
@@ -129,9 +129,8 @@ the SCC loopback rate, the cache timings and the sound chip status bits do not s
 
 ### DAFB set
 
-`HWProbe DAFB` (bench/hwprobe/dafb.c; analysis/gap-plan.md H2) answers the DAFB and Swatch questions of
-analysis/possibilities.md section 5 (1, 2, 3, 10) and pitfalls.md R8 and H11 on the real Quadra; in qemu it
-checks the function only. Sources: Apple's DAFB II specification 343S0128-A (bitsavers DAFBII_ACDC.pdf,
+`HWProbe DAFB` (bench/hwprobe/dafb.c) measures the DAFB and Swatch behaviour listed below on the real Quadra;
+in qemu it checks the function only. Sources: Apple's DAFB II specification 343S0128-A (bitsavers DAFBII_ACDC.pdf,
 "[DAFB2]"), HardwarePrivateEqu.a, DAFBDriver.a and DepVideoEqu.a of System 7.1. The report:
 
 - the Mac ROM checksum, the video RAM size (RTGINFO[10] or HWINFO[43]) and the frame buffer (RTGINFO);
@@ -171,14 +170,14 @@ of every depth come from one run per depth.
 period (bit 0, else bit 2), sets VHLINE to the even value nearest VHLINE x 20 ms / period, VFP to VAL + 1024
 (512 lines), VFPEQ and VSYNC at their distances, and measures the period again: not 20 ms within 2 %, the
 registers go back at once; else the Shell asks for Return within n seconds (10) and puts them back without
-it. The 50 Hz timing of analysis/possibilities.md BN3 route 2 at VGA's 31.47 kHz is VHLINE 1258-1260; in qemu,
+it. The 50 Hz timing at VGA's 31.47 kHz line rate is VHLINE 1258-1260; in qemu,
 which takes no Swatch timing, the registers go back at once.
 
 ### PDMA, EASC and NMI sets
 
-`HWProbe PDMA`, `HWProbe EASC` and `HWProbe NMI` (bench/hwprobe/pdma.c, easc.c, nmi.c; analysis/gap-plan.md H4)
-answer pitfalls.md R3 and analysis/possibilities.md section 5 questions 7 and 8 on the real Quadra; in qemu they
-check the function only.
+`HWProbe PDMA`, `HWProbe EASC` and `HWProbe NMI` (bench/hwprobe/pdma.c, easc.c, nmi.c)
+measure the pseudo-DMA port, the EASC and the level 7 interrupt on the real Quadra; in qemu they check the function
+only.
 
 PDMA: macscsi.device moves the blocks of a READ or WRITE whose `scsi_Length` is exactly the blocks named by
 blind transfer through the pseudo-DMA port (cart/scsi.c blind_cdb, esp_blind: long moves for a long-aligned
@@ -187,9 +186,9 @@ READ(10) with `scsi_Length` 2 bytes longer reads the same blocks without the por
 reads with the polled one over SIZE KB spread across the drive, writes patterns to the scratch area with
 `WRITE` (the only blocks a HWProbe write test writes), and sends commands past the last block, which the target
 ends before the data phase. Its last line counts the bus errors in the port loops during the set that the fix-up
-table resumed (diag.h D_FIX_TEA; cart.S fix_tab, chip.c fix_fault: P2): a target pausing inside a 512-byte block
-longer than the port waits. A data phase that ends inside a 512-byte block (pitfalls.md H1) is not something a
-BlueSCSI target can be made to do: firmware v2026.08.17 sends data in whole
+table resumed (diag.h D_FIX_TEA; cart.S fix_tab, chip.c fix_fault): a target pausing inside a 512-byte block
+longer than the port waits. A BlueSCSI target cannot be made to end a data phase inside a 512-byte
+block: firmware v2026.08.17 sends data in whole
 sectors (src/BlueSCSI_disk.cpp diskDataIn_callback: "Macintosh SCSI driver can get confused if pauses occur in
 middle of a sector"), rejects a READ past the end before the data phase, and ends a READ inside its data phase only
 on an SD card read failure, at a multiple of 32 KB (start_dataInTransfer, half of its 64 KB buffer). Its
@@ -205,7 +204,7 @@ lines 704-735: scale A `$7F`/`$00`, B `$00`/`$7F`, interrupt control 1 = masked,
 0 then `$80` around the increment `$812F`). Each step runs at IPL 5 under Forbid with the extension's mixer held
 and puts back what it found. Rate: FIFO B refilled by 256 bytes whenever `$804` bit 2 shows it less than half
 full; bytes a second between the first and the last refill, and the read pointer's movement; the line also gives
-44100 x increment / 65536, the inference to be confirmed (BN7: does `$FFFF` take a 44.1 kHz feed). Pan: six steps
+44100 x increment / 65536, the inference to be confirmed (whether `$FFFF` takes a 44.1 kHz feed). Pan: six steps
 of 1 s, a tone on FIFO A with A's scales left only, right only, both full, both `$40`, then on FIFO B left only
 and right only; the listener notes where each step sounds. Record (`$80A` bit 0, bit 1 = 22 kHz): A's write
 pointer over the first 40 ms after a clear (1024 samples last 46 ms at 22 kHz), the status bits per 1 ms, 512
@@ -215,7 +214,7 @@ bytes a second whatever the increment (single steps vary with the host audio tim
 registers as written (the pointers do not move: "did not move"), has no record path.
 
 NMI: the set reads the Amiga table's address from the extension (diag.h D_VBR_AMIGA: address 0, or the table a
-program moved VBR to, e.g. 68040.library), puts a handler into slot 31 (level 7 autovector) that counts its
+program moved VBR to, for example 68040.library), puts a handler into slot 31 (level 7 autovector) that counts its
 entries and adds the VIA1 timer 2 time between entries that followed each other without a pass of the main
 loop, and puts the previous value back at the end. Window 1 asks for the interrupt button, window 2 for
 Command-Power (n seconds each, 15). Per window: entries, the extension's own level 7 count (CART "Unexpected
@@ -371,8 +370,8 @@ earlier MMU fault for later bus errors, which the ROM's slot probing then misrea
 ### Coherency and FPU sets
 
 `HWProbe COHERENCY` and `HWProbe FPU` (bench/hwprobe/coher.c, fpu.c, rt.S coh_code, coh_loop, fpu_frames,
-fl_count, fl_skip; analysis/gap-plan.md H3) answer pitfalls.md R1 and R4 on the real Quadra and decide the cache
-policy (pitfalls.md 4.1, the "Cache policy (P3 decision)" row); in qemu, which has no cache model and computes
+fl_count, fl_skip) measure cache coherency and the FPU instructions an MC68040 leaves to software on the real
+Quadra, as the basis of the cache policy; in qemu, which has no cache model and computes
 every FPU instruction in softfloat, they check the function only.
 
 COHERENCY: each case runs in supervisor mode at IPL 7 on a block of chip and one of fast memory, with the page's
@@ -421,8 +420,8 @@ slot 11 `$0025D808`).
 
 ## Hardware test
 
-A Mac hardware tester that needs neither AmigaOS nor the Kickstart extension: hwtest/, held D at the
-Mac startup. mkimage.py puts its image (hwtest/mkimg.py: header, code, relocations) after the payload
+A Mac hardware tester that needs neither AmigaOS nor the Kickstart extension: hwtest/, started with D held
+at the Mac startup. mkimage.py puts its image (hwtest/mkimg.py: header, code, relocations) after the payload
 in the AOS31_Payload partition; stage 2 reads it from there only when it is asked for, relocates it in
 its payload buffer and calls it (hwctx.h), so stage 1, the cartridge and normal starts do not grow.
 
@@ -467,7 +466,7 @@ chip, parameter RAM, video modes and patterns, CPU, FPU, MMU walk and RAM tests 
 ## Status overlay
 
 Command-Control-O in AmigaOS (cart/adb.c; the O press and its release do not reach the keyboard) switches a line of
-the cartridge's own counters on and off over the chipset display (analysis/gap-plan.md AN5; cart/vecs.c ovl_draw),
+the cartridge's own counters on and off over the chipset display (cart/vecs.c ovl_draw),
 in every build, off at each start; the console says "[vecs] status overlay on" or "off". It is the bottom 10 rows
 of the Mac screen: while it is shown the renderer and its scrolling moves write only the rows above them, so the
 display lines there are not shown, and switching it on or off fills the screen with the background and draws the
