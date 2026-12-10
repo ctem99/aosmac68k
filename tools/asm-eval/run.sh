@@ -3,9 +3,10 @@
 # hunks with Commodore's hx68 objects that ship in the 3.1 tree.
 # usage: run.sh <workdir> <outname> [assembler options...]
 #   <workdir>/src must hold copies of v40_src/kickstart/exec/*.asm *.i *.o (never assemble in resources/)
-# Requires the venv /Volumes/osport/common/venv (amitools[vamos]) and the vasm OS3 build.
+# Requires the venv /Volumes/osport/common/venv (venv-arm64 on arm64 hosts; amitools[vamos]) and the vasm OS3 build.
 W=$1; OUT=$2; shift 2
 VENV=/Volumes/osport/common/venv
+[ "$(uname -m)" = arm64 ] && VENV=$VENV-arm64   # this host's amitools
 VASM=/Volumes/osport/resources/tools/amiga/vasm/vasmm68k_mot_os3
 INC=/Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1/v40/include
 mkdir -p "$W/$OUT"; cd "$W/src" || exit 1

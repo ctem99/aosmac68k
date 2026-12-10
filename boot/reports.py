@@ -16,14 +16,15 @@ usage: python3 -I reports.py <image> [--list] [--show NAME] [--crash] [--dump NA
                  needs no report table
 Exit status: 0, or 2 when the image has no report table (--probe: no S:Probe).
 """
-import os, re, shutil, struct, subprocess, sys, tempfile
+import os, platform, re, shutil, struct, subprocess, sys, tempfile
 
 B = 512
 KINDS = {1: 'Mac profile (level 1)', 2: 'Mac profile dump (level 1)', 3: 'crash report (level 2)',
          4: 'crash dump (level 2)', 5: 'diagnostics (level 2)', 6: 'diagnostics dump (level 2)',
          7: 'snapshot (level 3)', 8: 'full check (Mac part, AmigaOS part)', 9: 'hardware test'}
 STATUS = ('PASS  ', 'FAIL  ', 'CHECK ')
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 
 
 def table(img):

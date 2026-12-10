@@ -3,6 +3,7 @@
 # usage: run_hybrid.sh <workdir> <outname> [prefix-line]
 W=$1; OUT=$2; PFX=$3
 VENV=/Volumes/osport/common/venv
+[ "$(uname -m)" = arm64 ] && VENV=$VENV-arm64   # this host's amitools
 INC=/Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1/v40/include
 D=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$W/$OUT"

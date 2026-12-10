@@ -3,11 +3,11 @@ window (-display cocoa), the two SCC channels in log files, a monitor socket kep
 every 0.3 s (the cocoa window only runs the guest at full speed while it gets events), screendumps
 (PPM, parsed here), mouse/key input through the monitor, serial log waiting/parsing and stopping.
 Stdlib only (runs under python3 -I)."""
-import os, re, shutil, socket, subprocess, tempfile, threading, time
+import os, platform, re, shutil, socket, subprocess, tempfile, threading, time
 
-# the project's qemu (tests/build_qemu.sh: qemu 11.1.2 with the patches of tests/) when it is built;
-# the QEMU environment variable overrides it
-AOS_QEMU = '/Volumes/osport/common/qemu-aos/bin/qemu-system-m68k'
+# the project's qemu (tests/build_qemu.sh: qemu 11.1.2 with the patches of tests/), one build per host
+# architecture, when it is built; the QEMU environment variable overrides it
+AOS_QEMU = '/Volumes/osport/common/qemu-aos%s/bin/qemu-system-m68k' % ('-arm64' if platform.machine() == 'arm64' else '')
 QEMU = os.environ.get('QEMU') or (AOS_QEMU if os.path.exists(AOS_QEMU) else 'qemu-system-m68k')
 MAC_ROM = os.environ.get('MAC_ROM', '/Volumes/osport/resources/dumps/oldworldmac/1MB ROMs/'
                          '1993-02 - F1ACAD13 - Quadra, Centris 610,650,800.ROM')

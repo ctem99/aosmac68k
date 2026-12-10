@@ -13,11 +13,12 @@ installed for the same reason).
 Usage: python3 -I install.py work/test.hdf   (needs ../out/p96/Mac.card: make -C p96; MAC_CARD = another
 Mac.card, e.g. ../out/release/p96/Mac.card)
 P96_INSTALL = the Picasso96Install drawer of the Picasso96 2.0 archive."""
-import os, re, struct, subprocess, sys, tempfile
+import os, platform, re, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 P96 = os.environ.get('P96_INSTALL', '/Volumes/osport/resources/soft/amigaos/m68k/Picasso96-2.0/Picasso96Install')
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 
 # InstallPicasso96 P_InstallCard (new install): the shipped icon plus these tooltypes; SettingsFile is left
 # out since no settings file is used

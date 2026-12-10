@@ -27,10 +27,11 @@ Options:
                  (dhcp-net, ping -c 3 <host of URL>, httpget URL) on SER: (serial port A), e.g.
                  --test http://10.0.2.2:8000/aos-net-test.txt
 Usage: python3 -I net/install.py work/test.hdf --id 4   (needs ../out/net/*: make net)"""
-import os, re, subprocess, sys, tempfile
+import os, platform, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 LHA = os.environ.get('LHA', 'lha')
 MARK_B, MARK_E = ';BEGIN aosmac68k-net', ';END aosmac68k-net'
 

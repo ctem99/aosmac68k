@@ -12,8 +12,8 @@ usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--
                  patches, gcc, Kickstart and Mac ROM checksums, 68040.library, Picasso96, WHDLoad); without
                  it such a run stops before the build (exit 2)
   --retries N    runs of a failed test repeated (default 1); the detail column names the run and
-                 the first failure. A failed rom test whose serial log has no stage 2 line is reported
-                 as START (the Mac ROM did not start the boot image; release builds print nothing and
+                 the first failure. A failed rom test whose serial logs (A.log, B.log) have no stage 2 line is
+                 reported as START (the Mac ROM did not start the boot image; release builds print nothing and
                  stay FAIL), counted apart from the failures and in the exit status
 Output: out/tests/<test>/ (A.log, B.log, screenshots, cmdline.txt, qemu.txt), out/tests/summary.txt (the
 pinned items first, also in out/tests/pins.txt).
@@ -127,7 +127,7 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              drawer, trapped writes per second, write forms (FORCE; all right), reads on VBR 0); every value within 15 % of tests/ref/speed.txt (--update-refs stores this
              run's); out/tests/speed/sites.txt: the trapped writes' sites (tests/sites.py)
 """
-import argparse, random, re, unicodedata, zlib, gzip, os, shutil, socket, struct, subprocess, sys, threading, time
+import argparse, random, re, unicodedata, zlib, gzip, os, platform, shutil, socket, struct, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOOT = os.path.dirname(HERE)
@@ -139,7 +139,9 @@ import sites as SITES
 OUT = os.path.join(BOOT, 'out')
 TOUT = os.path.join(OUT, 'tests')
 REF = os.path.join(HERE, 'ref')
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+CFG_VERSION = int(re.search(r'#define CFG_VERSION (\d+)', open(os.path.join(BOOT, 'bootcfg.h')).read()).group(1))
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 PY = [sys.executable, '-I']
 BAD = r'\[alert\]|\[exc\]|\[istack\]'      # [istack]: cart/vbr.c istack_check (an overflow, an ISTACKM slot in use)
 
@@ -776,15 +778,15 @@ def t_midi(args, d):
         no_bad(q)
     with open(img, 'rb') as f:
         f.seek(sblk * 512); b = struct.unpack('>128I', f.read(512))
-    check(b[0] == 0x414F5343 and b[1] == 5 and (b[9] >> 16) & 0x1F == 0x0A and not (b[48] & 0x1000) and (b[48] & 0x2000),
-          'Not saved: version 5 block with MIDI Clock 1 MHz (version %d, [9] %08x, mask %08x)' % (b[1], b[9], b[48]))
+    check(b[0] == 0x414F5343 and b[1] == CFG_VERSION and (b[9] >> 16) & 0x1F == 0x0A and not (b[48] & 0x1000) and (b[48] & 0x2000),
+          'Not saved: version %d block with MIDI Clock 1 MHz (version %d, [9] %08x, mask %08x)' % (CFG_VERSION, b[1], b[9], b[48]))
     with Q.Qemu('midi-restart', os.path.join(d, 'restart'), scsi(0, img) + scsi(1, hdf)) as q:
         m = q.wait_log(r'\[s2\] automatic settings ([0-9a-f]{8})', 60)
         m2 = q.wait_log(r'serial \[48\] ([0-9a-f]{8})', 30)
         check(m and m2 and not int(m.group(1), 16) & 0x1000 and int(m2.group(1), 16) & 0x1F0000 == 0x0A0000,
               'Not handed over: saved MIDI Clock (%s, %s)' % (m.group(0) if m else '-', m2.group(0) if m2 else '-'))
     os.remove(img)
-    return '%d checks at 31250 passed; MIDI Clock saved (version 5) and handed over at the next Mac startup' % len(passes)
+    return '%d checks at 31250 passed; MIDI Clock saved (version %d) and handed over at the next Mac startup' % (len(passes), CFG_VERSION)
 
 
 def t_paulaser(args, d):
@@ -1900,16 +1902,39 @@ def hfs_image(path, mb, label, files=()):
     sh(['humount'], env=env)
 
 
-def fsck_hfs(img):
-    """macOS fsck_hfs on a raw volume image, attached without mounting"""
+def fsck_run(img):
+    """macOS fsck_hfs -fn on a raw volume image, attached without mounting: the finished process"""
     out = sh(['hdiutil', 'attach', '-nomount', '-imagekey', 'diskimage-class=CRawDiskImage', img])
-    dev = out.split()[0]
+    m = re.search(r'^(/dev/disk\d+)', out, re.M)     # macOS 27's hdiutil puts a deprecation warning first
+    check(m, 'Not attached: %s (hdiutil: %s)' % (os.path.basename(img), out.strip()[-300:]))
+    dev = m.group(1)
     try:
-        r = subprocess.run(['/sbin/fsck_hfs', '-fn', dev], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return subprocess.run(['/sbin/fsck_hfs', '-fn', dev], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     finally:
         subprocess.run(['hdiutil', 'detach', dev], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def fsck_hfs(img):
+    """fsck_hfs on an HFS volume image: "clean", or a note when the host's fsck_hfs cannot check HFS volumes.
+    macOS 27.0.1's (hfs-751) dies by a signal on every HFS volume with a file in it, one made by hfsutils
+    alone included (SIGTRAP; its x86_64 code under Rosetta SIGILL), while HFS+ volumes and an empty HFS
+    volume check clean (2026-12-10). When it dies, a control volume of one file made by hfsutils is checked:
+    dying there too, fsck_hfs is not used and the note says so; the other checks of the test stay"""
+    r = fsck_run(img)
+    if r.returncode < 0:
+        ctl, one = img + '.control', img + '.file'
+        with open(one, 'wb') as f: f.write(b'control\n' * 64)
+        try:
+            hfs_image(ctl, 2, 'Control', [(one, ':file')])
+            c = fsck_run(ctl)
+        finally:
+            for p in (ctl, one):
+                if os.path.exists(p): os.remove(p)
+        check(c.returncode < 0, 'Not checked: fsck_hfs died by signal %d on %s, not on a control volume' % (-r.returncode, os.path.basename(img)))
+        return 'fsck_hfs not used (it dies by signal %d on any HFS volume with a file on this host, a control volume too)' % -c.returncode
     check('appears to be OK' in r.stdout, 'Not clean: %s (fsck_hfs: %s)' % (os.path.basename(img), ' / '.join(
         l.strip() for l in r.stdout.split('\n') if l.strip() and not l.startswith('**'))[:300]))
+    return 'fsck_hfs clean'
 
 
 def t_cdfs(args, d):
@@ -1980,7 +2005,7 @@ def t_macvol(args, d):
         if k == 'List': w[5] = 'a comment'
         if k == 'Sort': w[5] = 'TEXT/ttxt'
         check(tuple(w) == v, 'Not equal after Copy CLONE to the HFS volume and back: %s (%s, %s)' % (k, tuple(w), v))
-    fsck_hfs(hfs)
+    fsck = fsck_hfs(hfs)
     env = dict(os.environ, HOME=d)
     vol = sh(['hmount', hfs], env=env)
     ls = sh(['hls', '-l', ':cmd:C'], env=env)
@@ -1989,9 +2014,9 @@ def t_macvol(args, d):
     m = re.search(r'TEXT/ttxt\s+(\d+)\s+(\d+).* Sort', ls)
     check(m, 'Not set: type and creator of C/Sort (%s)' % ls[:200])
     check(int(m.group(1)) == c['Dir'][2] and int(m.group(2)) == c['Sort'][2], 'Not written: the resource fork of C/Sort as Sort.rsrc (%s bytes)' % m.group(1))
-    out = sh([os.path.join(OUT, 'macfs', 'fstool'), hfs, 'check', 'stress'])
+    out = sh([os.path.join(OUT, 'macfs', 'host-' + platform.machine(), 'fstool'), hfs, 'check', 'stress'])
     check('all equal' in out, 'Not equal: the stress manifest read back on the host (%s)' % out.strip()[-200:])
-    return 'HFS+ read with equal checksums and resource fork; HFS: Copy CLONE both ways equal, notification, resource fork, Relabel, %s random operations (%s files), fsck_hfs clean' % (st.group(1), st.group(2))
+    return 'HFS+ read with equal checksums and resource fork; HFS: Copy CLONE both ways equal, notification, resource fork, Relabel, %s random operations (%s files), %s' % (st.group(1), st.group(2), fsck)
 
 
 VENV_PY = os.path.join(os.path.dirname(XDF), 'python')
@@ -2422,11 +2447,17 @@ def main():
     results, lock = {}, threading.Lock()
 
     def stage2_seen(d):
-        """a "[s2]" line in the run's serial log: the Mac ROM started the boot image"""
-        try:
-            with open(os.path.join(d, 'A.log'), encoding='latin-1') as f: return '[s2]' in f.read()
-        except OSError:
-            return False
+        """a "[s2]" line in a serial log of the test (A.log or B.log, in d or a run's subfolder; tests that
+        use port A for a host program have stage 2 in B.log only): the Mac ROM started the boot image; a test
+        that stopped before qemu wrote any serial log is a failure too, not a start problem"""
+        logs = [os.path.join(r, n) for r, _, fs in os.walk(d) for n in fs if n in ('A.log', 'B.log')]
+        for p in logs:
+            try:
+                with open(p, encoding='latin-1') as f:
+                    if '[s2]' in f.read(): return True
+            except OSError:
+                pass
+        return not logs
     sem = threading.Semaphore(max(1, args.j))
 
     def run(name, path, fn):

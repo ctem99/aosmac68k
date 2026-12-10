@@ -21,10 +21,11 @@ Options:
   --test              test image: startslip runs at boot (its messages and the interface into SYS:slip-start.txt),
                       then ping -c 3 <peer> into SYS:slip-ping.txt
 Usage: python3 -I net/slip_install.py work/test.hdf --local 10.0.2.15 --peer 10.0.2.2"""
-import argparse, os, re, shutil, subprocess, sys, tempfile
+import argparse, os, platform, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 LHA = os.environ.get('LHA', 'lha')
 AMINET = '/Volumes/osport/resources/soft/amigaos/m68k/aminet/'
 MARK_B, MARK_E = ';BEGIN slip', ';END slip'

@@ -22,11 +22,12 @@ are mounted at boot (Activate = 1) and stay empty until an image is inserted:
   MountHDF UNIT 8 HDF Work:Images/partition.hdf
   MountDiskImage DRIVE IDF0: EJECT
 Usage: python3 -I install.py work/test.hdf   (DISKIMAGE_TBZ = the Aminet archive)"""
-import os, shutil, subprocess, sys, tarfile, tempfile
+import os, platform, shutil, subprocess, sys, tarfile, tempfile
 
 TBZ = os.environ.get('DISKIMAGE_TBZ', '/Volumes/osport/resources/soft/amigaos/m68k/aminet/diskimage.m68k-aos.tar.bz2')
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
-ICONTOOL = os.environ.get('ICONTOOL', '/Volumes/osport/common/venv/bin/icontool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
+ICONTOOL = os.environ.get('ICONTOOL', VENV + '/bin/icontool')
 
 IDF0 = [('Device', 'diskimage.device'), ('Unit', '0'), ('Flags', '0'), ('Surfaces', '2'), ('BlocksPerTrack', '11'),
         ('Reserved', '2'), ('Mask', '0x7ffffffc'), ('MaxTransfer', '0x00200000'), ('Interleave', '0'),

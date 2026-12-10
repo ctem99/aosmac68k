@@ -6,9 +6,10 @@ the first CD-ROM drive (macscsi.device unit 7, mounted as CD0: by cdfs/install.p
   C:cdtest                   out/cdtest (cd.device check on the serial console)
 LIBS:lowlevel.library and LIBS:nonvolatile.library come with Workbench 3.1; their presence is reported.
 Usage: python3 -I cd32/install.py work/wb.hdf"""
-import os, subprocess, sys
+import os, platform, subprocess, sys
 
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'out')
 FILES = (('cd32/cd.device', 'DEVS/cd.device'), ('cd32/freeanim.library', 'LIBS/freeanim.library'), ('cdtest', 'C/cdtest'))
 

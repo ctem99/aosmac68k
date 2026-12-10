@@ -7,11 +7,12 @@ camd.library loads every driver in DEVS:Midi when it is first opened. Programs t
 clusters macmidi.out.<n> and macmidi.in.<n> (ports: amiga/macmidi.c). The interface needs a MIDI Clock
 for its serial port (Early Startup Control ▸ Serial Options).
 Usage: python3 -I amiga/midi_install.py work/test.hdf   (CAMD_LHA = the Aminet archive)"""
-import argparse, os, shutil, subprocess, sys, tempfile
+import argparse, os, platform, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AMINET = '/Volumes/osport/resources/soft/amigaos/m68k/aminet/'
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 LHA = os.environ.get('LHA', 'lha')
 
 def xdf(hdf, *a, check=True):

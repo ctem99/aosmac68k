@@ -9,9 +9,10 @@ configuration files on a volume image (xdftool), for a release image without wor
 The commands are left as they are. A file missing on the volume is skipped. After this, net/install.py no
 longer finds its block in S:User-Startup, so it is to be run on the volume before this script, not after.
 Usage: python3 -I amiga/release_strip.py work/test.hdf"""
-import os, subprocess, sys, tempfile
+import os, platform, subprocess, sys, tempfile
 
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 MARKS = (';BEGIN aosmac68k-net', ';END aosmac68k-net')
 
 

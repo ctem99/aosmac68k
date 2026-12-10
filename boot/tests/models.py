@@ -36,7 +36,7 @@ OUT = os.path.join(BOOT, 'out', 'models')
 IMG = os.path.join(BOOT, 'out', 'HD00_512.hda')
 DB = os.path.join(ROOT, 'analysis', 'machines-db')
 ROMDIR = os.environ.get('MAC_ROMS', '/Volumes/osport/resources/dumps/oldworldmac')
-MAME = os.environ.get('MAME', '/usr/local/bin/mame')
+MAME = os.environ.get('MAME') or shutil.which('mame') or 'mame'
 MAME_ROMPATH = os.environ.get('MAME_ROMPATH', '/Volumes/osport/temp/machines-work/mame/roms_nm')
 LUA = os.path.join(HERE, 'models_mame.lua')
 

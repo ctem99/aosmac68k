@@ -16,9 +16,10 @@ Icon layout: workbench/workbench.h DiskObject (78 bytes), OldDrawerData (56 byte
 gadget images, default tool, tool types, tool window, DrawerData2 (revision 1 drawers), then
 anything else (NewIcon/GlowIcon data) kept as it is.
 Usage: python3 -I whdload.py work/games.hdf"""
-import os, struct, subprocess, sys, tempfile
+import os, platform, struct, subprocess, sys, tempfile
 
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 PREFS = 'S/WHDLoad.prefs'
 TOOLTYPES = ('NoMMU', 'NoVBRMove')
 

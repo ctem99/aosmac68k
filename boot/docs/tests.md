@@ -13,7 +13,7 @@ bench command. Index: ../README.md.
 
 ### Test volume
 
-Built in a scratch folder <d> (DESIGN.md D6; xdftool and python from /Volumes/osport/common/venv/bin):
+Built in a scratch folder <d> (DESIGN.md D6; xdftool and python from /Volumes/osport/common/venv/bin, venv-arm64/bin on arm64 hosts):
 
     mkdir -p <d>/adfs   # amiga-wb31_{install,workbench,extras,storage,locale,fonts}.adf: links to the [!] ADFs of
                         # resources/os/install/amigaos/Workbench3.1, Workbench v3.1 rev 40.42 (1994)(Commodore)(M10)
@@ -35,7 +35,7 @@ are in tests/pins.py; a pin is changed there in the same commit as the reference
 
 | Item | Pinned | Checked |
 |---|---|---|
-| qemu | 11.1.2 with the 9 patches of tests/build_qemu.sh | the binary tests/qemu.py runs is /Volumes/osport/common/qemu-aos/bin/qemu-system-m68k (QEMU set to another: BAD); its version line; BUILD.txt beside it names the script's tarball sha256, its patch list in order with the sha256 of each patch file of this checkout, and the binary's sha256 |
+| qemu | 11.1.2 with the 9 patches of tests/build_qemu.sh | the binary tests/qemu.py runs is /Volumes/osport/common/qemu-aos/bin/qemu-system-m68k on x86_64 hosts, qemu-aos-arm64/bin/qemu-system-m68k on arm64 hosts (QEMU set to another: BAD); its version line; BUILD.txt beside it names the script's tarball sha256, its patch list in order with the sha256 of each patch file of this checkout, and the binary's sha256 |
 | gcc | m68k-elf-gcc 16.2.0 | `m68k-elf-gcc --version` |
 | Kickstart | boot/cart/ks.rom: 40.63 (ROM header), CRC32 FC24AE0D | sha256 and the ROM checksum (sum with carry $FFFFFFFF) |
 | Mac ROM | F1ACAD13, the 1 MB ROM tests/qemu.py starts (MAC_ROM) | stored checksum, the sum of the words from offset 4 |
@@ -93,7 +93,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | cdinstall | Mac ROM, CD | the install CD (mkcd.py: the test volume as Workbench 3.1 and install system) at SCSI ID 3 with an empty 512 MB disk at ID 0: Install DISK=0 SYSTEMS=1 from S:User-Startup returns 0 (on SER:); the disk alone then boots Workbench (SetSwitch on, DH0 on unit 0), no [alert]/[exc] |
 | cdgui | Mac ROM, CD | the same CD with the installer from WBStartup: its window = tests/ref/cdgui.ppm.gz; Install..., Install in the requester; the last requester = tests/ref/cdgui_done.ppm.gz; the disk alone boots Workbench |
 | cdfs | -kernel, CD | CD0: on the filesystem handler: an ISO 9660 disc with Joliet names made by hdiutil (a tree with long and accented names, a directory nine levels deep, files around the sector size) read in full by bench/fstest TREE, names and CRC-32 equal to the host's tree; a second disc and an HFS disc (hfsutils) after medium changes through the monitor; a Mac volume read and a write to it refused (error 214) without the WRITE option |
-| macvol | -kernel | an HFS+ volume made by hdiutil (Apple partition map) read with names, CRC-32 and the resource fork equal to the host's tree; an HFS volume (hfsutils) with the WRITE option: StartNotify on a file and on its directory (bench/fstest NOTIFY), Copy SYS:C ALL CLONE to it and back equal in content, dates and protection bits, Protect, Filenote (a comment; "TEXT/ttxt" sets type and creator, seen by hfsutils), Rename, a resource fork written as "Sort.rsrc", Relabel, then 600 random operations (bench/fstest STRESS) without a mismatch; on the host fsck_hfs finds the volume clean and macfs/host/fstool reads the manifest's objects back equal |
+| macvol | -kernel | an HFS+ volume made by hdiutil (Apple partition map) read with names, CRC-32 and the resource fork equal to the host's tree; an HFS volume (hfsutils) with the WRITE option: StartNotify on a file and on its directory (bench/fstest NOTIFY), Copy SYS:C ALL CLONE to it and back equal in content, dates and protection bits, Protect, Filenote (a comment; "TEXT/ttxt" sets type and creator, seen by hfsutils), Rename, a resource fork written as "Sort.rsrc", Relabel, then 600 random operations (bench/fstest STRESS) without a mismatch; on the host fsck_hfs finds the volume clean (a host whose fsck_hfs dies by a signal on a one-file control volume made by hfsutils too, as macOS 27.0.1's does on every HFS volume with a file: not used, and the result says so) and macfs/host/fstool reads the manifest's objects back equal |
 | windows | -kernel | bench/wintest: a 5-line hires bar whose DIWHIGH window ends at line $23, then a lores view in a second window (lines $2A-$121): the view fills the screen (green at the centre and the sides); past line 255: WAIT $FF07 then WAIT $FE,$DF (passed at once) and colour 1 blue, WAIT $FF,$DF then WAIT $10,$07 (line $110) and colour 1 magenta, both at the bottom of the screen; then a frame whose window stop lies below its start (DIWSTRT $2C81, DIWSTOP $2C21, DIWHIGH $0100: stop $021, start $081), open to the line's end: yellow at the centre and at x 600; then two copper gradients on colours 0 and 1 of a one-plane lores view (lines $2C-$12B, left half colour 1, right half colour 0; analysis/gap-plan.md G6, cart/vecs.c xm_build): 192 colours, every row of the Mac screen at x 160 and 480 in its line's exact colours (the frame CLUT), and 512 colours, more than the CLUT holds, every row in its line's colours through the RGB332 CLUT; each marker line is written before its list is set, so that the renderer's "[vecs] frame" line does not fall into it; no [alert]/[exc] |
 | vbr0 | -kernel | bench/vbrtest installed as C:WHDLoad: after a write into page 0 above the vectors, its MOVEC to VBR is rerouted (control register $FFF), MOVEC 0 to VBR then VBR read back gives 0 with the CPU on the cartridge's table, a TRAP #0 with its handler at $80 and the supervisor stack at $600 is taken, an A-line word reaches the handler written at $28 (passed on by cart/cart.S aline_hook), VBR set back; Workbench, no [alert]/[exc] |
 | speed | -kernel | qemu -icount shift=5,sleep=off (SPEED_ICOUNT; empty: the host clock): `HWProbe SPEED WRITE FORCE UNIT=2 ICON=52,72` from S:User-Startup; all 15 write forms right; each value of S:Probe/Speed.txt (docs/diagnostics.md "Speed set") within 15 % (SPEED_MARGIN) of tests/ref/speed.txt: a cost above, a rate below fails; a reference of another qemu build is not compared ("Pinned versions"); out/tests/speed/compare.txt holds both columns and both commits; out/tests/speed/sites.txt the site list of the writes trapped since the start (tests/sites.py) |
@@ -102,8 +102,8 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | hwtest | Mac ROM | D held: the hardware test; Hardware test.txt with 33 items passing ("FPU functions (FPSP)" among them: the F-line vector in the ROM), the tones per channel on the WAV output, a key restarts the Mac (a second stage 2 start) |
 
 qemu: the project's build, `sh tests/build_qemu.sh`: qemu 11.1.2 with the patches of tests/ (list in the
-script's header) in /Volumes/osport/common/qemu-aos/bin/qemu-system-m68k. tests/qemu.py runs it when it
-exists; the QEMU environment variable overrides it. tests/qemu-m68k-fsave.patch (test fpu): stock qemu writes an idle FSAVE frame in the
+script's header) in /Volumes/osport/common/qemu-aos/bin/qemu-system-m68k, on arm64 hosts in
+qemu-aos-arm64/bin (one build per host architecture). tests/qemu.py runs it when it exists; the QEMU environment variable overrides it. tests/qemu-m68k-fsave.patch (test fpu): stock qemu writes an idle FSAVE frame in the
 FPU reset state; exec then stores the FPU registers at every task switch of every task, and the ROM
 FastFileSystem's 512-byte coroutine stacks overflow: access faults at $FAEA60, $FAEA12 or $FAAB14 in
 the task "DH0" (8 of 18 boots with file activity; 0 of 36 with the patch).
@@ -126,7 +126,8 @@ The qemu helpers (start with -display cocoa, monitor kept busy with 'info status
 screendump and PPM comparison, pointer placement, key and mouse input, log waiting, stop) are in
 tests/qemu.py. A failed test runs once more (--retries); the failed run's
 files stay in out/tests/<test>.run1/. A Mac ROM test that still fails with no stage 2 line ("[s2]")
-in its serial log is reported as START: the Mac ROM did not start the boot image (happy Mac, or a
+in any of its serial logs (A.log and B.log, its runs' subfolders included; a test that stops before
+qemu writes one is a FAIL) is reported as START: the Mac ROM did not start the boot image (happy Mac, or a
 qemu "DOUBLE MMU FAULT" in the Mac ROM). The summary counts these apart from the failures, and the
 exit status counts both (the release test prints nothing on the serial port and stays FAIL). Every qemu
 start begins in 24-bit mode (PRAM $8A is 0), so the gate restarts the Mac once into 32-bit addressing,

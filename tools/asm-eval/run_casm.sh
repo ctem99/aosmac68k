@@ -4,6 +4,7 @@
 # usage: run_casm.sh <workdir> <outname> [extra options...]
 W=$1; OUT=$2; shift 2
 VENV=/Volumes/osport/common/venv
+[ "$(uname -m)" = arm64 ] && VENV=$VENV-arm64   # this host's amitools
 CAPE=/Volumes/osport/resources/tools/amiga/cape/CAPE2.5
 INC=/Volumes/osport/resources/os/src/amigaos/amiga-os-src-3.1/v40/include
 mkdir -p "$W/$OUT"; cd "$W/src" || exit 1

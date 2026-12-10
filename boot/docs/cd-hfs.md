@@ -151,7 +151,7 @@ files), macfs/handler.c the packet side, macfs/libc.c the C library subset the p
 - Not covered: writing HFS+; files compressed by the Mac file system (decmpfs: an empty data fork); a
   journal with pending changes is not replayed (console line); ISO 9660 files of several extents (the
   first extent), High Sierra, UDF, sessions after the first; raw 2352-byte CD images.
-- Tests: macfs/host/fstool (`make macfs-host`: out/macfs/fstool) runs the volume layer and the back ends
+- Tests: macfs/host/fstool (`make macfs-host`: out/macfs/host-<arch>/fstool, one per host architecture) runs the volume layer and the back ends
   on a disk image of the host: `fstool <image> [-o <options>] tree|cat|check|script|stress`. bench/fstest
   does the same through dos.library on the Amiga side: STRESS (random create, write, append, SetFileSize,
   rename, delete, CreateDir, SetProtection, SetComment, SetFileDate against a model in memory, every object

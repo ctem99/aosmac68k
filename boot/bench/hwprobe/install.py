@@ -5,11 +5,12 @@ the Full Check's AmigaOS part only after the Mac part of the same Mac startup, a
 otherwise; added once). The reports go to S:Probe/, which the program creates when it first writes one.
 Usage: python3 -I bench/hwprobe/install.py work/test.hdf   (needs out/hwp/HWProbe: make hwprobe)
 XDFTOOL = the amitools xdftool to use."""
-import os, subprocess, sys, tempfile
+import os, platform, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.join(HERE, '..', '..', 'out', 'hwp', 'HWProbe')
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 LINE = 'C:HWProbe VALIDATE PENDING'
 
 

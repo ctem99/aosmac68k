@@ -14,8 +14,9 @@ register instructions in exec); others are reported and left alone.
 
 usage: cape_assist.py <src_dir> <file.asm> <out.o> <include_dir> [prefix-line]
 """
-import os, re, subprocess, sys
-VAMOS = '/Volumes/osport/common/venv/bin/vamos'
+import os, platform, re, subprocess, sys
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+VAMOS = VENV + '/bin/vamos'
 CAPE = '/Volumes/osport/resources/tools/amiga/cape/CAPE2.5'
 VASM = '/Volumes/osport/resources/tools/amiga/vasm/vasmm68k_mot_os3'
 

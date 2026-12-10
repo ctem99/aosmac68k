@@ -218,7 +218,7 @@ $(SINGLE): $(O)/stage1.bin $(O)/stage2.bin $(O)/cart.bin $(O)/bootmenu.mod $(DRI
 # CD_ADFS, ClassicWB ADVSP and ClassicWB OS 3.9 from the volume images CD_ADVSP and CD_OS39 when given;
 # $(O)/Install.iso, with RELEASE=1 the trace scan up to the first ClassicWB partition. CD_WB31_PRE: the
 # pre-install image of tools/wb31_hdf_prep.py (default: analysis/evidence/wb31_hdf_install/)
-VENVPY   ?= /Volumes/osport/common/venv/bin/python
+VENVPY   ?= /Volumes/osport/common/venv$(if $(filter arm64,$(shell uname -m)),-arm64)/bin/python
 CD_ADFS  ?=
 CD_ADVSP ?=
 CD_OS39  ?=
@@ -483,7 +483,7 @@ $(O)/Install: amiga/installer.c bench/hwprobe/hwprobe.ld p96/elf2hunk.py | $(O)
 
 # Filesystem handler for Mac and CD volumes (macfs/, README.md "Filesystem handler"): out/macfs/MacFileSystem;
 # install: python3 -I cdfs/install.py <hdf>. bench/fstest: its test program (random operations, tree
-# checksums, read timing through dos.library); "make -C macfs host": the host test tool out/macfs/fstool
+# checksums, read timing through dos.library); "make -C macfs host": the host test tool out/macfs/host-<arch>/fstool
 macfs: out/fstest
 	$(MAKE) -C macfs O=$(abspath $(O))/macfs RELEASE=$(RELEASE)
 	$(SCAN) $(O)/macfs/MacFileSystem

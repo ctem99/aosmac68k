@@ -1,5 +1,5 @@
 # Filesystem handler for Mac and CD volumes (README.md "Filesystem handler"): ../out/macfs/MacFileSystem,
-# one hunk with RELOC32 (macfs.ld, p96/elf2hunk.py). "make host": ../out/macfs/fstool, the same volume layer
+# one hunk with RELOC32 (macfs.ld, p96/elf2hunk.py). "make host": ../out/macfs/host-<arch>/fstool, the same volume layer
 # and back ends on disk images of the host (tests).
 CC      = m68k-elf-gcc
 LD      = m68k-elf-ld
@@ -42,18 +42,19 @@ $(O)/MacFileSystem: $(OBJ) macfs.ld ../p96/elf2hunk.py
 	python3 -I ../net/chkops.py $(O)/macfs.elf
 	python3 -I ../p96/elf2hunk.py $(O)/macfs.elf $@ > /dev/null
 
-# host tool: cc of the host, its own C library
+# host tool: cc of the host, its own C library; objects and fstool in host-<arch>, one per host architecture
 HOSTCF = -O2 -Wall -Wno-pointer-sign -I. -Ilibhfs
-host: $(O)/fstool
-$(O)/fstool: host/fstool.c vfs.c charset.c be_hfs.c be_hfsp.c be_iso.c stress.h macfs.h $(wildcard libhfs/*.c hfsplus/*.c) | $(O)
-	mkdir -p $(O)/host
-	for f in $(LHFS); do cc $(HOSTCF) -w -c libhfs/$$f.c -o $(O)/host/lh_$$f.o || exit 1; done
-	cc $(HOSTCF) -w -Ihfsplus -DHAVE_OSBYTEORDER_H=1 '-D__KERNEL_RCSID(a,b)=' -c hfsplus/libhfs.c -o $(O)/host/hp_libhfs.o
-	cc $(HOSTCF) -w -Ihfsplus -DHAVE_OSBYTEORDER_H=1 '-D__KERNEL_RCSID(a,b)=' -c hfsplus/unicode.c -o $(O)/host/hp_unicode.o
-	for f in vfs charset be_hfs be_iso; do cc $(HOSTCF) -c $$f.c -o $(O)/host/$$f.o || exit 1; done
-	cc $(HOSTCF) -DHAVE_OSBYTEORDER_H=1 '-D__KERNEL_RCSID(a,b)=' -c be_hfsp.c -o $(O)/host/be_hfsp.o
-	cc $(HOSTCF) -c host/fstool.c -o $(O)/host/fstool.o
-	cc -o $@ $(O)/host/*.o
+H = $(O)/host-$(shell uname -m)
+host: $(H)/fstool
+$(H)/fstool: host/fstool.c vfs.c charset.c be_hfs.c be_hfsp.c be_iso.c stress.h macfs.h $(wildcard libhfs/*.c hfsplus/*.c) | $(O)
+	mkdir -p $(H)
+	for f in $(LHFS); do cc $(HOSTCF) -w -c libhfs/$$f.c -o $(H)/lh_$$f.o || exit 1; done
+	cc $(HOSTCF) -w -Ihfsplus -DHAVE_OSBYTEORDER_H=1 '-D__KERNEL_RCSID(a,b)=' -c hfsplus/libhfs.c -o $(H)/hp_libhfs.o
+	cc $(HOSTCF) -w -Ihfsplus -DHAVE_OSBYTEORDER_H=1 '-D__KERNEL_RCSID(a,b)=' -c hfsplus/unicode.c -o $(H)/hp_unicode.o
+	for f in vfs charset be_hfs be_iso; do cc $(HOSTCF) -c $$f.c -o $(H)/$$f.o || exit 1; done
+	cc $(HOSTCF) -DHAVE_OSBYTEORDER_H=1 '-D__KERNEL_RCSID(a,b)=' -c be_hfsp.c -o $(H)/be_hfsp.o
+	cc $(HOSTCF) -c host/fstool.c -o $(H)/fstool.o
+	cc -o $@ $(H)/*.o
 .PHONY: all host
 
 clean:

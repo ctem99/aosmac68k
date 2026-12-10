@@ -9,10 +9,11 @@
   Tools/Floppy, Tools/Floppy.info  Floppy as a Workbench tool with the same icon: icons selected with it
                              go into DF0:, DF1:, ...; started alone it opens a file requester for DF0:
 Usage: python3 -I install.py work/test.hdf"""
-import os, struct, subprocess, sys, tempfile
+import os, platform, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 TEMPLATE = 'System/NoFastMem.info'
 
 def tool_icon(d):

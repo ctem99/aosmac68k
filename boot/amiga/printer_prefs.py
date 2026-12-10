@@ -7,9 +7,10 @@ the driver, serial port, US letter fanfold, 66 lines, pica, 6 lpi, margins 5-75,
 PrinterUnitPrefs: the serial.device unit, 0 modem port, 1 printer port with the debug console off);
 v40 include/prefs/printertxt.h, prefs/prefhdr.h.
 Usage: python3 -I amiga/printer_prefs.py work/test.hdf --driver ImagewriterII --unit 1"""
-import argparse, os, struct, subprocess, sys, tempfile
+import argparse, os, platform, struct, subprocess, sys, tempfile
 
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
 
 def prefs(driver, serial=True, unit=0):
     def chunk(i, b): return i + struct.pack('>I', len(b)) + b + (b'\0' if len(b) & 1 else b'')

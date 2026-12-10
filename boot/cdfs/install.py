@@ -17,13 +17,14 @@ Without --write every volume is read only.
 --amicdrom: AmiCDROM 1.15 instead (Frank Munkert, Aminet disk/cdrom/AmiCDROM-1.15.lha) as L:cdrom-handler,
 for comparison: CD0 "T F ML R MI", MAC0..MAC3 "T F MI HF" (ISO 9660, Rock Ridge, HFS; read only).
 Usage: python3 -I install.py work/test.hdf"""
-import os, shutil, subprocess, sys, tempfile
+import os, platform, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AMINET = '/Volumes/osport/resources/soft/amigaos/m68k/aminet/'
 AMICDROM_LHA = os.environ.get('AMICDROM_LHA', AMINET + 'AmiCDROM-1.15.lha')
-XDF = os.environ.get('XDFTOOL', '/Volumes/osport/common/venv/bin/xdftool')
-ICONTOOL = os.environ.get('ICONTOOL', '/Volumes/osport/common/venv/bin/icontool')
+VENV = '/Volumes/osport/common/venv' + ('-arm64' if platform.machine() == 'arm64' else '')  # this host's amitools
+XDF = os.environ.get('XDFTOOL', VENV + '/bin/xdftool')
+ICONTOOL = os.environ.get('ICONTOOL', VENV + '/bin/icontool')
 HANDLER = os.path.join(os.path.dirname(HERE), 'out', 'macfs', 'MacFileSystem')
 
 def amicdrom(unit, opts):
