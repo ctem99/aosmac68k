@@ -3,7 +3,8 @@
 #
 # The public history is bugs's history filtered by git filter-repo: without the working files
 # (PLAN.md, NEXT.md, LATER.md, LANGUAGE.md, .claude/, analysis/, logs/) and without bench/q800-*,
-# whose first commit held a Kickstart image. filter-repo gives the same commits for the same input,
+# whose first commit held a Kickstart image; the Makefile's old AMIGA_PART default under /Users/<name>/
+# becomes $(HOME)/ as it is now. filter-repo gives the same commits for the same input,
 # so each run extends the previous one and the push is a fast-forward.
 #
 #   tools/publish.sh          filter and check only; prints what a push would send
@@ -16,9 +17,12 @@ work=${TMPDIR:-/tmp}/aosmac68k-publish
 rm -rf "$work"
 git clone -q --no-local --single-branch --branch bugs "$root" "$work"
 cd "$work"
-git filter-repo --quiet --force --refs bugs --invert-paths \
+git remote remove origin
+printf '%s\n' 'literal:$(HOME)/==>$(HOME)/' > "$work.replace"
+git filter-repo --quiet --force --refs bugs --replace-text "$work.replace" --invert-paths \
     --path PLAN.md --path NEXT.md --path LATER.md --path LANGUAGE.md \
     --path .claude/ --path analysis/ --path logs/ --path-glob 'bench/q800-*'
+git reflog expire --expire=now --all && git gc -q --prune=now
 
 # Check: no ROM images anywhere in the filtered history (Kickstart's and the Mac ROM's own strings).
 bad=$(git rev-list --objects bugs | git cat-file --batch-check='%(objecttype) %(objectname) %(objectsize) %(rest)' |
