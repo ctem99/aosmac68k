@@ -17,6 +17,9 @@
  * also maps is never sent; without F11, Left Amiga combinations (Left Amiga + M/N screen depth,
  * + V/B requesters) could not be typed at all. F11 is not on any Amiga keyboard.
  *
+ * Status overlay (cart/vecs.c ovl_draw): Command + Control + O toggles it (that O press and its release are
+ * consumed, as the J below).
+ *
  * Joystick layer (port 2): Command + Control + J toggles it (that J press and its release are
  * consumed; boot settings HWINFO[17] bit 9 turn it on at startup). While it is on, the keys in
  * joy_keys[] (raw ADB codes; boot settings HWINFO[19..21]) drive a joystick on Amiga port 2 and do
@@ -122,11 +125,12 @@ static void key_event(u8 code)
 	if (up) {
 		u8 o = owner[k];
 		owner[k] = 0;
-		if (o == 3) return;                                     /* the toggle's J */
+		if (o == 3) return;                                     /* the toggle's J or O */
 		if (o == 2) { int f = joy_fn(k); if (f >= 0) joy_bits &= ~(1u << f); return; }
-	} else if (k == 0x26 && cmd_down && ctrl_down) {            /* Command + Control + J */
+	} else if ((k == 0x26 || k == 0x1F) && cmd_down && ctrl_down) {   /* Command + Control + J, + O */
 		owner[k] = 3;
-		joy_set(!joy_on);
+		if (k == 0x26) joy_set(!joy_on);
+		else { ovl_on ^= 1; puts_(ovl_on ? "[vecs] status overlay on\n" : "[vecs] status overlay off\n"); }
 		return;
 	} else {
 		int f = joy_on ? joy_fn(k) : -1;

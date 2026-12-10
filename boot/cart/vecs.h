@@ -3,6 +3,9 @@ typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; 
 /* code run once per cold start: gcc optimises a cold function for size (GCC manual, "Common Function
  * Attributes", cold), which keeps the cartridge below $F4DC00 (cart/link.ld) */
 #define COLD __attribute__((cold))
+/* zeroed state behind vbr_tab's page, outside the image (cart/link.ld .hibss, $F4D000-$F4DBFF; vecs.c cart_state
+ * clears it at every start): for buffers that need not lie in the image, so that they take none of its room */
+#define HIBSS __attribute__((section(".hibss")))
 
 /* read a custom-chip cell: through the write window too, since the custom page itself traps reads
  * while a program runs on VBR 0 (chip.c custom_rmode) */
@@ -34,6 +37,7 @@ void chip_select(int set);
 enum { JOY_UP, JOY_DOWN, JOY_LEFT, JOY_RIGHT, JOY_RED, JOY_BLUE, JOY_GREEN, JOY_YELLOW, JOY_PLAY, JOY_FWD, JOY_RWD, JOY_N };
 extern u8 joy_keys[JOY_N];
 extern volatile u8 joy_on, joy_layout;
+extern volatile u8 ovl_on;          /* status overlay shown (vecs.c ovl_draw; adb.c: Command + Control + O) */
 extern volatile u32 joy_bits;
 void joy_hook(void);
 int adb_from_amiga(u8 raw);         /* adb.c: ADB key code of an Amiga raw key code, $FF none */

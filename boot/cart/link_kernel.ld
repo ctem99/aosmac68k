@@ -11,7 +11,9 @@ SECTIONS {
   crash_buf = ALIGN(blog_buf + 32768, 16);   /* link.ld */
   cia_none_page = ALIGN(crash_buf + 16448, 4096);   /* link.ld */
   vbr_tab = cia_none_page + 4096;   /* link.ld */
-  ASSERT(vbr_tab + 4096 <= 0x00F4DC00, "no room for the page at $BFF000 and vbr_tab")
+  ASSERT(vbr_tab + 4096 <= 0x00F4D000, "no room for the page at $BFF000 and vbr_tab")
+  .hibss 0x00F4D000 (NOLOAD) : { hibss = .; *(.hibss) . = ALIGN(4); hibss_end = .; }   /* link.ld */
+  ASSERT(hibss_end <= 0x00F4DC00, "no room for .hibss below the Mac ROM's vectors")
   . = 0x00F80000;
   .rom : { ks.o(.data) }
   /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }

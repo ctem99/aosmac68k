@@ -129,10 +129,13 @@ BMFLAGS = -I$(OS31SRC)/v40/include -I$(OS31SRC)/v40_src/include -fomit-frame-poi
 # the Kickstart write sites to plain custom registers that vecs.c patch_plain rewrites (analysis/gap-plan.md G4)
 $(O)/kssites.h: tests/kssites.py cart/ks.rom | $(O)
 	$(PY) tests/kssites.py --rom cart/ks.rom -o $@
+# where Kickstart's topaz 8 glyphs lie at run time: the status overlay's font (cart/vecs.c ovl_draw)
+$(O)/topaz8.h: fontgen.py cart/ks.rom | $(O)
+	$(PY) fontgen.py --where cart/ks.rom $@
 # the cartridge's objects in link order; each one's flags after $(CFLAGS) in CF (deps.mk)
 CARTOBJ = cart.o vecs.o chip.o sprite.o paula.o scsi.o adb.o vbr.o m68k.o akiko.o crash.o diagrun.o $(DEVOBJ)
 $(O)/vecs.o: CF = $(CHIPFLAGS) -I$(O)
-$(O)/vecs.o: $(O)/kssites.h
+$(O)/vecs.o: $(O)/kssites.h $(O)/topaz8.h
 $(O)/chip.o: CF = $(CHIPFLAGS)
 $(O)/crash.o $(O)/diagrun.o $(O)/romdev.o $(O)/battclock.o $(O)/fd_adf.o: CF = -Os
 $(O)/romtags.o $(O)/selftest.o $(O)/fd_drive.o $(O)/fd_td.o: CF = $(DEVFLAGS)

@@ -42,7 +42,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              no menu module is loaded on either start
   sprites    bench: bench/sprtest draws all 8 sprites (DMA and manual mode, attached pairs,
              priorities, dual playfield, AGA colour banks); every display pixel of each phase and the
-             CLXDAT values checked against bench/check_sprtest.py
+             CLXDAT values checked against bench/check_sprtest.py; the status overlay (Command-Control-O)
+             on in phases 3 and 4: its line in the bottom 10 rows read back with Kickstart's topaz 8
+             (labels, values in range), the pixels above as the model; off again in phase 4: every pixel
   shres      bench: bench/shrtest on the ECS chip set (qemu -append chipset=ecs) and on the AGA chip
              set: super-hires colour registers, sprites, border, plane limits, AGA 8 planes and 35 ns
              sprites; every pixel of the Mac screen of each phase and the CLXDAT values checked against
@@ -243,6 +245,32 @@ def screen_check(args, q, d, name, limit=0.01):
     diff = Q.compare(masked(img), masked(Q.read_ppm(tmp)))
     check(diff <= limit, 'Not matched: screen (%.2f %% of the pixels differ, limit %.2f %%)' % (100 * diff, 100 * limit))
     return 'screen %.2f %% off' % (100 * diff)
+
+
+OVL_H = 10        # cart/vecs.c OVL_H: the status overlay's rows at the bottom of the screen
+OVL_RX = re.compile(r'Lost ticks +(\d+)  Render +(\d+)/s +(\d+) us  Traps +(\d+)/s  DF([-0-3]) ([- \d]{2})  SCSI ([-0-7])$')
+
+
+def overlay_text(img):
+    """the status overlay's line (cart/vecs.c ovl_draw) read from a screen: cells of 8 x OVL_H pixels from x 8 in the
+    bottom OVL_H rows, background the colour at the row's start, each cell's rows 1-8 matched against Kickstart's
+    topaz 8 (fontgen.py glyphs) and its rows 0 and 9 blank ('?' for a cell that matches no character); the rest of
+    the rows must be background"""
+    sys.path.insert(0, BOOT)
+    import fontgen
+    font = {tuple(g): chr(0x20 + i) for i, g in reversed(list(enumerate(fontgen.glyphs(open(os.path.join(BOOT, 'cart', 'ks.rom'), 'rb').read()))))}
+    w, h, px = img
+    y0 = h - OVL_H
+    pix = lambda x, y: px[3 * (y * w + x):3 * (y * w + x) + 3]
+    bg = pix(0, y0)
+    cells = []
+    for i in range(w // 8 - 1):
+        rows = [sum(0x80 >> x for x in range(8) if pix(8 + 8 * i + x, y0 + r) != bg) for r in range(OVL_H)]
+        cells.append('?' if rows[0] or rows[9] else font.get(tuple(rows[1:9]), '?'))
+    text = ''.join(cells).rstrip(' ')
+    stray = [(x, y) for y in range(y0, h) for x in list(range(8)) + list(range(8 + 8 * len(text), w)) if pix(x, y) != bg]
+    check(not stray, 'Not background: overlay rows beside the text (first x %d y %d)' % stray[0] if stray else '')
+    return text
 
 
 def no_bad(q, start=0):
@@ -1220,7 +1248,13 @@ def t_sprites(args, d):
     sys.path.insert(0, os.path.join(BOOT, 'bench'))
     import check_sprtest as C
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'sprtest'), 'c/sprtest')], ['Run >NIL: sprtest'])
-    shots, clx = [], {}
+    shots, clx, ovl = [], {}, {}
+
+    def overlay(on):
+        """the status overlay (cart/vecs.c ovl_draw, adb.c Command + Control + O) switched on or off"""
+        n = len(q.log())
+        q.sendkey('ctrl-meta_l-o')
+        check(q.wait_log(r'\[vecs\] status overlay %s' % ('on' if on else 'off'), 10, start=n), 'Not logged: status overlay %s' % ('on' if on else 'off'))
     with Q.Qemu('sprites', d, bench_args(hdf), bios=False, console='A') as q:
         check(q.wait_log(r'\[sprtest\] start', 150), 'Not started: sprtest')
         for ph in (1, 2, 3, 4):
@@ -1229,22 +1263,37 @@ def t_sprites(args, d):
             if 'skipped' in m.group(1): continue
             time.sleep(0.5)
             p = os.path.join(d, 'phase%d.ppm' % ph)
-            q.screendump(p)
-            shots.append((ph, p))
+            img = q.screendump(p)
+            shots.append((ph, p, img[1] - OVL_H if ph in (3, 4) else None))
             clx[ph] = [int(m.group(2), 16)]
+            if ph in (3, 4): ovl[ph] = overlay_text(img)
             if ph == 1:
                 m = q.wait_log(r'\[sprtest\] phase 1 clxcon 1082 clxdat ([0-9a-f]{4})', 30)
                 check(m, 'Not printed: CLXDAT with CLXCON $1082')
                 clx[1].append(int(m.group(1), 16))
+            if ph == 2: overlay(True)          # shown for phases 3 and 4 (each held 3 s after its ready)
+            if ph == 4:
+                overlay(False)
+                time.sleep(1)
+                p = os.path.join(d, 'phase4-off.ppm')
+                q.screendump(p)
+                shots.append((4, p, None))
         check(q.wait_log(r'\[sprtest\] done', 60), 'Not completed: sprtest')
         no_bad(q)
-    for ph, p in shots:
-        bad, n = C.check(p, ph)
+    for ph, p, rows in shots:
+        bad, n = C.check(p, ph, rows)
         if bad:
-            raise Fail('Not matched: phase %d, %d of %d pixels (first x %d y %d colour %d want %s got %s)' % ((ph, len(bad), n) + bad[0][:2] + bad[0][4:]))
+            raise Fail('Not matched: %s, %d of %d pixels (first x %d y %d colour %d want %s got %s)' % ((os.path.basename(p)[:-4], len(bad), n) + bad[0][:2] + bad[0][4:]))
         want = C.expected_clx(ph)
         check(clx[ph] == want, 'Not matched: phase %d CLXDAT %s (expected %s)' % (ph, ' '.join('%04x' % v for v in clx[ph]), ' '.join('%04x' % v for v in want)))
-    return 'phases %s: every pixel and CLXDAT as expected' % ','.join(str(ph) for ph, _ in shots)
+    for ph, text in ovl.items():
+        m = OVL_RX.match(text)
+        check(m, 'Not read: status overlay line in phase %d (%r)' % (ph, text))
+        rend, us = int(m.group(2)), int(m.group(3))
+        check(40 <= rend <= 50, 'Not in range: overlay renders per second %d in phase %d (40-50)' % (rend, ph))
+        check(0 < us < 20000, 'Not in range: overlay render time %d us in phase %d' % (us, ph))
+    return '%s: every pixel (with the overlay: above it) and CLXDAT as expected; overlay %s' % (
+        ','.join(os.path.basename(p)[:-4] for ph, p, r in shots), '; '.join('phase %d "%s"' % (ph, ' '.join(t.split())) for ph, t in ovl.items()))
 
 
 def t_shres(args, d):

@@ -22,7 +22,8 @@
  *   $40000000 up     Mac I/O and video, transparent (DTT0/ITT0, DTT1/ITT1), noncachable serialized.
  *
  * The block (1 MB, one piece of physical RAM):
- *   $F00000-$F4DBFF  cartridge (link.ld: image, data copy, RAM log, crash record)
+ *   $F00000-$F4DBFF  cartridge (link.ld: image, data copy, RAM log, crash record, the pages of $BFF000 and
+ *                    vbr_tab; from $F4D000 .hibss, zeroed buffers outside the image)
  *   $F4DC00-$F4DFFF  the Mac ROM's exception vectors as stage 2 found them ($0-$3FF; stage2.S
  *                    takeover): a Mac restart from AmigaOS puts them back first (cart/bootmenu/
  *                    bootmenu.c, Full Check...)

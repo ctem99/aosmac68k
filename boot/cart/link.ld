@@ -21,9 +21,14 @@ SECTIONS {
    * page above, so one alignment serves both; vbr.c fills it at each cold start: the slots, the Line-A
    * site set and exec's handlers (vecs.h AL_SET, VBR_EXEC) */
   vbr_tab = cia_none_page + 4096;
-  ASSERT(vbr_tab + 4096 <= 0x00F4DC00, "no room for the page at $BFF000 and vbr_tab")
+  ASSERT(vbr_tab + 4096 <= 0x00F4D000, "no room for the page at $BFF000 and vbr_tab")
   /* room left: how far the end of the crash record (image, data copy, RAM log and record, in 16-byte
-   * steps) can still move before the two pages above reach $F4DC00; the build prints it (Makefile) */
+   * steps) can still move before the two pages above reach $F4DC00; the build prints it (Makefile).
+   * The pages then end at $F4D000 at the latest, a page below the Mac ROM's vectors */
   cart_room = ((0x00F4DC00 - 8192) & ~0xFFF) - (crash_buf + 16448);
+  /* $F4D000-$F4DBFF, the rest of that page: zeroed buffers that need not be in the image (vecs.h HIBSS), cleared at
+   * every start (vecs.c cart_state; stage 2 zeroes the block at the takeover) */
+  .hibss 0x00F4D000 (NOLOAD) : { hibss = .; *(.hibss) . = ALIGN(4); hibss_end = .; }
+  ASSERT(hibss_end <= 0x00F4DC00, "no room for .hibss below the Mac ROM's vectors")
   /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }
 }

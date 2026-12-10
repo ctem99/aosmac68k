@@ -1,7 +1,7 @@
-# Diagnostics: hardware probe, machine reports, Full Check, hardware test, RAM log
+# Diagnostics: hardware probe, machine reports, Full Check, hardware test, status overlay, RAM log
 
-HWProbe, the report files on the HFS partition, the Full Check, the hardware test and the RAM log of
-development builds. Index: ../README.md.
+HWProbe, the report files on the HFS partition, the Full Check, the hardware test, the status overlay and the
+RAM log of development builds. Index: ../README.md.
 
 ## Hardware probe
 
@@ -461,6 +461,35 @@ the floppy drive (register sets only: no motor, index or data), slot cards (slot
 in its format block), sound input, MMU used and modified bits, the VIA1 tick rate (about 2700 Hz), the
 custom-chip write trap's speed, Quadra 800 SCSI rates. The sound chip, the SONIC loopback, ADB, the clock
 chip, parameter RAM, video modes and patterns, CPU, FPU, MMU walk and RAM tests behave as on the Mac.
+
+## Status overlay
+
+Command-Control-O in AmigaOS (cart/adb.c; the O press and its release do not reach the keyboard) switches a line of
+the cartridge's own counters on and off over the chipset display (analysis/gap-plan.md AN5; cart/vecs.c ovl_draw),
+in every build, off at each start; the console says "[vecs] status overlay on" or "off". It is the bottom 10 rows
+of the Mac screen: while it is shown the renderer and its scrolling moves write only the rows above them, so the
+display lines there are not shown, and switching it on or off fills the screen with the background and draws the
+frame whole. Nothing is written to chip RAM. Characters of Kickstart's topaz 8, read from the ROM where `fontgen.py
+--where` found them in cart/ks.rom (out/topaz8.h; with another Kickstart image, whose TextFont lies elsewhere, the
+overlay shows nothing); background the frame's colour 0, text the colour farthest from it in brightness (black or
+white; in the 8-bit mode whose CLUT holds the Amiga palette, the palette entry farthest from entry 0). Only the
+characters that changed are drawn.
+
+    Lost ticks     0  Render 50/s  1915 us  Traps    204/s  DF- --  SCSI -
+
+| Field | Meaning | Source |
+|---|---|---|
+| Lost ticks | VIA1 timer 1 periods (200 VIA clocks, 255 us) that went by without a tick, per second: a tick that finds 400 clocks or more since the last one counts each whole period past the first | vecs.c vecs_service1, ticks_lost_c |
+| Render n/s, us | renders per second and their mean time (VIA clocks of the renders, at 1307/1024 us a clock) | vecs.c renders, rnd_clk |
+| Traps | trapped custom-chip writes per second (as HWProbe SPEED "Trapped writes per second") | chip.c wfaults_c |
+| DF | the first floppy drive whose motor runs and its cylinder | floppy/drive.c fd_lamp |
+| SCSI | the target ID of the last SCSI bus command, shown for a quarter second after it | scsi.c scsi_act |
+
+The per-second values are taken over the frames since the last window (50, a little more with Display Updates
+Every Second Frame) and scaled to a second; the first second after switching it on keeps the values of the last
+time. "-" is none. Not over an RTG display (Picasso96's screen is in front): the renderer does not run then, so on
+the Mac.card Workbench the overlay shows only when a program takes over the display (a game, a demo, WHDLoad) or
+with Picasso96 Disabled in Hardware Options (bootmenu.md).
 
 ## RAM log (development builds)
 
