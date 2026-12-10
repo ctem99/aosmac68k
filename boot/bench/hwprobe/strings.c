@@ -1976,6 +1976,8 @@ const char *const str_tab[S__COUNT] = {
 	[S_SPM_GRAD] = "lores 32 colours with a copper gradient",
 	[S_SPK_SHARE1] = "CPU share, 32 lines changed each frame, updates every frame",
 	[S_SPK_SHARE2] = "CPU share, 32 lines changed each frame, updates every second frame",
+	[S_DX_MOVE16] = "MOVE16 off (A/B)", [S_SPK_FULL_NOM16] = "full frame, MOVE16 off",
+	[S_SPI_R_FILL_NOM16] = "Mac.card fill 256 x 256, MOVE16 off", [S_SPI_R_COPY_NOM16] = "Mac.card copy 256 x 256, MOVE16 off",
 	[S_SPK_SCROLL] = "scrolling frame", [S_SPK_SCROLLX] = "scrolling frame, sideways",
 	[S_SPK_SCROLLOFF] = "scrolling frame, rows unlike a full redraw", [S_SPU_ROWS] = "rows",
 	[S_SP_RNDREUSE] = "Renderer, %s, %s: %u of %u renders reused, %u rows moved, %u rows drawn\n",
@@ -2177,6 +2179,7 @@ const unsigned short dx_label[D_COUNT] = {
 	[D_ISTACK] = S_DX_ISTACK, [D_ISTACK_DEEP] = S_DX_ISTACK_DEEP, [D_ISTACK_OVER] = S_DX_ISTACK_OVER,
 	[D_ISTACKM_REENT] = S_DX_ISTACKM_REENT,
 	[D_ALINE_N] = S_DX_ALINE_N, [D_ALINE_SITES] = S_DX_ALINE_SITES, [D_FN_ALINE] = S_DX_FN_ALINE,
+	[D_MOVE16] = S_DX_MOVE16,
 };
 
 /* custom register names by offset / 2 (hardware/custom.h) */

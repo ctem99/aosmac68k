@@ -1708,6 +1708,8 @@ enum {
 	S_SPM_GRAD,
 	/* G7: Display Updates (diag.h D_RENDER_DIV; SPEED's CPU share with the display changed each frame) */
 	S_SPK_SHARE1, S_SPK_SHARE2,
+	/* G8: MOVE16 (diag.h D_MOVE16; SPEED's lores full frame and Mac.card fill and copy again with it off) */
+	S_DX_MOVE16, S_SPK_FULL_NOM16, S_SPI_R_FILL_NOM16, S_SPI_R_COPY_NOM16,
 	S__COUNT
 };
 extern const char *const str_tab[S__COUNT];

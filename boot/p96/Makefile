@@ -22,7 +22,7 @@ $(O)/cardc.o: card.c $(O)/cardc.o.cmd
 	$(CCMD) $(DEP) -c card.c -o $@
 $(O)/Mac.card: $(O)/cards.o $(O)/cardc.o card.ld elf2hunk.py
 	$(LD) -q -T card.ld -o $(O)/card.elf $(O)/cards.o $(O)/cardc.o $$($(CC) -mcpu=68040 -print-libgcc-file-name)
-	python3 -I ../net/chkops.py $(O)/card.elf
+	python3 -I ../net/chkops.py --allow m16_lines:MOVE16,m16_fill:MOVE16 $(O)/card.elf
 	python3 -I elf2hunk.py $(O)/card.elf $@
 
 # build dependencies (../deps.mk): each compile's flag record and the headers it read

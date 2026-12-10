@@ -11,6 +11,9 @@
 #include "../autocfg.h"
 #include "diag.h"
 #include "../memmap.h"
+#define M16_DEFINE                    /* m16_lines, m16_fill defined here for the cartridge (chip.c too) */
+#define M16_SCOPE
+#include "../move16.h"
 #define MREC ((struct mm_rec *)MM_REC_ADDR)
 extern u32 mmu_mapped[];              /* chip.c */
 extern int mmu_a24;                   /* chip.c: 24-bit addressing in user mode */
@@ -1689,6 +1692,7 @@ COLD void vecs_init(void)
 	RTGINFO[11] = MREC->p96 && !mmu_a24 ? MM_P96_WIN : 0;
 	RTGINFO[12] = RTGINFO[11] ? MREC->p96 : 0;
 	RTGINFO[13] = 0; RTGINFO[14] = 0;
+	M16_OFF = 0;                          /* RTGINFO[16]: MOVE16 on (move16.h; diag.h D_MOVE16) */
 	dx_fill();
 	RTGINFO[DX_SLOT] = (u32)&dx_tab;      /* diagnostic table (diag.h) */
 	RTGINFO[0] = rtg_off ? 0 : RTG_MAGIC;   /* boot settings "P96 off": Mac.card's FindCard finds no card */
@@ -1858,15 +1862,19 @@ static __attribute__((noinline)) void row_span(u32 rr, u32 row, u32 xa, u32 xb, 
 	row_x0[rr] = (u16)xa; row_x1[rr] = (u16)xb;
 }
 static u8 ovl_dirty;                    /* the status overlay's rows were filled: drawn whole again (ovl_draw) */
-static void fill_rows(u32 y0, u32 y1, u32 v)
+static __attribute__((optimize("Os"))) void fill_rows(u32 y0, u32 y1, u32 v)
 {
-	u32 y;
+	u32 y, b = fbdepth >> 3;                          /* bytes a pixel (24 bits: 4), 0 below 8 bits */
 	if (!fb || !fbrow) return;
 	ovl_dirty = 1;
-	for (y = y0; y < y1 && y < fbh; y++) {
-		fill_span(fb + y * fbrow, 0, fbw, v);
-		if (y < MAXROWS) row_x0[y] = row_x1[y] = 0;
-	}
+	if (y1 > fbh) y1 = fbh;
+	if (b == 3) b = 4;
+	if (b == 1) v = (v & 0xFF) * 0x01010101u;          /* v as a long of whole pixels (fill_span takes its low pixel) */
+	if (b == 2) v = (v & 0xFFFF) * 0x10001u;
+	for (y = y0; y < y1; y++) if (y < MAXROWS) row_x0[y] = row_x1[y] = 0;
+	/* whole rows by MOVE16 lines (move16.h), else pixel by pixel */
+	if (y0 < y1 && b && m16_fill(fb + y0 * fbrow, v, fbw * b, y1 - y0, fbrow)) return;
+	for (y = y0; y < y1; y++) fill_span(fb + y * fbrow, 0, fbw, v);
 }
 /* rows of the Mac screen a frame of the renderer wrote (vecs_render): a full redraw puts the
  * background into the rows the frame before wrote and this one does not (a display that drops its
@@ -2558,13 +2566,15 @@ static u16 s_sfm;
  * (256 lines on 480 rows), so a scroll by one line is no whole number of rows. Needs the M bits (with the rolling
  * band a CPU write into a moved line would not show) and the records of the frame before; a new row mapping
  * (vfirst, hfirst, interlace, centring), no line kept, or bit 1 of D_RND_BAND (the A/B) makes it a full redraw. */
-/* n bytes from s to d in the frame buffer, which may overlap (a row shifted in place): MOVEM.L of 32 bytes at a time
- * (one instruction for eight longs; on the 68040 misaligned operands are allowed), from the start when d lies below s
- * or apart, else from the end */
+/* n bytes from s to d in the frame buffer, which may overlap (a row shifted in place): into the frame buffer by MOVE16
+ * lines when d and s lie a multiple of 16 bytes apart and the copy may go upward (move16.h m16_copy); else MOVEM.L of
+ * 32 bytes at a time (one instruction for eight longs; on the 68040 misaligned operands are allowed), from the start
+ * when d lies below s or apart, else from the end */
 static __attribute__((noinline)) void row_move(u32 d, u32 s, u32 n)
 {
 	register u32 a0 __asm__("a0"), a1 __asm__("a1"), d0 __asm__("d0");
 	if (d == s || !n) return;
+	if (fb && d >= fb && m16_copy(d, s, n)) return;
 	if (d < s || d >= s + n) {
 		a0 = s; a1 = d; d0 = n >> 5;
 		if (d0) __asm__ volatile("1:\tmovem.l (%%a0)+,%%d1-%%d6/%%a2-%%a3\n\tmovem.l %%d1-%%d6/%%a2-%%a3,(%%a1)\n\tlea 32(%%a1),%%a1\n\tsubq.l #1,%%d0\n\tbne.s 1b"
@@ -3366,6 +3376,10 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 				}
 				nb = 0;
 				src = (const u8 *)rgbl;
+				/* the line's output pixels made at the offset in buf that the first row's destination has in its
+				 * 16-byte line, so that row_put copies them by MOVE16 lines (move16.h; the other rows too when
+				 * fbrow is a multiple of 16) */
+#define M16_AT(buf) ((fb + (u32)r0 * fbrow + (u32)((ox + jx * xs) * bpp) - (u32)(buf)) & 15)
 				if (ham) {
 					Lh = rgbl + skip;
 					ham_line(raw, skip + w, planes == 8, lp, rgbl);
@@ -3373,7 +3387,11 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 					if (dec) dec32(Lh, w >> 1);
 					Lh += cx;
 					src = raw;                                              /* done with: ham_line read it */
-					if (r1 - r0 >= 2) nb = line_px(raw, (int)sizeof raw32, wd, xs, 0, Lh, pal);
+					if (r1 - r0 >= 2) {
+						u32 o = M16_AT(raw);
+						src = raw + o;
+						nb = line_px(raw + o, (int)sizeof raw32 - 16, wd, xs, 0, Lh, pal);
+					}
 				} else {
 					u8 *L = raw + skip;
 					if (eshr) {
@@ -3390,7 +3408,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 					Li = L + cx + jx;
 					if (r1 - r0 >= 2) {                                     /* rgbl: free outside HAM */
 						if (fbdepth == 8 && clut_direct && xs == 1) { src = Li; nb = jn; }
-						else nb = line_px((u8 *)rgbl, RGBL_N * 4, jn, xs, Li, 0, pal);
+						else { src = (const u8 *)rgbl + M16_AT(rgbl); nb = line_px((u8 *)src, RGBL_N * 4 - 16, jn, xs, Li, 0, pal); }
 					}
 				}
 				for (rr = r0; rr < r1; rr++) {
@@ -3402,6 +3420,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 					else out_line(ra, ox + jx * xs, jn, xs, Li, pal);
 					ROW_MARK(rr);
 				}
+#undef M16_AT
 			}
 			pfq = 0;                                         /* set only in the test above (pfl) */
 		}
@@ -3458,7 +3477,8 @@ static const struct dx_ent dx_vecs[] = {
 	DX_V(D_RND_MAX, rnd_max, DG_RENDER), DX_V(D_RND_COPCLK, rnd_copclk, DG_RENDER), DX_V(D_RND_LINECLK, rnd_lineclk, DG_RENDER),
 	DX_V(D_RND_BANDROWS, rnd_bandrows, DG_RENDER), DX_V(D_RND_BANDCLK, rnd_bandclk, DG_RENDER), DX_V(D_RND_SPRLINES, rnd_sprlines, DG_RENDER),
 	DX_V(D_RND_BAND, rnd_band, DG_RENDER), DX_V(D_RND_MPAGES, rnd_mpages, DG_RENDER), DX_V(D_RND_MLINES, rnd_mlines, DG_RENDER),
-	DX_V(D_RND_SCROLL, rnd_scroll, DG_RENDER), DX_V(D_RND_SCRROWS, rnd_scrrows, DG_RENDER), DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
+	DX_V(D_RND_SCROLL, rnd_scroll, DG_RENDER), DX_V(D_RND_SCRROWS, rnd_scrrows, DG_RENDER),
+	{ D_MOVE16, 4, 1, (unsigned int)&M16_OFF, 0, DG_RENDER }, DX_V(D_RENDER_DIV, render_div, DG_RENDER), DX_V(D_CLUT_MODE, clut_mode, DG_RENDER),
 	DX_V(D_CLUT_OWN, clut_own, DG_RENDER), DX_V(D_CLUT_DIRECT, clut_direct, DG_RENDER), DX_V(D_FB, fb, DG_RENDER),
 	DX_V(D_FBROW, fbrow, DG_RENDER), DX_V(D_FBW, fbw, DG_RENDER), DX_V(D_FBH, fbh, DG_RENDER), DX_V(D_FBDEPTH, fbdepth, DG_RENDER),
 	DX_V(D_COP_C2, cop_c2, DG_RENDER), DX_V(D_LASTCOP, lastcop, DG_RENDER), DX_V(D_LASTC2, lastc2, DG_RENDER),

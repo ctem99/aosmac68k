@@ -97,8 +97,10 @@ band cell set) and the CPU share lost while 32 of its lines change each frame (t
 Disable(), the VIA1 tick and the renderer, over 6 frames against the loop at IPL 7), with Display Updates every frame
 and every second frame (diag.h D_RENDER_DIV set for the measurement; analysis/gap-plan.md G7), last a lores screen with a copper gradient (a graphics.library user copper list: colour 0 every
 second line to one of 128 colours, colour 1 every fourth line to one of 64; the renderer's frame CLUT in the 8-bit
-mode, analysis/gap-plan.md G6) with its unchanged frame and parts, a redrawn row and a full frame, Mac.card
-fill, copy, scroll, planar blit, text and pixel, macscsi.device CMD_READ and CMD_WRITE of 64 KB and 512 bytes, the
+mode, analysis/gap-plan.md G6) with its unchanged frame and parts, a redrawn row and a full frame; on the lores screen
+also a full frame with the extension's MOVE16 cell set (diag.h D_MOVE16: rows copied and filled by longs instead of
+MOVE16 lines, the A/B of analysis/gap-plan.md G8), Mac.card
+fill, copy (both again with D_MOVE16 set), scroll, planar blit, text and pixel, macscsi.device CMD_READ and CMD_WRITE of 64 KB and 512 bytes, the
 Paula mixer per level, a Workbench window drag, 64 pointer moves and a drawer opening (`ICON=x,y`: the volume icon;
 the first opening, then the later ones), the trapped custom-register writes per second on the idle Workbench and in
 a window drag; the write forms: one byte, word, long, long at an odd address and MOVEM.L write into the custom page
