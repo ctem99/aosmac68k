@@ -137,6 +137,15 @@ void fd_raw_write(int u, int track, const u16 *src, u32 words, int flags)
 	dev_leave();
 }
 
+/* the status overlay's floppy field (cart/vecs.c ovl_draw): (unit + 1) << 8 | cylinder of the first drive whose motor
+ * runs, 0 for none */
+u32 fd_lamp(void)
+{
+	int u;
+	for (u = 0; u < FD_UNITS; u++) if (fd[u].present && fd[u].motor) return (u32)(u + 1) << 8 | fd[u].cyl;
+	return 0;
+}
+
 /* ---------------- lines ---------------- */
 u8 fd_pra(void)
 {

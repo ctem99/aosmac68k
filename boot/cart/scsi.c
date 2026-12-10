@@ -204,11 +204,13 @@ early:
 #define DIR_IN  1
 #define DIR_OUT 2
 #define DIR_BLIND 4
+volatile u32 scsi_act;                /* bus commands started << 3 | the last one's target ID (vecs.c ovl_draw) */
 static int esp_cmd_dir(int id, const u8 *cdb, int clen, u8 *buf, u32 len, u32 *actual, u8 *status, int dir)
 {
 	u8 st, ir;
 	u32 done = 0;
 	int i, guard = 0, blind = dir & DIR_BLIND;
+	scsi_act = ((scsi_act + 8) & ~7u) | (u32)(id & 7);
 	dir &= 3;
 	*status = 0xff;
 	EW(CMD, C_FLUSH);

@@ -471,6 +471,7 @@ static u32 t2_acc, cia_acc;
 extern void dev_tick(u32 via_clocks) __attribute__((weak));
 
 u32 rnd_clk, rnd_rows, rnd_full, rnd_max;          /* render cost counters (VIA clocks, rows written, full redraws) */
+u32 ticks_lost_c;                                   /* VIA1 timer 1 periods without a tick (the status overlay) */
 /* the render's parts (diag.h D_RND_COPCLK ...): VIA clocks of the copper run and signatures and of the line
  * loop; rows the rolling band alone drew and their VIA clocks; lines gone through for sprites alone */
 u32 rnd_copclk, rnd_lineclk, rnd_bandrows, rnd_bandclk, rnd_sprlines;
@@ -711,6 +712,7 @@ static int vecs_service1(int ipl, u32 pc, u32 fv)
 	 * clocks per line), CIA E-clock 709379 Hz (= 0.9056 VIA clocks, 59347/65536). */
 	{
 		u32 d = via_elapsed(), lines, render = 0;
+		if (d >= 400) ticks_lost_c += d / 200 - 1;      /* held off past the next period: those periods had no tick */
 		/* T2 is 16 bits (83.7 ms): deltas up to 60000 (76 ms) are real time. The old 25 ms clamp
 		 * dropped time whenever a tick was held off longer (e.g. a full redraw in the tick). */
 		if (d > 60000) d = 60000;                 /* clamp catch-up after a long stall */
@@ -1038,16 +1040,17 @@ extern void romdev_patch(void) __attribute__((weak));
 /* ColdReboot: the cartridge rebuilds its writable state on every exec cold start. The first start
  * of a Mac boot keeps a copy of its initial .data (link.ld cart_data..cart_data_end, including
  * cart.S .cartbss) at cart_copy and marks HWINFO[63]; a later start (a ColdReboot) copies it back
- * and clears .bss, so the cartridge starts as it did on the first boot. Runs before
+ * and clears .bss, so the cartridge starts as it did on the first boot; every start clears .hibss. Runs before
  * anything writes a cartridge variable. */
 #define DATA_COPY_MAGIC 0x41435044   /* 'ACPD' */
-extern u32 cart_data[], cart_data_end[], cart_bss_end[], cart_copy[];
+extern u32 cart_data[], cart_data_end[], cart_bss_end[], cart_copy[], hibss[], hibss_end[];
 static int cart_restart;              /* this start is a ColdReboot of the same Mac boot */
 static void cart_state(void)
 {
 	volatile u32 *d = cart_data, *c = cart_copy, *p;
 	u32 i, n = (u32)(cart_data_end - cart_data);
 	u8 ml, mr;
+	for (p = hibss; p < hibss_end; p++) *p = 0;      /* .hibss (vecs.h HIBSS): not in the image */
 	if (HWINFO[63] != DATA_COPY_MAGIC) {
 		for (i = 0; i < n; i++) c[i] = d[i];
 		HWINFO[63] = DATA_COPY_MAGIC;
@@ -1854,10 +1857,12 @@ static __attribute__((noinline)) void row_span(u32 rr, u32 row, u32 xa, u32 xb, 
 	if (b > xb) fill_span(row, xb > a ? xb : a, b, bg);
 	row_x0[rr] = (u16)xa; row_x1[rr] = (u16)xb;
 }
+static u8 ovl_dirty;                    /* the status overlay's rows were filled: drawn whole again (ovl_draw) */
 static void fill_rows(u32 y0, u32 y1, u32 v)
 {
 	u32 y;
 	if (!fb || !fbrow) return;
+	ovl_dirty = 1;
 	for (y = y0; y < y1 && y < fbh; y++) {
 		fill_span(fb + y * fbrow, 0, fbw, v);
 		if (y < MAXROWS) row_x0[y] = row_x1[y] = 0;
@@ -2575,18 +2580,21 @@ static __attribute__((noinline)) void row_move(u32 d, u32 s, u32 n)
 		                         : "+a"(a0), "+a"(a1), "+d"(d0) : : "d1", "d2", "d3", "d4", "d5", "d6", "a2", "a3", "memory", "cc");
 	}
 }
-/* the Mac rows [*a, *b) of field half h of line y under the mapping m (vecs_render: vfirst, hfirst, hl, oy, fields) */
+/* the Mac rows the picture may write: fbh, or the rows above the status overlay (ovl_draw) */
+static u32 rlim;
+/* the Mac rows [*a, *b) of field half h of line y under the mapping m (vecs_render: vfirst, hfirst, hl, oy, fields),
+ * below rlim */
 static __attribute__((optimize("Os"))) void line_rows(const int *m, int y, int h, int *a, int *b)
 {
 	int d = y - m[0], r0, r1, s;
 	if (m[3] >= 0) { r0 = m[3] + 2 * d; r1 = r0 + 2; }
 	else { r0 = d * (int)fbh / m[1]; r1 = (d + 1) * (int)fbh / m[1]; }
-	if (r1 > (int)fbh) r1 = (int)fbh;
+	if (r1 > (int)rlim) r1 = (int)rlim;
 	if (r0 < 0 || r1 <= r0) { *a = *b = 0; return; }
 	if (m[4] == 2) {
 		if (m[3] >= 0) { r0 += h; r1 = r0 + 1; }
 		else { s = 2 * d + h; r0 = s * (int)fbh / (2 * m[2]); r1 = (s + 1) * (int)fbh / (2 * m[2]); }
-		if (r1 > (int)fbh) r1 = (int)fbh;
+		if (r1 > (int)rlim) r1 = (int)rlim;
 	}
 	*a = r0; *b = r1 > r0 ? r1 : r0;
 }
@@ -2811,6 +2819,72 @@ static __attribute__((noinline, optimize("Os"))) void xm_line(const u32 *f, int 
 }
 static __attribute__((noinline)) void map8(u8 *p, int n, const u8 *t) { for (; n > 0; n--, p++) *p = t[*p]; }
 
+/* Status overlay (analysis/gap-plan.md AN5; adb.c: Command + Control + O): one line of text in the bottom OVL_H rows of
+ * the Mac screen, which the picture leaves to it while it is shown (rlim: the renderer and the scrolling moves write
+ * only the rows above; switching it on or off fills the screen and redraws the frame whole). Per second: VIA1 ticks
+ * lost (ticks_lost_c), renders and their mean time (rnd_clk), trapped custom-chip writes (chip.c wfaults_c, as HWProbe
+ * SPEED's "Trapped writes per second"); per render: the floppy drive whose motor runs and its cylinder
+ * (floppy/drive.c fd_lamp), the target ID of a SCSI bus command in the last quarter second (scsi.c scsi_act); "-"
+ * for none. Characters of
+ * Kickstart's topaz 8, read from the ROM where fontgen.py --where found them (none with another image); background
+ * the frame's colour 0, text the colour farthest from it (the CLUT's when it holds the Amiga palette). Only the cells
+ * whose character changed are drawn, all of them after a fill of the rows. Not over an RTG display (vecs_render
+ * returns before). */
+#include "topaz8.h"
+#define OVL_H 10
+volatile u8 ovl_on;
+static const char ovl_tpl[] = "Lost ticks #####  Render ##/s ##### us  Traps ######/s  DF# ##  SCSI #";
+static char ovl_txt[sizeof ovl_tpl];
+extern volatile u32 scsi_act;
+u32 fd_lamp(void) __attribute__((weak));
+static u32 lum(u32 c) { return ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255); }
+static __attribute__((noinline, optimize("Os"))) void ovl_draw(u32 bg, u32 bg24)
+{
+	static u32 t_fr, t_lost, t_clk, t_rn, t_wf, t_scsi, s_till, last_fg, last_bg, v[7];
+	u32 i, j, m, x, r, g, fg, fl = fd_lamp ? fd_lamp() : 0, ra = fb + rlim * fbrow;
+	char t[sizeof ovl_tpl];
+	if (*(volatile u32 *)(TOPAZ8_TF + 34) != TOPAZ8_DATA) return;      /* tf_CharData: another Kickstart image */
+	if ((x = frames_c - t_fr) >= 50) {                   /* a window of a second or a little more (none after a pause) */
+		u32 n = renders - t_rn;
+		if (x < 100) {
+			v[0] = (ticks_lost_c - t_lost) * 50 / x; v[1] = n * 50 / x; v[3] = (wfaults_c - t_wf) * 50 / x;
+			v[2] = n ? (rnd_clk - t_clk) / n * 1307 >> 10 : 0;       /* VIA clocks of 1307/1024 us */
+		}
+		t_fr = frames_c; t_lost = ticks_lost_c; t_clk = rnd_clk; t_rn = renders; t_wf = wfaults_c;
+	}
+	v[4] = fl ? (fl >> 8) - 1 : ~0u; v[5] = fl ? fl & 255 : ~0u;
+	if (scsi_act != t_scsi) { t_scsi = scsi_act; s_till = frames_c + 12; }
+	v[6] = (s32)(s_till - frames_c) > 0 ? t_scsi & 7 : ~0u;
+	/* the text: each run of '#' takes the next value, right-aligned, capped at its width; ~0 shows as dashes */
+	for (i = j = 0; (x = (u8)ovl_tpl[i]); i++) {
+		t[i] = (char)x;
+		if (x != '#') continue;
+		for (r = i, m = 1; ovl_tpl[r] == '#'; r++) m *= 10;
+		x = v[j++];
+		if (x != ~0u && x >= m) x = m - 1;
+		for (m = r; m-- > i; ) {
+			t[m] = x == ~0u ? '-' : (m == r - 1 || x) ? (char)('0' + x % 10) : ' ';
+			if (x != ~0u) x /= 10;
+		}
+		i = r - 1;
+	}
+	t[i] = 0;
+	if (clut_direct) {                                   /* pixels are CLUT indexes: the entry farthest from entry 0 */
+		u32 b = lum(clut_cur[0]), best = 0;
+		for (i = fg = 0; i < 256; i++) { x = lum(clut_cur[i]); x = x > b ? x - b : b - x; if (x > best) { best = x; fg = i; } }
+	} else fg = pix24(lum(bg24) > 383 ? 0 : 0xFFFFFF);
+	if (fg != last_fg || bg != last_bg) { last_fg = fg; last_bg = bg; ovl_dirty = 1; }
+	for (i = 0; t[i] && i < fbw / 8 - 1; i++) {
+		if (!ovl_dirty && t[i] == ovl_txt[i]) continue;
+		ovl_txt[i] = t[i];
+		for (r = 0; r < OVL_H; r++) {
+			g = r - 1 < 8 ? *(const volatile u8 *)(TOPAZ8_DATA + (r - 1) * TOPAZ8_MOD + (u8)t[i] - 32) : 0;
+			for (x = 0; x < 8; x++, g <<= 1) put_px(ra + r * fbrow, 8 + i * 8 + x, g & 0x80 ? fg : bg);
+		}
+	}
+	ovl_dirty = 0;
+}
+
 /* vecs_render is built for size (the cartridge's room); its per-pixel loops are in the functions it
  * calls, built for speed */
 __attribute__((optimize("Os"))) void vecs_render(void)
@@ -2819,7 +2893,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 	static u32 lastbg = 0xffffffff;
 	static u32 last_esig, last_gen, last_dsig, dsig, s_bg24, pal_key;
 	static int pal_valid, clut_chk;
-	static u32 raw32[MAXW / 4 + 8];         /* one line of chunky pixels (colour indexes), 32-bit aligned */
+	static u32 raw32[MAXW / 4 + 8] HIBSS;   /* one line of chunky pixels (colour indexes), 32-bit aligned */
 	static u32 pal0[256], pal[256];
 	static u16 spx[MAXSP];
 	u8 *raw = (u8 *)raw32;
@@ -2848,6 +2922,13 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		static u32 rtg_was;
 		if (RTGINFO[6]) { rtg_shadow(!rtg_was); rtg_was = 1; rec_ok = 0; return; }
 		if (rtg_was) { rtg_was = 0; last_sig = 0; lastbg = 0xffffffff; clut_valid = 0; }   /* new signature -> full redraw */
+	}
+	/* the status overlay switched on or off: the screen filled with the background (also rows the picture leaves, which
+	 * the overlay may have used) and drawn whole */
+	{
+		static u8 ovl_was;
+		if (ovl_on != ovl_was) { ovl_was = ovl_on; last_sig = 0; lastbg = 0xffffffff; }
+		rlim = ovl_on ? fbh - OVL_H : fbh;
 	}
 
 	if (!gfx_base && frames_c > 50 && (renders & 15) == 0) gfx_base = find_gfx();
@@ -3178,7 +3259,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		sp = sp && !draw;                                /* the sprites alone */
 		draw = draw || sp || band;
 		if (st) { if (draw) st = 0; else draw = 1; }     /* the exposed strip alone (Scrolling) */
-		if (rowe > (int)fbh) rowe = (int)fbh;
+		if (rowe > (int)rlim) rowe = (int)rlim;
 		out = draw && row >= 0 && rowe > row;
 		/* CLXDAT bit 0 (sprite.c spr_bplcol) from every shown line, also the lines not drawn: no plane enabled in
 		 * CLXCON, every pixel matches; else a line not drawn whose pixels were looked at before (pfk: their key and
@@ -3284,7 +3365,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 				if (nh == 2) {
 					if (oy >= 0) { r0 = row + half; r1 = r0 + 1; }
 					else { int s = 2 * ((int)y - vfirst) + half; r0 = s * (int)fbh / (2 * hl); r1 = (s + 1) * (int)fbh / (2 * hl); }
-					if (r1 > (int)fbh) r1 = (int)fbh;
+					if (r1 > (int)rlim) r1 = (int)rlim;
 				}
 				nb = 0;
 				src = (const u8 *)rgbl;
@@ -3362,6 +3443,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		rows_shown[i] = full ? rows_now[i] : rows_shown[i] | rows_now[i];
 		rows_now[i] = 0;
 	}
+	if (ovl_on) ovl_draw(bgpx, s_bg24);
 	CW(0x00E) = (u16)(spr_clx | 0x8000);             /* CLXDAT: this frame's collisions (sprite.c) */
 	(void)ys; (void)oy;
 }

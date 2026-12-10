@@ -79,6 +79,7 @@ void fd_dsklen(u16 v);                           /* DSKLEN write (custom_write, 
 void fd_prb(u8 out);                             /* CIA-B PRB output lines after a PRB/DDRB write */
 u8   fd_pra(void);                               /* CIA-A PRA bits 2-5 of the selected drives */
 void fd_reserve(int (*mapped)(u32 lo, u32 hi), void (*res)(u32 lo, u32 hi));   /* add_fast_ram */
+u32  fd_lamp(void);                             /* the status overlay: (unit + 1) << 8 | cylinder of a running motor */
 
 /* trackdisk.c: macscsi.device from a task (bootmenu, resident init) */
 struct scsireq { u8 port[34]; u16 pad; u8 io[48]; u8 geo[32]; int id; };
