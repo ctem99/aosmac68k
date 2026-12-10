@@ -15,7 +15,14 @@
  * stop V8: stop $021, start $081, lines $2C-$12B; DIWHIGH $0000 would clear stop V8 as well and leave
  * no line), as a screen wider than its display gets (its stop past $1FF). The stop is not met after
  * the start, so the window stays open to the line's end (Minimig Denise.v, WinUAE drawing.cpp
- * calchdiw): a lores view of one plane of ones, colour 1 yellow ($FF0) across the screen. Then two frames
+ * calchdiw): a lores view of one plane of ones, colour 1 yellow ($FF0) across the screen. Then a third
+ * frame for 10 s ("[wintest] wrapped sprites"): DIWSTRT $2CC1, DIWSTOP $2CA1, DIWHIGH $0100 (start $0C1,
+ * stop $0A1), the same fetch from $81: on the lines after the window's first it is open from the fetch's
+ * start to $A0 and from $C1 to the line's end, closed (colour 0) between; sprite DMA on (DMACON $8220),
+ * sprite 0 at H $B0 (inside the closed part) and sprite 1 at H $E0 (in the open part), each 16 pixels of
+ * colour 1 (register 17, red $F00) on lines $40-$4F. Sprites are clipped to the display window (HRM
+ * "Sprite Hardware", "Horizontal Position"; vecs.c vecs_render, sprite.c spr_pixels): sprite 0 is not
+ * shown, sprite 1 is. Then two frames
  * of 6 s each with a copper gradient (the renderer's frame CLUT in the 8-bit mode, analysis/gap-plan.md
  * G6; vecs.c xm_build): a lores view of lines $2C-$12B, one plane, its left half ones and its right half
  * zeros; "[wintest] gradient": colour 0 set every second line to one of 128 colours (grad0) and colour 1
@@ -115,7 +122,8 @@ __attribute__((section(".text.entry"))) int _start(void)
 	u8 *mem, *bar, *view;
 	u16 *cop, *cop2, *cop3, *cop4, *c;
 	u8 *gpl;
-	u32 size = BAR + VIEW + 1024 + VIEW + 2 * COPG, i;
+	u16 *cop5, *spr;
+	u32 size = BAR + VIEW + 1024 + VIEW + 2 * COPG, i, j;
 	gfx = open_lib(exec, "graphics.library", 39);
 	dos = open_lib(exec, "dos.library", 36);
 	if (!gfx || !dos) return 20;
@@ -157,6 +165,33 @@ __attribute__((section(".text.entry"))) int _start(void)
 	*c++ = 0x0E0; *c++ = (u16)((u32)view >> 16); *c++ = 0x0E2; *c++ = (u16)(u32)view;
 	*c++ = 0x180; *c++ = 0x0000; *c++ = 0x182; *c++ = 0x0FF0;
 	*c++ = 0xFFFF; *c++ = 0xFFFE;
+	/* the wrapped window with sprites: sprite 0 at H $B0, sprite 1 at H $E0, lines $40-$4F (SPRxPOS $40 | H >> 1,
+	 * SPRxCTL $50 << 8 | H & 1), 16 pixels of colour 1 each (SPRxDATA $FFFF, SPRxDATB 0); sprites 2-7 empty */
+	spr = c + 2 * 64;                                                       /* after the list below */
+	for (i = 0; i < 2; i++) {
+		u16 *s = spr + i * 36;
+		s[0] = (u16)(0x4000 | (i ? 0xE0 : 0xB0) >> 1); s[1] = 0x5000;
+		for (j = 0; j < 16; j++) { s[2 + 2 * j] = 0xFFFF; s[3 + 2 * j] = 0; }
+		s[34] = 0; s[35] = 0;
+	}
+	cop5 = c;
+	*c++ = 0x096; *c++ = 0x8220;
+	*c++ = 0x100; *c++ = 0x1200; *c++ = 0x102; *c++ = 0; *c++ = 0x104; *c++ = 0x0024;
+	*c++ = 0x106; *c++ = 0x0C00; *c++ = 0x10C; *c++ = 0x0011; *c++ = 0x1FC; *c++ = 0;
+	*c++ = 0x08E; *c++ = 0x2CC1; *c++ = 0x090; *c++ = 0x2CA1; *c++ = 0x1E4; *c++ = 0x0100;
+	*c++ = 0x092; *c++ = 0x0038; *c++ = 0x094; *c++ = 0x00D0; *c++ = 0x108; *c++ = 0; *c++ = 0x10A; *c++ = 0;
+	*c++ = 0x0E0; *c++ = (u16)((u32)view >> 16); *c++ = 0x0E2; *c++ = (u16)(u32)view;
+	for (i = 0; i < 8; i++) {
+		u16 *s = spr + (i < 2 ? i * 36 : 34);                               /* 2-7: sprite 0's end words, 0/0 */
+		*c++ = (u16)(0x120 + 4 * i); *c++ = (u16)((u32)s >> 16); *c++ = (u16)(0x122 + 4 * i); *c++ = (u16)(u32)s;
+	}
+	*c++ = 0x180; *c++ = 0x0000; *c++ = 0x182; *c++ = 0x0FF0; *c++ = 0x1A2; *c++ = 0x0F00;
+	*c++ = 0xFFFF; *c++ = 0xFFFE;
+	if (c > spr || (u8 *)(spr + 72) > gpl) {                                /* the list and the sprites fit */
+		free_mem(exec, mem, size); close_lib(exec, dos); close_lib(exec, gfx);
+		say("[wintest] no room for the sprites\n");
+		return 20;
+	}
 	dos_delay(dos, 10 * 50);
 	oldview = *(void **)((u8 *)gfx + 34);                                   /* gb_ActiView */
 	load_view(gfx, 0);
@@ -166,6 +201,9 @@ __attribute__((section(".text.entry"))) int _start(void)
 	dos_delay(dos, 10 * 50);
 	say("[wintest] wrapped\n");
 	CUSTL(0x080) = (u32)cop2; CUST(0x088) = 0;
+	dos_delay(dos, 10 * 50);
+	say("[wintest] wrapped sprites\n");
+	CUSTL(0x080) = (u32)cop5; CUST(0x088) = 0;
 	dos_delay(dos, 10 * 50);
 	say("[wintest] gradient\n");
 	CUSTL(0x080) = (u32)cop3; CUST(0x088) = 0;

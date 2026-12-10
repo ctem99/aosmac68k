@@ -177,13 +177,17 @@ u32 spr_sig(int m)
 
 /* The sprite pixels of one line. L: the line's playfield pixels as fetched (plane n = bit n - 1),
  * XORed with bplam (AGA BPLCON4 BPLAM; 0 for dual playfield), or 0: no plane enabled for
- * collisions and not drawn (every playfield pixel counts as 0); w pixels from L[0]; x0 = sprite
+ * collisions and not drawn (every playfield pixel counts as 0); w pixels from L[0]; [g0, g1) = the
+ * display window's closed part within them (vecs.c vecs_render: a window whose stop lies at or below
+ * its start), where no sprite pixel is shown or collides, as outside [0, w) (HRM "Sprite Hardware",
+ * "Horizontal Position": a sprite outside the display window is clipped; WinUAE drawing.cpp
+ * do_hstop_ecs/do_hstrt_ecs sprites_hidden, collisions of shown sprite pixels only); x0 = sprite
  * horizontal coordinate of L[0] in 35 ns units (DIW start x 4 + pixels cut at the left); res =
  * playfield resolution (0 lores, 1 hires, 2 super-hires); pw = sprite pixel width in 35 ns units
  * (BPLCON3 SPRES); con2..clx2 = BPLCON2, BPLCON3, BPLCON4, CLXCON, CLXCON2 of the line; dpf = dual
  * playfield; col = collisions to be computed. Writes the visible sprite pixels to px[] (position)
  * and pc[] (colour register), returns their number (at most max). */
-int spr_pixels(int m, const u8 *L, int w, int x0, int res, int pw, u16 con2, u16 con4, u16 clx, u16 clx2,
+int spr_pixels(int m, const u8 *L, int w, int g0, int g1, int x0, int res, int pw, u16 con2, u16 con4, u16 clx, u16 clx2,
                int dpf, u8 bplam, int col, u16 *px, u8 *pc, int max)
 {
 	int n, k, xmin = MAXW, xmax = -1, unit = 4 >> res, cnt = 0;
@@ -222,6 +226,7 @@ int spr_pixels(int m, const u8 *L, int w, int x0, int res, int pw, u16 con2, u16
 		int pr, pv, cl;
 		if (!v) continue;
 		sv[k] = 0;
+		if (k >= g0 && k < g1) continue;                 /* the window's closed part */
 		ap = L ? (u8)(L[k] ^ bplam) : 0;
 		if (col) {
 			c = 0;
@@ -283,8 +288,9 @@ void spr_bplcol(const u8 *L, int w, u8 bplam, u16 clx, u16 clx2, int step)
  *   Collisions: the sprites of the first half against p0 (before it is cleared).
  * L: the line's playfield pixels (0-3), cleared here as above, or 0 (not drawn, no plane enabled for
  * collisions: every playfield pixel counts as 0); w pixels (a multiple of 4) from L[0], a lores pixel
- * boundary; x0, con2, clx, col, px, pc, max as spr_pixels. Returns the number of sprite pixels. */
-int spr_ecs_shres(int m, u8 *L, int w, int x0, u16 con2, u16 clx, int col, u16 *px, u8 *pc, int max)
+ * boundary; g0, g1, x0, con2, clx, col, px, pc, max as spr_pixels (a half of a lores pixel is in the
+ * window's closed part [g0, g1) by its first pixel). Returns the number of sprite pixels. */
+int spr_ecs_shres(int m, u8 *L, int w, int g0, int g1, int x0, u16 con2, u16 clx, int col, u16 *px, u8 *pc, int max)
 {
 	int n, k, hmin = MAXW, hmax = -1, nh = w >> 1, cnt = 0, p2 = (con2 >> 3) & 7;
 	u8 colmask = (u8)(0x55 | ((clx & 0x8000) ? 0x80 : 0) | ((clx & 0x4000) ? 0x20 : 0) | ((clx & 0x2000) ? 0x08 : 0) | ((clx & 0x1000) ? 0x02 : 0));
@@ -314,6 +320,9 @@ int spr_ecs_shres(int m, u8 *L, int w, int x0, u16 con2, u16 clx, int col, u16 *
 		int j;
 		if (!(s0 | s1)) continue;
 		sv[2 * k] = sv[2 * k + 1] = 0;
+		if (4 * k >= g0 && 4 * k < g1) s0 = 0;          /* the window's closed part */
+		if (4 * k + 2 >= g0 && 4 * k + 2 < g1) s1 = 0;
+		if (!(s0 | s1)) continue;
 		for (j = 0; j < 4; j++) {
 			u8 v = (u8)(j < 2 ? s0 : s1);
 			f[j] = p ? p[j] & 3 : 0;

@@ -3149,7 +3149,7 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 				 * DIWHIGH). The window then runs from the start to the line's end (limited by the fetch below), and on
 				 * the lines after its first also from 2 up to the stop (a stop past 455: the whole line). When that
 				 * part reaches fetched pixels, the layout starts at 2 (hs) and the closed part between is shown as
-				 * colour 0 (window pixels [hg0, hg1) from hs; on the window's first line [0, hgf)). A start past 455
+				 * colour 0 without sprites (window pixels [hg0, hg1) from hs; on the window's first line [0, hgf)). A start past 455
 				 * never opens it. */
 				{
 					int hs = hstart, he = hstop;
@@ -3278,6 +3278,8 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 		if (out || sm || pfq) {
 			int eshr = res == 2 && chip_ecs && !chip_aga;     /* ECS Denise super-hires (ecs_shres_line) */
 			int rr, half, nh = ys == 2 ? 2 : 1, pw, x0, en, need, nb, bpp = fbdepth == 8 ? 1 : fbdepth == 16 ? 2 : 4;
+			/* the window's closed part [g0, g1): playfield colour 0, no sprite pixel (sprite.c spr_pixels) */
+			int g0 = hgf > 0 ? ((int)y == vstart ? 0 : hg0) : 0, g1 = hgf > 0 ? ((int)y == vstart ? hgf : hg1) : 0;
 			/* the shown pixels [jx, jx + jn) drawn, from the fetched pixels [pa, pb) after skip: the line, or the
 			 * exposed strip of a line moved sideways (Scrolling) */
 			int jx = 0, jn = wd, pa = 0, pb = w;
@@ -3345,21 +3347,16 @@ __attribute__((optimize("Os"))) void vecs_render(void)
 							raw[skip + k] ^= am;
 						}
 					}
-					if (hgf > 0) {                          /* the window's closed part: colour 0 */
-						int g0 = (int)y == vstart ? 0 : hg0, g1 = (int)y == vstart ? hgf : hg1;
-						if (g0 < 0) g0 = 0;
-						if (g1 > w) g1 = w;
-						for (k = g0; k < g1; k++) raw[skip + k] = 0;
-					}
+					for (k = g0 < 0 ? 0 : g0; k < g1 && k < w; k++) raw[skip + k] = 0;     /* the window's closed part */
 				}
 				if (eshr) {
 					/* the sprites first: they clear playfield pixels, which then count as 0 in CLXDAT
 					 * bit 0; that bit sees the first pixel of each lores pixel (sprite.c spr_ecs_shres) */
-					if (sm) nsp = spr_ecs_shres(sm, need ? raw + skip : 0, w, x0, c2, clx, half == 0, spx, spc, MAXSP);
+					if (sm) nsp = spr_ecs_shres(sm, need ? raw + skip : 0, w, g0, g1, x0, c2, clx, half == 0, spx, spc, MAXSP);
 					if (half == 0) { if (need) spr_bplcol(raw + skip, w, 0, clx, clx2, 4); else spr_clx |= 1; if (pfq && rsg) rsg->pfk[y] = pf_pk | (u32)(spr_clx & 1) << 1; }
 				} else {
 					if (half == 0) { if (need) spr_bplcol(raw + skip + pa, pb - pa, am, clx, clx2, 1); else spr_clx |= 1; if (pfq && rsg) rsg->pfk[y] = pf_pk | (u32)(spr_clx & 1) << 1; }
-					if (sm) nsp = spr_pixels(sm, need ? raw + skip : 0, w, x0, res, pw, c2, c4, clx, clx2, dpf, need ? am : 0, half == 0, spx, spc, MAXSP);
+					if (sm) nsp = spr_pixels(sm, need ? raw + skip : 0, w, g0, g1, x0, res, pw, c2, c4, clx, clx2, dpf, need ? am : 0, half == 0, spx, spc, MAXSP);
 				}
 				if (!out) break;
 				if (nh == 2) {

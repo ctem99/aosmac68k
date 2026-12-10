@@ -118,7 +118,8 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              SERPER write the program goes on (no SCC interrupt storm)
   windows    bench: bench/wintest: a DIWHIGH bar, then a view in a second window: the view fills the screen;
              copper WAITs past line 255 (VP at or below the line passed at once); a window whose stop
-             lies below its start (DIWHIGH clears stop H8) open to the line's end; copper gradients of
+             lies below its start (DIWHIGH clears stop H8) open to the line's end; a sprite in such a
+             window's closed part hidden, one in its open part shown; copper gradients of
              192 colours shown exact (frame CLUT), of 512 through RGB332
   vbr0       bench: bench/vbrtest as C:WHDLoad: MOVEC VBR rerouted, VBR 0 virtual, a trap on a page-0 stack
   cpumenu    rom: Early Startup Control, CPU Options: 68000 (AttnFlags 0, caches off, after the reboot;
@@ -1159,7 +1160,8 @@ def t_windows(args, d):
     view from line $2A): the view fills the middle of the screen (vecs.c vecs_render scales the frame by
     the span of its lines with bitplanes, not by the first window); then a frame whose window stop lies below
     its start (DIWSTRT $2C81, DIWSTOP $2C21, DIWHIGH $0100: stop $021, start $081), open to the line's end:
-    yellow across the screen; then two copper gradients on colours 0 and 1 (analysis/gap-plan.md G6, vecs.c
+    yellow across the screen; then one closed between $A1 and $C0 (DIWSTRT $2CC1, DIWSTOP $2CA1) with sprite 0 in
+    the closed part (not shown, colour 0) and sprite 1 in the open part (red); then two copper gradients on colours 0 and 1 (analysis/gap-plan.md G6, vecs.c
     xm_build): 192 colours, each row of the Mac screen in its line's exact colours (the frame CLUT), and 512
     colours, more than the CLUT holds: each row in its line's colours through the RGB332 CLUT"""
     hdf = prep_hdf(args, d, [(os.path.join(OUT, 'wintest'), 'c/wintest')], ['Run >NIL: wintest'])
@@ -1181,6 +1183,26 @@ def t_windows(args, d):
         w, h, px = q.screendump(os.path.join(d, 'windows-wrapped.ppm'))
         bad = [(x, y, rgb(x, y)) for x, y in ((320, 240), (600, 240)) if not (rgb(x, y)[0] > 180 and rgb(x, y)[1] > 180 and rgb(x, y)[2] < 80)]
         check(not bad, 'Not shown: the window whose stop lies below its start, in yellow to the right side %s' % bad)
+        # the window open from the fetch's start ($81) to $A0 and from $C1 on, closed between; sprite 0 at H $B0 in the
+        # closed part, sprite 1 at H $E0 in the open part, each shown one lores pixel right of H (lores doubled from
+        # $81: x = (H - $81) * 2 when 640 fit; lines $2C-$12B on the screen's rows)
+        check(q.wait_log(r'\[wintest\] wrapped sprites', 30), 'Not shown: wintest wrapped window with sprites')
+        time.sleep(3)
+        w, h, px = q.screendump(os.path.join(d, 'windows-wrapped-sprites.ppm'))
+        xs = 2 if w >= 640 else 1
+        hx = lambda H: (w - 320 * xs) // 2 + (H - 0x81) * xs
+        r48 = ((0x48 - 0x2C) * h // 256 + (0x49 - 0x2C) * h // 256) // 2          # line $48: the sprites' middle
+        is0 = lambda c: max(c) < 40
+        isred = lambda c: c[0] > 180 and c[1] < 80 and c[2] < 80
+        isyel = lambda c: c[0] > 180 and c[1] > 180 and c[2] < 80
+        want = [(hx(0xB9), r48, 'colour 0 (sprite 0 in the closed part)', is0),
+                (hx(0xA8), r48, 'colour 0 (the closed part)', is0),
+                (hx(0xE9), r48, 'red (sprite 1 in the open part)', isred),
+                (hx(0xD0), r48, 'yellow (the open part left of sprite 1)', isyel),
+                (hx(0x100), r48, 'yellow (the open part right of sprite 1)', isyel),
+                (hx(0xB9), (0x60 - 0x2C) * h // 256, 'colour 0 (the closed part below the sprites)', is0)]
+        bad = [(x, y, name, rgb(x, y)) for x, y, name, ok in want if not ok(rgb(x, y))]
+        check(not bad, 'Not shown: sprites clipped to the wrapped window %s' % bad)
         # lines $2C-$12B on 480 rows; the plane's left half (x < 320) shows colour 1, its right half colour 0
         c24 = lambda c: ((c >> 8 & 15) * 17, (c >> 4 & 15) * 17, (c & 15) * 17)
         q332 = lambda t: ((t[0] >> 5) * 255 // 7, (t[1] >> 5) * 255 // 7, (t[2] >> 6) * 85)
@@ -1200,7 +1222,7 @@ def t_windows(args, d):
         check(q.wait_log(r'\[wintest\] done', 30), 'Not done: wintest')
         time.sleep(2)
         no_bad(q)
-    return 'view of the second window across the screen (green at the centre); copper waits past line 255: blue from $FF, magenta from $110; stop below the start: yellow at the centre and at x 600; copper gradients: 192 colours exact, 512 through RGB332, every row'
+    return 'view of the second window across the screen (green at the centre); copper waits past line 255: blue from $FF, magenta from $110; stop below the start: yellow at the centre and at x 600; sprites in a wrapped window: the one in the closed part hidden, the one in the open part red; copper gradients: 192 colours exact, 512 through RGB332, every row'
 
 
 def t_vbr0(args, d):
