@@ -131,6 +131,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              drawer, trapped writes per second, write forms (FORCE; all right), reads on VBR 0); every value within 15 % of tests/ref/speed.txt,
              the host-dependent ones of tests/ref/speed-<arch>.txt (--update-refs stores this run's);
              out/tests/speed/sites.txt: the trapped writes' sites (tests/sites.py)
+  aros       rom: the public build's ROM, built without cart/ks.rom (make O=out/aros KSROM=rom/aros/aros-rom.bin):
+             AROS boots the test volume; its system requesters answered with Left Amiga (F11) + B; AROS's
+             Workbook against tests/ref/aros (title bar masked), no Alert or exception
 """
 import argparse, random, re, unicodedata, zlib, gzip, os, platform, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -232,7 +235,7 @@ def masked(img, top=12):
     return (w, h, bytes(w * 3 * top) + px[w * 3 * top:])
 
 
-def screen_check(args, q, d, name, limit=0.01):
+def screen_check(args, q, d, name, limit=0.01, top=12):
     img = q.screendump(os.path.join(d, name + '.ppm'))
     ref = os.path.join(REF, name + '.ppm.gz')
     if args.update_refs:
@@ -243,7 +246,7 @@ def screen_check(args, q, d, name, limit=0.01):
     with gzip.open(ref, 'rb') as f: data = f.read()
     tmp = os.path.join(d, name + '.ref.ppm')
     with open(tmp, 'wb') as f: f.write(data)
-    diff = Q.compare(masked(img), masked(Q.read_ppm(tmp)))
+    diff = Q.compare(masked(img, top), masked(Q.read_ppm(tmp), top))
     check(diff <= limit, 'Not matched: screen (%.2f %% of the pixels differ, limit %.2f %%)' % (100 * diff, 100 * limit))
     return 'screen %.2f %% off' % (100 * diff)
 
@@ -1372,6 +1375,61 @@ def t_release(args, d):
         text = (q.log('A') + q.log('B')).strip()
         check(not text, 'Not silent: serial output %r' % text[:80])
     return 'trace scan clean, no serial output, ' + note
+
+
+AROS_REQ = (102, 136, 187)     # the AROS ROM's title bar of an active window (a system requester's)
+
+
+def aros_screen(img):
+    """what the AROS ROM shows: 'req' (a system requester: a title bar of 200 or more active-window pixels in a row
+    of the screen's middle, y 120-359; requesters are centred), 'workbook' (the screen title bar white, the rest
+    below the icons grey but for the pointer: no window open) or None"""
+    w, h, px = img
+    row = lambda y: px[3 * w * y:3 * w * (y + 1)]
+    blue = bytes(AROS_REQ)
+    for y in range(120, min(h, 360), 4):
+        r = row(y)
+        if sum(1 for x in range(0, w * 3, 3) if r[x:x + 3] == blue) >= 200: return 'req'
+    grey = bytes((170, 170, 170))
+    white = sum(1 for x in range(0, w * 3, 3) if row(14)[x:x + 3] == bytes((255, 255, 255)))
+    other = sum(1 for y in range(110, h) for x in range(0, w * 3, 3) if row(y)[x:x + 3] != grey)
+    return 'workbook' if white >= w // 2 and other <= 400 else None
+
+
+def t_aros(args, d):
+    """the public build's ROM: built without cart/ks.rom (KSROM=rom/aros/aros-rom.bin, its extension image at
+    $E00000; out/aros), the test volume at SCSI ID 1: AROS runs its Startup-Sequence; each system requester on the
+    way (DF0 from AddBuffers, IPrefs's screen resets: 3 or 4) answered with Left Amiga (F11) + B, the negative gadget
+    (AROS rom/intuition/sysrequest_intern.c: LCOMMAND + IControl ic_ReqFalse); AROS's Workbook with no window,
+    screen against tests/ref/aros.ppm.gz (title bar masked: memory figures), no [alert]/[exc]"""
+    ao = os.path.join(OUT, 'aros')
+    sh(['make', '-s', '-C', BOOT, '-j8', 'O=' + ao, 'KSROM=rom/aros/aros-rom.bin', os.path.join(ao, 'HD00_512.hda')])
+    sel = open(os.path.join(ao, 'rom.sel')).read().split()
+    check(sel == ['rom/aros/aros-rom.bin', 'rom/aros/aros-ext.bin'], 'Not the AROS ROM: out/aros/rom.sel %s' % sel)
+    hdf = prep_hdf(args, d)
+    shot = os.path.join(d, 'aros_poll.ppm')
+    with Q.Qemu('aros', d, scsi(0, os.path.join(ao, 'HD00_512.hda')) + scsi(1, hdf)) as q:
+        check(q.wait_log(r"\[s2\] AROS ROM patched", 90), 'Not started: the AROS ROM (no "[s2] AROS ROM patched")')
+        check(q.wait_log(r'\[scsi\] DH0: unit 1', 60), 'Not mounted: DH0 (the test volume)')
+        answered, seen, end = 0, None, time.time() + 300
+        while time.time() < end and q.alive():
+            seen = aros_screen(q.screendump(shot))
+            if seen == 'req':
+                check(answered < 8, 'Not ending: system requesters (%d answered)' % answered)
+                q.screendump(os.path.join(d, 'req%d.ppm' % (answered + 1)))
+                q.sendkey('f11-b', 100); answered += 1     # held 300 ms: B repeated into the shell (analysis/aros-rom.md)
+                time.sleep(3)
+            elif seen == 'workbook':
+                break
+            else:
+                time.sleep(2)
+        check(seen == 'workbook', 'Not reached: AROS Workbook (%d requester(s) answered; last screen %s)' % (answered, shot))
+        time.sleep(10)
+        check(aros_screen(q.screendump(shot)) == 'workbook', 'Not kept: AROS Workbook (10 s after)')
+        no_bad(q)
+        note = screen_check(args, q, d, 'aros', top=28)
+        drops = len(re.findall(r'INTREQ bit 05 never cleared', q.log()))
+    return '%s, %d system requester(s) answered, %s, VERTB dropped %d times' % (' '.join(sel), answered, note, drops)
 
 
 def pdma_iso(d):
@@ -2520,7 +2578,8 @@ TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu'
          ('cdinstall', 'rom', t_cdinstall), ('cdgui', 'rom', t_cdgui),
          ('cdfs', 'bench', t_cdfs), ('macvol', 'bench', t_macvol),
          ('windows', 'bench', t_windows), ('vbr0', 'bench', t_vbr0), ('speed', 'bench', t_speed),
-         ('fullcheck', 'rom', t_fullcheck), ('validate', 'rom', t_validate), ('hwtest', 'rom', t_hwtest)]
+         ('fullcheck', 'rom', t_fullcheck), ('validate', 'rom', t_validate), ('hwtest', 'rom', t_hwtest),
+         ('aros', 'rom', t_aros)]
 
 
 def main():

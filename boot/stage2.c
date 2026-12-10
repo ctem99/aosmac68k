@@ -133,6 +133,83 @@ static void dec(u32 v) { char b[12]; int i = 0; do { b[i++] = (char)('0' + v % 1
 static void kv(const char *k, u32 v) { puts_(k); hex(v, 8); }
 #endif
 
+/* ---- the AROS ROM (boot/rom/aros/NOTICE.md) ----
+ * Changes to AROS's code in the payload's copy of the ROM, before the takeover copies it to $F80000: each found by its
+ * words. Each entry: the pattern's length (| AF_ALL: every occurrence, else the first), its words (AF_ANY: any word),
+ * the number of changes, then (index, word) for each. */
+#define AF_ALL 0x8000u
+#define AF_ANY 0xFFFFu
+static const u16 aros_fix[] = {
+	/* kernel.resource's Timer_Init (arch/m68k-amiga/kernel/kernel_timer.c) waits twice for CIA-A's TOD to tick, before
+	 * any resident's init; the cartridge's TOD runs from the VIA1 tick, which vecs_init starts later. The waits
+	 * ("move.b $BFE801,d0; cmp.b d1,d0; beq.s") lose their branch: PowerSupplyFrequency then comes from whatever
+	 * timer A reads. */
+	AF_ALL | 5, 0x1039, 0x00BF, 0xE801, 0xB001, 0x67F6, 1, 4, 0x4E71,
+	/* its DebugPutChar ("link a5,#0; move.l d2,-(sp); move.l 8(a5),d2; moveq #10,d0" and the TBE poll of SERDATR):
+	 * "jmp $F00008.l", the cartridge's console (cart.S aros_putc_slot, cart/devices/romdev.c aros_putc) */
+	19, 0x4E55, 0x0000, 0x2F02, 0x242D, 0x0008, 0x700A, AF_ANY, AF_ANY, AF_ANY, AF_ANY, AF_ANY, AF_ANY, AF_ANY, AF_ANY,
+	AF_ANY, AF_ANY, 0x3039, 0x00DF, 0xF018, 3, 0, 0x4EF9, 1, 0x00F0, 2, 0x0008,
+	/* expansion.library's ConfigChain (arch/m68k-amiga/expansion/configchain.c) reads Zorro III configuration space
+	 * at $FF000000 when AttnFlags has AFF_ADDR32 ("move.w AttnFlags(a0),d5; andi.w #$2000,d5; move.l #$FF000000,d3;
+	 * move.l #$E80000,d4"): on the Mac that address is TT1's, NuBus slot space, and the read faults. maybeZ3 becomes 0
+	 * ("moveq #0,d5; nop"): Zorro II space only, as Kickstart 3.1 on an A1200. */
+	10, 0x3A28, 0x0128, 0x0245, 0x2000, 0x263C, 0xFF00, 0x0000, 0x283C, 0x00E8, 0x0000, 2, 2, 0x7A00, 3, 0x4E71,
+	/* and its findmbram (the same file) scans $01000000-$7F000000 for motherboard RAM ("move.w AttnFlags(a0),d0;
+	 * btst #1,d0; beq.w out; andi.w #$2002,d0; cmpi.w #2,d0"): through TT0 that reaches the Mac's I/O at $50000000.
+	 * The beq.w becomes bra.w: the cartridge adds the RAM above 16 MB itself. */
+	10, 0x3028, 0x0128, 0x0800, 0x0001, 0x6700, AF_ANY, 0x0240, 0x2002, 0x0C40, 0x0002, 1, 4, 0x6000,
+	/* cpu_detect (arch/m68k-amiga/boot/cpu_detect.S) sets ITT1 = 0, DTT0 = $0000E040, DTT1 = ITT0 = $00FFE000, which
+	 * leaves the cartridge's mappings behind (the first exception after them was a double fault): the four MOVECs
+	 * become NOPs, as Kickstart's in cart/vecs.c patch_ttregs */
+	14, 0x4E7B, 0x0005, 0x203C, 0x0000, 0xE040, 0x4E7B, 0x0006, 0x203C, 0x00FF, 0xE000, 0x4E7B, 0x0007, 0x4E7B, 0x0004,
+	8, 0, 0x4E71, 1, 0x4E71, 5, 0x4E71, 6, 0x4E71, 10, 0x4E71, 11, 0x4E71, 12, 0x4E71, 13, 0x4E71,
+	0 };
+/* RomTags disabled (RT_MATCHWORD cleared, as cart/devices/romdev.c does for Kickstart's): mmu (on a 68040 AROS builds
+ * its own MMU tables, which replaced the cartridge's: double fault), and in the extension image audio.device and
+ * battclock.resource, which the cartridge's replace (trackdisk.device: romdev.c's list) */
+static const char aros_off[][20] = { "mmu", "audio.device", "battclock.resource", "" };   /* no pointers: position independent */
+
+/* rom: the payload's ROM, 512 KB for $F80000 then the extension image's 512 KB for $E00000. Returns the changes made:
+ * 4 bits per aros_fix entry from bit 0, 1 << 20 per RomTag disabled; 0 for a ROM that is not AROS's. */
+static u32 aros_patch(u8 *rom)
+{
+	const u16 *e;
+	u32 n = 0, sh = 0, half, i;
+	int k, len, nr;
+	u16 *w = (u16 *)rom;
+	if (rom[0x18] != 'A' || rom[0x19] != 'R' || rom[0x1A] != 'O' || rom[0x1B] != 'S') return 0;
+	for (e = aros_fix; *e; e += len + 2 + 2 * nr, sh += 4) {
+		const u16 *pat = e + 1, *rep;
+		len = *e & 0xFF; nr = e[len + 1]; rep = e + len + 2;
+		for (i = 0; i + len <= 0x40000; i++) {
+			for (k = 0; k < len && (pat[k] == AF_ANY || w[i + k] == pat[k]); k++) ;
+			if (k < len) continue;
+			for (k = 0; k < nr; k++) w[i + rep[2 * k]] = rep[2 * k + 1];
+			n += 1u << sh;
+			if (!(*e & AF_ALL)) break;
+		}
+	}
+	for (half = 0; half < 2; half++) {
+		u32 at = half ? 0x00E00000u : 0x00F80000u;
+		u16 *h = w + half * 0x40000;
+		for (i = 0; i + 9 <= 0x40000; i++) {
+			u32 name;
+			if (h[i] != 0x4AFC || (((u32)h[i + 1] << 16) | h[i + 2]) != at + 2 * i) continue;
+			name = ((u32)h[i + 7] << 16) | h[i + 8];
+			if (name < at || name >= at + 0x7FFFF) continue;
+			for (k = 0; aros_off[k][0]; k++) {
+				const char *a = aros_off[k], *b = (const char *)h + (name - at);
+				while (*a && *a == *b) a++, b++;
+				if (*a || *b) continue;
+				h[i] = 0;
+				n += 1u << 20;
+				puts_("[s2] AROS ROM: "); puts_(aros_off[k]); kv(" at ", at + 2 * i); puts_(" disabled (cartridge replacement)\n");
+			}
+		}
+	}
+	return n;
+}
+
 /* Measurements for the Automatic settings (autocfg.h), each over 6 ticks of the 60.15 Hz Ticks
  * counter ($16A, 99.8 ms), interrupts on:
  *  [0] CPU index: iterations of subq.l/bne.s (3 cycles each on a 68040: MC68040 User's Manual,
@@ -873,6 +950,10 @@ void stage2_main(u32 base, u32 scsi_id)
 		u32 pb = base + handoff[8], pe = pb + ((h->file_len + 15) & ~15u) + 511 + 0x1000 + 0x4000;
 		if (handoff[13] < pe && handoff[13] + MM_ROMX_SIZE > pb) halt("the extension ROM's RAM lies on the payload buffer", S_MAP);
 		kv("[s2]   extension ROM -> $E00000 at phys $", handoff[13]); puts_("\n");
+	}
+	if (romx) {
+		u32 na = aros_patch((u8 *)(base + h->ks_off));
+		if (na) { kv("[s2] AROS ROM patched: ", na); puts_("\n"); }
 	}
 
 	puts_("[s2] takeover: interrupts off, VIA1/VIA2 quiet, GLUE A/UX mapping, caches+MMU off,\n");

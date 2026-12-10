@@ -21,6 +21,9 @@
 cart_start:
 	.word	0x1111
 	jmp	cart_early
+	.org	cart_start + 8
+aros_putc_slot:				/* $F00008: the AROS ROM's DebugPutChar jumps here (stage2.c aros_fix) */
+	jmp	aros_putc
 
 	.even
 romtag:

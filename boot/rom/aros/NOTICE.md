@@ -30,9 +30,10 @@ executables, unmodified, as the AROS project published them.
 
 ## What aosmac68k does with them at run time
 
-The files stay unmodified. When aosmac68k starts the AROS ROM on a Macintosh, its loader copies the two
-images into RAM and its cartridge (boot/cart/vecs.c, boot/cart/devices/romdev.c, in this repository)
-changes these words of the RAM copy, because the Mac has no Amiga chipset:
+The files stay unmodified. When aosmac68k starts the AROS ROM on a Macintosh, its loader reads the two
+images into RAM, changes these words of that copy (boot/stage2.c aros_patch, in this repository) and copies
+it to the ROM's addresses; its cartridge (boot/cart/devices/romdev.c) disables trackdisk.device there. The
+changes are made because the Mac has no Amiga chipset:
 
 - arch/m68k-amiga/boot/cpu_detect.S: the four MOVECs to the transparent translation registers become
   NOPs (the cartridge's MMU set-up keeps its own);

@@ -14,8 +14,6 @@ static const char *const replaced[] = {
 	"audio.device",             /* audio.c: native audio.device on the Mac sound chip (ASC/EASC) */
 	"bootmenu",                 /* cart/bootmenu/: the Early Startup Control with the port's own pages */
 	"trackdisk.device",         /* cart/floppy/: DF0:-DF3: on ADF images in RAM, no floppy hardware */
-	"mmu",                      /* the AROS ROM's MMU set-up (arch/m68k-amiga/boot/mmu.c, always on a 68040): its
-	                             * own tables would replace the cartridge's */
 	/* serial.device and parallel.device are disk modules in 3.1 (DEVS:): the cartridge residents of
 	 * the same name are simply found first. Not replaced, fine on the virtual chips or absent
 	 * hardware: see the report/README list. */
@@ -27,19 +25,16 @@ static const char *const replaced[] = {
 
 static int streq(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
 
-/* the AROS ROM's extension image at $E00000 (its README.txt), when the loader put one there: header word $1114 */
-#define EXT_BASE 0x00E00000u
-
-static void romdev_scan(u32 base)
+void romdev_patch(void)          /* the caller (vecs_early) flushes the caches afterwards */
 {
-	volatile u16 *w = (volatile u16 *)base;
+	volatile u16 *w = (volatile u16 *)KS_BASE;
 	u32 i;
 	int k;
 	for (i = 0; i < (KS_SIZE - 26) / 2; i++) {
-		u32 a = base + i * 2, name;
+		u32 a = KS_BASE + i * 2, name;
 		if (w[i] != 0x4AFC || (((u32)w[i + 1] << 16) | w[i + 2]) != a) continue;
 		name = ((u32)w[i + 7] << 16) | w[i + 8];
-		if (name < base || name >= base + KS_SIZE - 1) continue;
+		if (name < KS_BASE || name >= KS_BASE + KS_SIZE - 1) continue;
 		for (k = 0; replaced[k]; k++)
 			if (streq(replaced[k], (const char *)name)) {
 				w[i] = 0;        /* no RT_MATCHWORD: exec does not see this module */
@@ -49,10 +44,16 @@ static void romdev_scan(u32 base)
 	}
 }
 
-void romdev_patch(void)          /* the caller (vecs_early) flushes the caches afterwards */
+/* The AROS ROM (boot/rom/aros/NOTICE.md): stage 2 makes kernel.resource's serial output (its DebugPutChar) jump to
+ * cart.S aros_putc_slot ($F00008), which jumps here: the character on the cartridge's console, so that AROS's boot log
+ * is seen from its first line, before vecs_init traps SERDAT. In a release build puts_ prints nothing and the
+ * characters are dropped. */
+int aros_putc(u32 c)
 {
-	romdev_scan(KS_BASE);
-	if (*(volatile u16 *)EXT_BASE == 0x1114) romdev_scan(EXT_BASE);
+	char s[2];
+	s[0] = (char)c; s[1] = 0;
+	puts_(s);
+	return 1;
 }
 
 /* ---- shared device framework (devs.h) ---- */
