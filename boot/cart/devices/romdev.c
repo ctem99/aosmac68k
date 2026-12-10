@@ -44,6 +44,18 @@ void romdev_patch(void)          /* the caller (vecs_early) flushes the caches a
 	}
 }
 
+/* The AROS ROM (boot/rom/aros/NOTICE.md): stage 2 makes kernel.resource's serial output (its DebugPutChar) jump to
+ * cart.S aros_putc_slot ($F00008), which jumps here: the character on the cartridge's console, so that AROS's boot log
+ * is seen from its first line, before vecs_init traps SERDAT. In a release build puts_ prints nothing and the
+ * characters are dropped. */
+int aros_putc(u32 c)
+{
+	char s[2];
+	s[0] = (char)c; s[1] = 0;
+	puts_(s);
+	return 1;
+}
+
 /* ---- shared device framework (devs.h) ---- */
 volatile u8 dev_lock;
 static struct node *done_h, *done_t;

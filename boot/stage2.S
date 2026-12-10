@@ -107,7 +107,8 @@ get_tt:	/* get_tt(u32 *out4): itt0 itt1 dtt0 dtt1 */
  * payload buffer is identity mapped). handoff: +0 cartridge image, +4 its length, +8 Kickstart image,
  * +12 its length, +16 handoff page image (4 KB), +20 stack top, +24 block address, +28 boot tables
  * image (16 KB), +32 distance to move the payload buffer by (0: stays), +36 payload buffer, +40 its
- * length, +44 boot tables' root (memmap.h), +48 the Mac ROM's exception vectors (1 KB, physical). */
+ * length, +44 boot tables' root (memmap.h), +48 the Mac ROM's exception vectors (1 KB, physical), +52 where the extension
+ * ROM image goes (512 KB after Kickstart's in the payload; 0: none). */
 	.equ	BLK_TAB,   0x53000		/* memmap.h MM_BOOT_TAB - MM_BLOCK */
 	.equ	BLK_HAND,  0x7F000		/* MM_HANDOFF - MM_BLOCK */
 	.equ	BLK_STUB,  0x7FF00		/* MM_STUB - MM_BLOCK */
@@ -163,7 +164,17 @@ takeover:
 5:	move.l	(%a0)+, (%a1)+
 	subq.l	#4, %d1
 	bgt.s	5b
-	move.l	28(%a2), %a0		/* boot tables -> block + $53000 */
+	move.l	52(%a2), %d1		/* the extension ROM image (after Kickstart in the payload) -> its RAM, if any */
+	beq.s	51f
+	move.l	%d1, %a1
+	move.l	8(%a2), %a0
+	add.l	%d7, %a0
+	add.l	#0x80000, %a0
+	move.l	#0x80000, %d1
+50:	move.l	(%a0)+, (%a1)+
+	subq.l	#4, %d1
+	bgt.s	50b
+51:	move.l	28(%a2), %a0		/* boot tables -> block + $53000 */
 	add.l	%d7, %a0
 	lea	BLK_TAB(%a3), %a1
 	move.w	#0x4000 / 4 - 1, %d1

@@ -128,12 +128,17 @@ MM_FN u32 mm_p96_bytes(u32 code) { return code >= 2 && code <= 5 ? 0x00040000u <
  * at those addresses as 68040.library's identity-mapped tables allow, find the tables there (WHDLoad
  * NoMMU checks the tables so: "contains invalid descriptors" without it). Read only in the full
  * tables. */
-enum { MMX_CHIP = 1, MMX_MIRROR, MMX_BLOCK, MMX_FAST, MMX_EXT, MMX_FB, MMX_P96, MMX_VIEW };
+enum { MMX_CHIP = 1, MMX_MIRROR, MMX_BLOCK, MMX_FAST, MMX_EXT, MMX_FB, MMX_P96, MMX_VIEW, MMX_ROMX };
+/* MMX_ROMX: a ROM's extension image (the AROS ROM's aros-ext.bin, at $E00000 by its README.txt), 512 KB of RAM taken
+ * after chip RAM when the payload holds one (stage 2 copies it there) */
+#define MM_ROMX      0x00E00000u
+#define MM_ROMX_SIZE 0x00080000u
 struct mm_ext { u32 log, phys, len, kind; };
 #define MM_MAXX 32
 #define MM_MAGIC 0x414F534Du      /* 'AOSM' */
 #define MMF_TOP   1u              /* placement at the top of RAM */
 #define MMF_FIXED 2u              /* the block where qemu -kernel loaded it */
+#define MMF_ROMX  4u              /* an extension ROM image at MM_ROMX (MMX_ROMX) */
 /* The layout record (MM_REC_ADDR): written by stage 2 at the cold start, by the cartridge on the
  * -kernel bench and when a ColdReboot lays out again (another chip RAM size). */
 struct mm_rec {
@@ -160,6 +165,7 @@ struct mm_par {
 	u32 rlo, rhi;                 /* MMP_FIXED: the region */
 	u32 fb_lo, fb_hi;             /* frame buffer in RAM (0, 0: none) */
 	u32 p96;                      /* Picasso96 board memory in system RAM (bytes; 0: none) */
+	u32 romx;                     /* 1: 512 KB at MM_ROMX for an extension ROM image */
 };
 enum { MMP_LOW, MMP_TOP, MMP_FIXED };
 enum { MME_OK, MME_NORAM, MME_ALIAS, MME_FULL };
@@ -275,6 +281,10 @@ MM_FN int mm_layout(struct mm_rec *r, const u32 *ck, int nck, const struct mm_pa
 	view = !(r->flags & (MMF_TOP | MMF_FIXED)) && b > cs && b + MM_BLOCK_SIZE <= 0x00A00000u &&
 	       !(par->fb_hi > b && par->fb_lo < b + MM_BLOCK_SIZE);
 	if (view) mm_add(r, b, b, MM_BLOCK_SIZE, MMX_VIEW);
+	if (par->romx) {
+		if (mm_take(r, p, &n, MM_ROMX, MM_ROMX_SIZE, MMX_ROMX) < MM_ROMX_SIZE) return MME_NORAM;
+		r->flags |= MMF_ROMX;
+	}
 	/* Picasso96 board memory: next above chip RAM and the block, while 1 MB of fast RAM is left */
 	r->p96 = 0;
 	if (par->p96 && mm_pool_sum(p, n) >= par->p96 + MM_BLOCK_SIZE) r->p96 = mm_take(r, p, &n, MM_P96_WIN, par->p96, MMX_P96);

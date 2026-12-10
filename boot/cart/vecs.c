@@ -1092,7 +1092,7 @@ static void kernel_layout(void)
 		p += size;
 	}
 	par.chip = 0x00200000u; par.place = MMP_FIXED; par.arg = MM_BLOCK; par.rlo = 0; par.rhi = 0xFFFFFFFFu;
-	par.fb_lo = par.fb_hi = 0; par.p96 = 0;
+	par.fb_lo = par.fb_hi = 0; par.p96 = 0; par.romx = 0;
 	if (mm_layout(MREC, c, n, &par)) { puts_("[vecs] no memory layout for this RAM\n"); return; }
 	for (i = MM_CUSTOM_CELLS; i < MM_BOOT_TAB; i += 4) *(volatile u32 *)i = 0;
 	MREC->boot_root = MM_BOOT_TAB;
@@ -1119,7 +1119,7 @@ static void relayout(u32 chip, u32 p96)
 	if (p96) p96 += HWINFO[1] >= 4 && HWINFO[43] > HWINFO[3] ? HWINFO[43] - HWINFO[3] : MM_BLOCK_SIZE;   /* with the video RAM's share */
 	if (chip == r->chip && p96 == r->p96) return;
 	par.chip = chip; par.p96 = p96; par.place = MMP_FIXED; par.arg = r->block; par.rlo = r->rlo; par.rhi = r->rhi;
-	par.fb_lo = r->fb_lo; par.fb_hi = r->fb_hi;
+	par.fb_lo = r->fb_lo; par.fb_hi = r->fb_hi; par.romx = (r->flags & MMF_ROMX) != 0;
 	if (mm_layout(&relaid, r->ck, (int)r->nck, &par)) { puts_("[vecs] chip RAM size does not fit this RAM: layout kept\n"); return; }
 	relaid.boot_root = MM_BPHYS(&relaid, MM_FULL_TAB);
 	mm_tab_init(&t, MM_FULL_TAB, relaid.boot_root, MM_TAB_END - MM_FULL_TAB);
@@ -1246,7 +1246,10 @@ COLD void vecs_early(void)
 		if (romdev_patch) romdev_patch();
 		cpu_rom_restore();       /* CPU Options: exec's AttnFlags reads as Kickstart has them (m68k.c) */
 		if (patch_goaway()) puts_("[vecs] ColdReboot/CrashReset: IPL 7, data cache pushed and off before RESET\n");
-		if (!patch_ttregs()) puts_("[vecs] TypeOfCPU's TT register setup not found\n");
+		/* the AROS ROM ("AROS" at $F80018; stage 2 changed its code, stage2.c aros_fix): SERDATR with TBE and TSRE (Paula
+		 * at rest), as its DebugPutChar polls TBE before each character from its first line on */
+		if (*(volatile u32 *)(MM_KS + 0x18) == 0x41524F53u) *(volatile u16 *)0x00DFF018 = 0x3800;
+		else if (!patch_ttregs()) puts_("[vecs] TypeOfCPU's TT register setup not found\n");
 		{
 			/* exec sizes no more of $C00000 than the layout put RAM behind (memmap.h), nor more than
 			 * the boot settings' fast RAM limit */
