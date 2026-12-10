@@ -18,4 +18,3 @@ __pycache__/
 # agent worktrees and local Claude files; the adapted design rules and the project hook are tracked
 .claude/*
 !.claude/DESIGN.md
-!.claude/settings.json
