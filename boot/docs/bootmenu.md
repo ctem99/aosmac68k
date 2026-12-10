@@ -151,14 +151,17 @@ block v4 [49]): Disabled, Minimum, Standard, Maximum, with Automatic first.
 - Ghosting (autocfg.h paula_ghost): without a sound chip every level but Disabled; otherwise a level
   whose cost exceeds half the CPU (CPU index from stage 2). Automatic takes the highest level that
   costs at most 20 % (auto_paula).
-- Cost: audio.c counts the VIA clocks spent in paula_render (and paula_filter) while a channel plays
-  and logs it after each stretch of at least 2 s (`[paula] level <name>: <n> per mille of the CPU over
-  <samples> samples`), on qemu and on the Mac. On qemu (test "paula", bench/paulatest): Disabled 4-5,
-  Minimum 5-7, Standard 4-7, Maximum 7-10 per mille of qemu's CPU, whose CPU index (about 4000) makes
-  them unusable as 25 MHz figures. The cost table (autocfg.h paula_cost: 50, 60, 85 per mille of a 25 MHz
-  68040) takes paula.c's estimate for Minimum and the measured ratios for the others; on a Quadra 800
-  every level is within the Automatic budget, so Automatic resolves to Maximum. A measurement on the Mac
-  is part of the real-hardware campaign.
+- Cost: audio.c counts the VIA clocks spent in paula_render (and paula_filter) while a channel plays and
+  logs it after each stretch of at least 2 s (`[paula] level <name>: <n> per mille of the CPU over
+  <samples> samples`), on qemu and on the Mac; the stretch ends when no channel plays, so a chunk measured
+  at 0 clocks (rendered within one VIA tick of 1.277 us) still adds its samples. On qemu (test "paula",
+  bench/paulatest; without -icount, so they follow the host): Disabled 4-5, Minimum 5-7, Standard 4-7,
+  Maximum 7-10 per mille of qemu's CPU on x86_64 hosts; Disabled 0-1, Minimum 1, Standard 1, Maximum 2-6
+  on an arm64 host (2026-12-10); qemu's CPU index (about 4000) makes them unusable as 25 MHz figures. The
+  cost table (autocfg.h paula_cost: 50, 60, 85 per mille of a 25 MHz 68040) takes paula.c's estimate for
+  Minimum and the measured ratios for the others; on a Quadra 800 every level is within the Automatic
+  budget, so Automatic resolves to Maximum. A measurement on the Mac is part of the real-hardware
+  campaign.
 - Test "paula": one boot per level; qemu's WAV output of paulatest's segment A (554.2 Hz) is silent
   on the left at Disabled, at 554.3 Hz otherwise, and the high-frequency ratio (first-difference energy
   against a pure sine's) falls Minimum 1.20, Standard 1.03, Maximum 1.01.
