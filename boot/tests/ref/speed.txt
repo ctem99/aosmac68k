@@ -129,7 +129,6 @@ Mac.card text 64 characters: 638 us per operation
 Mac.card pixel: 5069 ns per operation
 SCSI read 64 KB: 68397 KB/s
 SCSI write 64 KB: 66757 KB/s
-SCSI read 512 bytes: 15875 commands per second
 Paula mixer, Disabled: 846 ns per sample
 Paula mixer, Minimum: 3094 ns per sample
 Paula mixer, Standard: 5310 ns per sample

@@ -1,6 +1,8 @@
 """pins.py: the versions the test suite and its references are pinned to (analysis/pitfalls.md 4.8), checked at
 every start of tests/run.py (docs/tests.md "Pinned versions"). A changed item is changed here on purpose, in
-the same commit as the references it moves (tests/ref/speed.txt: --update-refs).
+the same commit as the references it moves (tests/ref/speed.txt and this host's speed-<arch>.txt: --update-refs;
+after a qemu build change the other host's speed-<arch>.txt stays "Not comparable" until that host runs
+--update-refs).
   qemu         the binary tests/qemu.py runs is the project's build: its version line is VER of
                tests/build_qemu.sh, and PREFIX/BUILD.txt names the script's tarball, its patch list in order
                with the sha256 of each patch file of this checkout, and the binary's sha256

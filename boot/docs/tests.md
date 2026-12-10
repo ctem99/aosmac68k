@@ -45,8 +45,14 @@ are in tests/pins.py; a pin is changed there in the same commit as the reference
 
 tests/ref/speed.txt begins with "# commit:" (the commit it was taken on, "with uncommitted changes" when
 tracked files differed) and "# qemu:" (version, patch count, build id: the first 12 hex digits of a
-sha256 over the version, the tarball's sha256 and each patch's name and sha256). The speed test compares
-only against a reference of the same qemu build; another build is "Not comparable" until --update-refs.
+sha256 over the version, the tarball's sha256 and each patch's name and sha256). The values that depend on
+the host's architecture (tests/run.py SPEED_HOST_ITEMS: SCSI read 512 bytes, 12653-13441 commands per second on
+arm64 against 15388-15956 on x86_64 with the same qemu build) are kept apart in tests/ref/speed-<arch>.txt (arch: Python's
+platform.machine(), x86_64 or arm64), with the same lines and "# host:"; speed.txt holds all others. The
+speed test compares speed.txt and this host's file, each only against a reference of the same qemu build;
+another build is "Not comparable" until --update-refs, which rewrites speed.txt and this host's file only:
+after a qemu build change the other host's file stays "Not comparable" until that host runs --update-refs.
+A missing file for this host fails "Not compared: no reference tests/ref/speed-<arch>.txt".
 A qemu patch changed in place (patched into the build tree by hand) fails the BUILD.txt check: rebuild
 with `sh tests/build_qemu.sh`.
 tests/run.py builds everything (make all p96 macfs macfs-host audtest sertest paulaser camdtest macmidi joytest reboot hwprobe crashtest fdhw fdtest floppy sprtest shrtest paulatest traptest cputest shutdown installer wintest vbrtest chkautoinc-test; the release test also
@@ -96,7 +102,7 @@ Per test: out/tests/<test>/ with A.log, B.log, cmdline.txt, qemu.txt and screens
 | macvol | -kernel | an HFS+ volume made by hdiutil (Apple partition map) read with names, CRC-32 and the resource fork equal to the host's tree; an HFS volume (hfsutils) with the WRITE option: StartNotify on a file and on its directory (bench/fstest NOTIFY), Copy SYS:C ALL CLONE to it and back equal in content, dates and protection bits, Protect, Filenote (a comment; "TEXT/ttxt" sets type and creator, seen by hfsutils), Rename, a resource fork written as "Sort.rsrc", Relabel, then 600 random operations (bench/fstest STRESS) without a mismatch; on the host fsck_hfs finds the volume clean (a host whose fsck_hfs dies by a signal on a one-file control volume made by hfsutils too, as macOS 27.0.1's does on every HFS volume with a file: not used, and the result says so) and macfs/host/fstool reads the manifest's objects back equal |
 | windows | -kernel | bench/wintest: a 5-line hires bar whose DIWHIGH window ends at line $23, then a lores view in a second window (lines $2A-$121): the view fills the screen (green at the centre and the sides); past line 255: WAIT $FF07 then WAIT $FE,$DF (passed at once) and colour 1 blue, WAIT $FF,$DF then WAIT $10,$07 (line $110) and colour 1 magenta, both at the bottom of the screen; then a frame whose window stop lies below its start (DIWSTRT $2C81, DIWSTOP $2C21, DIWHIGH $0100: stop $021, start $081), open to the line's end: yellow at the centre and at x 600; then two copper gradients on colours 0 and 1 of a one-plane lores view (lines $2C-$12B, left half colour 1, right half colour 0; analysis/gap-plan.md G6, cart/vecs.c xm_build): 192 colours, every row of the Mac screen at x 160 and 480 in its line's exact colours (the frame CLUT), and 512 colours, more than the CLUT holds, every row in its line's colours through the RGB332 CLUT; each marker line is written before its list is set, so that the renderer's "[vecs] frame" line does not fall into it; no [alert]/[exc] |
 | vbr0 | -kernel | bench/vbrtest installed as C:WHDLoad: after a write into page 0 above the vectors, its MOVEC to VBR is rerouted (control register $FFF), MOVEC 0 to VBR then VBR read back gives 0 with the CPU on the cartridge's table, a TRAP #0 with its handler at $80 and the supervisor stack at $600 is taken, an A-line word reaches the handler written at $28 (passed on by cart/cart.S aline_hook), VBR set back; Workbench, no [alert]/[exc] |
-| speed | -kernel | qemu -icount shift=5,sleep=off (SPEED_ICOUNT; empty: the host clock): `HWProbe SPEED WRITE FORCE UNIT=2 ICON=52,72` from S:User-Startup; all 15 write forms right; each value of S:Probe/Speed.txt (docs/diagnostics.md "Speed set") within 15 % (SPEED_MARGIN) of tests/ref/speed.txt: a cost above, a rate below fails; a reference of another qemu build is not compared ("Pinned versions"); out/tests/speed/compare.txt holds both columns and both commits; out/tests/speed/sites.txt the site list of the writes trapped since the start (tests/sites.py) |
+| speed | -kernel | qemu -icount shift=5,sleep=off (SPEED_ICOUNT; empty: the host clock): `HWProbe SPEED WRITE FORCE UNIT=2 ICON=52,72` from S:User-Startup; all 15 write forms right; each value of S:Probe/Speed.txt (docs/diagnostics.md "Speed set") within 15 % (SPEED_MARGIN) of tests/ref/speed.txt, SPEED_HOST_ITEMS of this host's tests/ref/speed-<arch>.txt: a cost above, a rate below fails; a reference of another qemu build is not compared ("Pinned versions"); out/tests/speed/compare.txt holds both columns and both commits; out/tests/speed/sites.txt the site list of the writes trapped since the start (tests/sites.py) |
 | fullcheck | Mac ROM | Early Startup Control ▸ Full Check..., Restart: the Mac restarts, stage 2 runs the Mac part, AmigaOS starts and S:User-Startup's `HWProbe VALIDATE PENDING` the AmigaOS part; both parts' items in Full check.txt (reports.py --summary, 14 Mac and 38 AmigaOS items with their expected status), the one-shot flag cleared |
 | validate | Mac ROM | F held: the Mac part; `HWProbe VALIDATE PENDING KEYS=20 WRITE POWEROFF` with F11 and Shift sent: F11, key-up loss and the scratch write test pass, left-only 440 Hz and right-only 880 Hz on qemu's WAV output (±10 %), qemu ends (soft power off) |
 | hwtest | Mac ROM | D held: the hardware test; Hardware test.txt with 33 items passing ("FPU functions (FPSP)" among them: the F-line vector in the ROM), the tones per channel on the WAV output, a key restarts the Mac (a second stage 2 start) |
@@ -133,8 +139,8 @@ exit status counts both (the release test prints nothing on the serial port and 
 start begins in 24-bit mode (PRAM $8A is 0), so the gate restarts the Mac once into 32-bit addressing,
 through ReStart ($0A) at interrupt level 7; through ROMBase+$90 at level 0, 13 of 560 starts stop at the
 happy Mac (analysis/machines.md section 8).
---update-refs stores new reference screens and the speed values (with the commit and qemu build), only
-from a run with every pin matching.
+--update-refs stores new reference screens and the speed values (with the commit and qemu build: speed.txt,
+and this host's speed-<arch>.txt with the host-dependent values), only from a run with every pin matching.
 
 Layout test: `make layouttest TEST_HDF=<hdf>` (= python3 -I tests/layout.py) runs tests of the suite (--only,
 serial by default) on cartridges with perturbed memory layouts: base, N bytes of code in cart/vecs.c, and an

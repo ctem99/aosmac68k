@@ -117,7 +117,7 @@ Speed.txt or Extension.txt (CART) into a site list (Kickstart offset or program 
 out/tests/speed/sites.txt. Each value is the median of
 repeated measurements started at a vertical blank (five for most; speed.c header); the Workbench values are busy time, without the time the system waits.
 The report text stays in memory until the last measurement, so no file write falls between them. The test speed (docs/tests.md "Test suite") compares them with
-tests/ref/speed.txt.
+tests/ref/speed.txt, the host-dependent ones with tests/ref/speed-<arch>.txt (docs/tests.md "Pinned versions").
 
 The extension state comes from its diagnostic table (cart/diag.h; address in RTGINFO[15]): numbered
 cells only, the labels are in the probe's string table. ADB requests go through the extension's

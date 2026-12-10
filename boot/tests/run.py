@@ -7,7 +7,8 @@ usage: python3 -I tests/run.py --hdf WB.hdf [-j N] [--only a,b] [--no-build] [--
   -j N           qemu runs at the same time (default 3)
   --only         comma-separated test names (see --list)
   --update-refs  store this run's screenshots as the references (tests/ref/*.ppm.gz) and the speed values
-                 with this checkout's commit and qemu build (tests/ref/speed.txt); only with every pin matching
+                 with this checkout's commit and qemu build (tests/ref/speed.txt; the host-dependent ones,
+                 SPEED_HOST_ITEMS, in this host's tests/ref/speed-<arch>.txt only); only with every pin matching
   --unpinned     run although a pinned version differs (the start check of tests/pins.py: qemu build and
                  patches, gcc, Kickstart and Mac ROM checksums, 68040.library, Picasso96, WHDLoad); without
                  it such a run stops before the build (exit 2)
@@ -124,8 +125,9 @@ Tests (rom = real Quadra 800 ROM with the boot image; bench = -kernel out/vecs.e
              format error, vectors written at VBR, a program's own level-4 autovector
   speed      bench with qemu -icount: HWProbe SPEED (tick, trapped writes, blitter, exceptions, flushes,
              VIA, renderer per mode, Mac.card, macscsi.device, Paula mixer per level, Workbench drag and
-             drawer, trapped writes per second, write forms (FORCE; all right), reads on VBR 0); every value within 15 % of tests/ref/speed.txt (--update-refs stores this
-             run's); out/tests/speed/sites.txt: the trapped writes' sites (tests/sites.py)
+             drawer, trapped writes per second, write forms (FORCE; all right), reads on VBR 0); every value within 15 % of tests/ref/speed.txt,
+             the host-dependent ones of tests/ref/speed-<arch>.txt (--update-refs stores this run's);
+             out/tests/speed/sites.txt: the trapped writes' sites (tests/sites.py)
 """
 import argparse, random, re, unicodedata, zlib, gzip, os, platform, shutil, socket, struct, subprocess, sys, threading, time
 
@@ -2302,6 +2304,24 @@ SPEED_REF = os.path.join(REF, 'speed.txt')
 # whatever the host's load (sleep=off: idle time skipped); SPEED_ICOUNT= (empty) times on the host clock
 SPEED_ICOUNT = os.environ.get('SPEED_ICOUNT', 'shift=5,sleep=off')
 SPEED_MARGIN = float(os.environ.get('SPEED_MARGIN', '0.15'))
+# values that depend on the host's architecture: their reference is tests/ref/speed-<platform.machine()>.txt,
+# the others' tests/ref/speed.txt. SCSI read 512 bytes, qemu build d6b3ee27bca3: arm64 runs 12653-13441
+# commands per second in five of six (bugs bed9d39: 13076, -17.6 % against 15875, every other of the 144
+# values within 1.7 %, SCSI read 64 KB -0.8 %); x86_64 references of builds e8f19efff050 and d6b3ee27bca3
+# 15388-15956 (git log of tests/ref/speed.txt, 6caae90 to 2bede09). An item joins only when two runs on one
+# architecture put it beyond SPEED_MARGIN while the other architecture's references of the same build agree
+# within it.
+SPEED_HOST_ITEMS = ('SCSI read 512 bytes',)
+SPEED_ARCH = platform.machine()
+
+
+def speed_ref_path(arch):
+    return os.path.join(REF, 'speed-%s.txt' % arch)
+
+
+def speed_head(text):
+    """the "# commit:", "# qemu:", "# host:" lines of a reference -> {key: value}"""
+    return dict(re.findall(r'^# (commit|qemu|host): (.*)$', text, re.M))
 
 
 def speed_values(text):
@@ -2325,20 +2345,29 @@ def speed_worse(v, rv, unit, margin):
     return v < rv * (1 - margin) - 2 if speed_rate(unit) else v > rv * (1 + margin) + 2
 
 
+def speed_reference(arch):
+    """the reference for a host of architecture arch: tests/ref/speed.txt's values without SPEED_HOST_ITEMS and
+    tests/ref/speed-<arch>.txt's SPEED_HOST_ITEMS -> {item: (value, unit)}"""
+    shared = speed_values(open(SPEED_REF, encoding='latin-1').read())
+    host = speed_values(open(speed_ref_path(arch), encoding='latin-1').read())
+    out = {k: v for k, v in shared.items() if k not in SPEED_HOST_ITEMS}
+    out.update((k, v) for k, v in host.items() if k in SPEED_HOST_ITEMS)
+    return out
+
+
 def t_speed(args, d):
     """HWProbe SPEED (bench/hwprobe/speed.c) on the -kernel bench, from S:User-Startup through Run once
     the Workbench is quiet: tick, trapped writes, renderer per display mode, Mac.card, macscsi.device
     on a scratch disk at SCSI ID 2 (reads and writes), Paula mixer per level, Workbench window drag and
     drawer opening (the volume icon at 52,72 as in tests/ref/wb_bench), blitter, exceptions, flushes, VIA, the write
     forms (FORCE: all 15, each "right"), reads on VBR 0. qemu runs with
-    -icount SPEED_ICOUNT. Each value of S:Probe/Speed.txt against tests/ref/speed.txt: a cost more than
-    SPEED_MARGIN (15 %) above its reference, or a rate that far below, fails; out/tests/speed/compare.txt
-    holds both columns"""
+    -icount SPEED_ICOUNT. Each value of S:Probe/Speed.txt against tests/ref/speed.txt, SPEED_HOST_ITEMS against
+    tests/ref/speed-<arch>.txt (speed_reference): a cost more than SPEED_MARGIN (15 %) above its reference,
+    or a rate that far below, fails; out/tests/speed/compare.txt holds both columns"""
     qemu_now = PIN.qemu_build_id()
     if not args.update_refs:                    # the reference's provenance, before the qemu run
         check(os.path.exists(SPEED_REF), 'Not compared: no reference %s (--update-refs)' % SPEED_REF)
-        rtext = open(SPEED_REF, encoding='latin-1').read()
-        head = dict(re.findall(r'^# (commit|qemu): (.*)$', rtext, re.M))
+        head = speed_head(open(SPEED_REF, encoding='latin-1').read())
         check('qemu' in head, 'Not compared: %s names no qemu build (--update-refs)' % SPEED_REF)
         check(head['qemu'] == qemu_now, 'Not comparable: %s from qemu %s, this run qemu %s (--update-refs)'
               % (SPEED_REF, head['qemu'], qemu_now))
@@ -2372,23 +2401,38 @@ def t_speed(args, d):
     with open(os.path.join(d, 'sites.txt'), 'w') as f: f.write(sl)
     if args.update_refs:
         os.makedirs(REF, exist_ok=True)
-        head = '# commit: %s\n# qemu: %s\n' % (PIN.commit(), qemu_now)     # before the file is rewritten
+        head = '# commit: %s\n# qemu: %s\n' % (PIN.commit(), qemu_now)     # before the files are rewritten
+        line = lambda k: '%s: %d %s\n' % (k, got[k][0], got[k][1])
         with open(SPEED_REF, 'w') as f:
-            f.write(head)
-            f.write(''.join('%s: %d %s\n' % (k, v, u) for k, (v, u) in got.items()))
-        return 'reference stored (%d values, qemu %s)' % (len(got), qemu_now)
-    ref = speed_values(rtext)
+            f.write(head + ''.join(line(k) for k in got if k not in SPEED_HOST_ITEMS))
+        with open(speed_ref_path(SPEED_ARCH), 'w') as f:         # this host's only, never the other's
+            f.write(head + '# host: %s\n' % SPEED_ARCH + ''.join(line(k) for k in got if k in SPEED_HOST_ITEMS))
+        return 'reference stored (%d values, %d of them for %s; qemu %s)' % (
+            len(got), len([k for k in got if k in SPEED_HOST_ITEMS]), SPEED_ARCH, qemu_now)
+    # this host's file, after Speed.txt is read: a run that fails here still leaves it in out/tests/speed
+    apath = speed_ref_path(SPEED_ARCH)
+    aname = 'tests/ref/' + os.path.basename(apath)
+    check(os.path.exists(apath), 'Not compared: no reference %s' % aname)
+    ahead = speed_head(open(apath, encoding='latin-1').read())
+    check('qemu' in ahead, 'Not compared: %s names no qemu build (--update-refs)' % aname)
+    check(ahead['qemu'] == qemu_now, 'Not comparable: %s from qemu %s, this run qemu %s (--update-refs)'
+          % (aname, ahead['qemu'], qemu_now))
+    ref = speed_reference(SPEED_ARCH)
     slow, rows = [], []
-    for k, (rv, unit) in ref.items():
+    for k in [k for k in got if k in ref] + [k for k in ref if k not in got]:   # in this run's order
+        rv, unit = ref[k]
         v = got.get(k, (None,))[0]
         bad = v is None or speed_worse(v, rv, unit, SPEED_MARGIN)
         rows.append('%-60s %10d %10s  %s%s' % (k, rv, '-' if v is None else v, unit, '  <-' if bad else ''))
         if bad: slow.append('%s %s (reference %d %s)' % (k, 'not measured' if v is None else v, rv, unit))
     with open(os.path.join(d, 'compare.txt'), 'w') as f:
-        f.write('reference: commit %s, qemu %s\nthis run:  commit %s, qemu %s\n\n' % (head.get('commit', '?'), head['qemu'], PIN.commit(), qemu_now))
+        f.write('host: %s\nreference: tests/ref/speed.txt commit %s, qemu %s; %s (%s) commit %s, qemu %s, host %s\n'
+                'this run:  commit %s, qemu %s\n\n' % (SPEED_ARCH, head.get('commit', '?'), head['qemu'], aname,
+                ', '.join(SPEED_HOST_ITEMS), ahead.get('commit', '?'), ahead['qemu'], ahead.get('host', '?'),
+                PIN.commit(), qemu_now))
         f.write('%-60s %10s %10s\n' % ('item', 'reference', 'this run') + '\n'.join(rows) + '\n')
     check(not slow, 'Slower or missing: %d of %d value(s) beyond %d %%: %s' % (len(slow), len(ref), round(SPEED_MARGIN * 100), '; '.join(slow[:3])))
-    return '%d values within %d %% of tests/ref/speed.txt; %d trap sites (sites.txt)' % (len(ref), round(SPEED_MARGIN * 100), nsites)
+    return '%d values within %d %% of tests/ref/speed.txt and %s; %d trap sites (sites.txt)' % (len(ref), round(SPEED_MARGIN * 100), aname, nsites)
 
 
 TESTS = [('wb_rom', 'rom', t_wb_rom), ('wb_bench', 'bench', t_wb_bench), ('menu', 'rom', t_menu),
