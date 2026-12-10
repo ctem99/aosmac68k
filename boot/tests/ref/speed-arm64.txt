@@ -1,0 +1,4 @@
+# commit: 4fae223ba916 with uncommitted changes
+# qemu: 11.1.2 + 9 patches, build d6b3ee27bca3
+# host: arm64
+SCSI read 512 bytes: 12692 commands per second
